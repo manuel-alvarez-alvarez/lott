@@ -26,7 +26,8 @@ pub trait AgentPort {
     /// Start the agent and its handshake, and return at once.
     ///
     /// The adapter sends each [`AgentEvent`] to `events`. It starts the agent
-    /// one time only, also after a failure or an exit.
+    /// one time only, also after a failure or an exit. To start the agent
+    /// again, the client stops the link and calls `connect` again.
     fn connect(
         &self,
         command: AgentCommand,
@@ -249,6 +250,19 @@ pub enum FailureKind {
     Exit(ProcessEnd),
 }
 
+impl fmt::Display for FailureKind {
+    /// The failure for the user: the summary line of the screen and of a note.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FailureKind::Start { program, error } => {
+                write!(f, "Agent failed to start: {program}: {error}")
+            }
+            FailureKind::Handshake { cause } => write!(f, "Handshake failed: {cause}"),
+            FailureKind::Exit(end) => write!(f, "Agent exited: {end}"),
+        }
+    }
+}
+
 /// How a process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessEnd {
@@ -280,6 +294,11 @@ pub enum Connection {
 }
 
 impl Connection {
+    /// Start a new connection, after a failure too.
+    pub(crate) fn restart(&mut self) {
+        *self = Connection::Connecting;
+    }
+
     pub(crate) fn update(&mut self, event: AgentEvent) {
         // A failure stays. The first failure tells the cause.
         if matches!(self, Connection::Failed(_)) {

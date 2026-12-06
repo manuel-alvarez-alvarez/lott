@@ -27,7 +27,10 @@ pub use editor::{EditorOutcome, HostPort};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
-use model::{Activity, ContentBlock, PendingRequest, PromptContent, Session, Sessions};
+use model::{
+    Activity, ContentBlock, NoteKind, PendingRequest, PromptContent, Session, SessionEvent,
+    SessionId, SessionUpdate, Sessions,
+};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
 use std::time::{Instant, SystemTime};
@@ -73,6 +76,9 @@ pub enum Event {
     Tick,
     /// The external editor ended.
     Editor(EditorOutcome),
+    /// The old agent process of a restart has stopped, and the agent starts
+    /// again. Each agent event after it comes from the new process.
+    AgentStarting,
 }
 
 /// The terminal dimensions known to [`State`].
@@ -129,6 +135,12 @@ pub struct State {
     unfocused: bool,
     /// Whether `app.suspend` asked the terminal loop to stop `lott`.
     suspend: bool,
+    /// Whether `agent.restart` asked the terminal loop to start the agent again.
+    restart: bool,
+    /// The count of the restarts whose [`Event::AgentStarting`] has not come.
+    /// While it is not zero, each agent event comes from an agent that a
+    /// restart stops.
+    pending_starts: usize,
     /// The time of the step `Ctrl+C again to quit` of the cancel table.
     quit_armed: Option<Instant>,
     /// The count of the requests to draw each cell again.
@@ -287,7 +299,12 @@ impl State {
                 }
             }
             Event::Signal(signal) => self.end(Exit::Signal(signal)),
+            // The old agent of a restart can report its end. It is of no use.
+            Event::Agent(_) if self.pending_starts > 0 => {}
             Event::Agent(event) => self.agent(event),
+            Event::AgentStarting => {
+                self.pending_starts = self.pending_starts.saturating_sub(1);
+            }
         }
     }
 
@@ -315,10 +332,64 @@ impl State {
             AgentEvent::Error(text) => self.error = Some(text),
             AgentEvent::Message(text) => self.message = Some(text),
             AgentEvent::SessionList { sessions, .. } => self.stored_sessions = sessions,
-            event @ (AgentEvent::Connected { .. } | AgentEvent::Failed(_)) => {
-                self.connection.update(event);
+            AgentEvent::Failed(failure) => {
+                self.note_failure(&failure.kind);
+                self.connection.update(AgentEvent::Failed(failure));
             }
+            event @ AgentEvent::Connected { .. } => self.connection.update(event),
         }
+    }
+
+    /// Write the failure as a note: in each live session for an exit, and
+    /// in the visible session for a failed start or handshake.
+    fn note_failure(&mut self, kind: &FailureKind) {
+        if matches!(self.connection, Connection::Failed(_)) {
+            // The first failure stays, and has its note.
+            return;
+        }
+        let ids: Vec<SessionId> = match kind {
+            FailureKind::Exit(_) => self.sessions.live().map(|s| s.id.clone()).collect(),
+            FailureKind::Start { .. } | FailureKind::Handshake { .. } => {
+                self.visible().map(|s| s.id.clone()).into_iter().collect()
+            }
+        };
+        let text = safe_text(&kind.to_string());
+        for id in ids {
+            self.sessions.apply(SessionEvent::Update {
+                session: id,
+                time: None,
+                update: SessionUpdate::Note(model::Note {
+                    kind: NoteKind::Error,
+                    text: text.clone(),
+                }),
+            });
+        }
+    }
+
+    /// Start the agent again, or ask first when a live session still works.
+    fn restart(&mut self) {
+        let working = self.sessions.live().filter(|s| works(s)).count();
+        if working == 0 {
+            self.start_again();
+        } else {
+            self.views.close_overlay();
+            self.views.open_dialog(Dialog::Restart { working });
+        }
+    }
+
+    /// Ask the terminal loop to stop the agent and start it again.
+    fn start_again(&mut self) {
+        // Each request that the loop takes gives one start event.
+        if !self.restart {
+            self.restart = true;
+            self.pending_starts += 1;
+        }
+        self.connection.restart();
+        // The new agent tells these again in its handshake.
+        self.abilities = Abilities::default();
+        self.auth_methods.clear();
+        self.requests.clear();
+        self.login_needed = false;
     }
 
     /// Run the action. An action that a later task implements does nothing.
@@ -353,15 +424,20 @@ impl State {
             "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Quit { .. })) => {
                 self.end(Exit::Quit);
             }
+            "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Restart { .. })) => {
+                self.views.close_focus();
+                self.start_again();
+            }
+            "agent.restart" => self.restart(),
             "confirm.no" if matches!(self.focus(), Focus::Dialog(_)) => {
                 self.views.close_focus();
             }
-            id if self.focus() == Focus::Composer => self.run_composer(id),
+            id if self.focus() == Focus::Composer => self.run_composer(id, now),
             _ => {}
         }
     }
 
-    fn run_composer(&mut self, id: &str) {
+    fn run_composer(&mut self, id: &str, now: Instant) {
         match id {
             "edit.char_left" => self.edit_composer(|d, _| d.char_left()),
             "edit.char_right" => self.edit_composer(|d, _| d.char_right()),
@@ -404,7 +480,7 @@ impl State {
             "prompt.submit" => {
                 let continued = self.edit_composer(|d, _| d.continue_backslash());
                 if !continued {
-                    self.submit();
+                    self.submit(now);
                 }
             }
             "prompt.stash" => {
@@ -438,9 +514,16 @@ impl State {
 
     /// The local part of `prompt.submit`: give the full draft, clean it, add
     /// it to the history and clear the composer. It sends and queues nothing.
-    fn submit(&mut self) {
+    /// A client command runs its action instead.
+    fn submit(&mut self, now: Instant) {
         if self.composer().is_empty() {
             self.submitted = Some(String::new());
+            return;
+        }
+        // A client command runs its action. It stays out of the history.
+        if let Some(action) = client_command(self.composer().text()) {
+            self.composer_mut().clear();
+            self.run(action, now);
             return;
         }
         let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
@@ -809,6 +892,12 @@ impl State {
         !self.unfocused
     }
 
+    /// Take and clear a pending request to stop the agent and start it again.
+    /// The loop sends [`Event::AgentStarting`] after the old agent stops.
+    pub fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart)
+    }
+
     /// Take and clear a pending `app.suspend` request.
     pub fn take_suspend(&mut self) -> bool {
         std::mem::take(&mut self.suspend)
@@ -878,6 +967,16 @@ impl State {
     pub fn stored_sessions(&self) -> &[StoredSession] {
         &self.stored_sessions
     }
+}
+
+/// The client command that a draft names: its slash name alone.
+///
+/// The `commands` capability owns the slash list and the arguments.
+fn client_command(draft: &str) -> Option<&'static Action> {
+    let name = draft.trim();
+    action::actions()
+        .iter()
+        .find(|action| action.command && action.argument.is_none() && action.slash == Some(name))
 }
 
 /// Whether a live session still works: it is not idle, or it has a queued

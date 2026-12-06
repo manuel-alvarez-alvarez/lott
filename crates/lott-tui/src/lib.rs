@@ -12,10 +12,11 @@ mod screen;
 mod terminal;
 
 use std::io;
+use std::sync::mpsc::Sender;
 
 use input::{Events, InputControl};
 use lott_core::EditorOutcome;
-use lott_core::{AgentCommand, AgentPort, Event, Exit, HostPort, State};
+use lott_core::{AgentCommand, AgentLink, AgentPort, Event, Exit, HostPort, ModelCommand, State};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 
@@ -44,14 +45,17 @@ pub fn run(
     // Listen for the signals before the terminal changes.
     let signals = input::signals()?;
     let program_status = state.settings().terminal.program_status;
-    let mut link = None;
+    let mut connection = None;
     let result = with_terminal(|terminal| {
         let (probes, early, decoder) = input::probe(program_status)?;
         terminal::enable_modes(&probes)?;
         let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent.
-        link = Some(agent.connect(command, input::agent_events(sender)));
-        drive(terminal, &mut state, &events, &control, &probes, host).or_else(|error| {
+        let connection = connection.insert(AgentConnection::start(agent, command, sender));
+        drive(
+            terminal, &mut state, &events, &control, &probes, host, connection,
+        )
+        .or_else(|error| {
             // A closed terminal gives an error and `SIGHUP` in any order.
             // The signal is then the cause of the end.
             state.update(events.late_signal().ok_or(error)?);
@@ -61,10 +65,61 @@ pub fn run(
         })
     });
     // The terminal is back. The stop of the agent can take some time.
-    if let Some(link) = link {
-        link.stop();
+    if let Some(connection) = connection {
+        connection.stop();
     }
     result
+}
+
+/// The link to the one agent process of the run, and what starts it again.
+struct AgentConnection<'a> {
+    agent: &'a dyn AgentPort,
+    command: AgentCommand,
+    sender: Sender<input::Message>,
+    link: Box<dyn AgentLink>,
+}
+
+impl<'a> AgentConnection<'a> {
+    fn start(
+        agent: &'a dyn AgentPort,
+        command: AgentCommand,
+        sender: Sender<input::Message>,
+    ) -> Self {
+        let link = agent.connect(command.clone(), input::agent_events(sender.clone()));
+        AgentConnection {
+            agent,
+            command,
+            sender,
+            link,
+        }
+    }
+
+    /// Stop the agent process, then start the same command again. At most
+    /// one agent process runs at a time.
+    fn restart(&mut self) {
+        let stopped = Box::new(Stopped);
+        std::mem::replace(&mut self.link, stopped).stop();
+        // The old link sent each of its events before its stop returned.
+        // Each agent event after this one comes from the new process.
+        let _ = self.sender.send(Ok(Some(Event::AgentStarting)));
+        self.link = self.agent.connect(
+            self.command.clone(),
+            input::agent_events(self.sender.clone()),
+        );
+    }
+
+    fn stop(self) {
+        self.link.stop();
+    }
+}
+
+/// The link while no agent process runs.
+struct Stopped;
+
+impl AgentLink for Stopped {
+    fn send(&self, _command: ModelCommand) {}
+
+    fn stop(self: Box<Self>) {}
 }
 
 /// Draw the state and apply the events, until an event ends the run.
@@ -75,6 +130,7 @@ fn drive(
     control: &InputControl,
     probes: &ProbeResults,
     host: &dyn HostPort,
+    connection: &mut AgentConnection<'_>,
 ) -> io::Result<Exit> {
     let size = terminal.size()?;
     state.update(Event::Resize {
@@ -101,6 +157,11 @@ fn drive(
         }
         if let Some(exit) = state.exit() {
             return Ok(exit);
+        }
+        if state.take_restart() {
+            // The screen shows `Connecting` while the old agent stops.
+            draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
+            connection.restart();
         }
     }
 }

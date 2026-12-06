@@ -39,13 +39,16 @@ pub enum Dialog {
     /// The confirmation of `app.quit`, with the count of the live sessions
     /// that still work.
     Quit { working: usize },
+    /// The confirmation of `agent.restart`, with the count of the live
+    /// sessions that still work.
+    Restart { working: usize },
 }
 
 impl Dialog {
     /// The context of the keys while the dialog has the focus.
     pub fn context(self) -> Context {
         match self {
-            Dialog::Quit { .. } => Context::Confirm,
+            Dialog::Quit { .. } | Dialog::Restart { .. } => Context::Confirm,
         }
     }
 }

@@ -5,7 +5,7 @@ use lott_core::model::{Activity, Plan, Session};
 use lott_core::safety::{DisplayOptions, truncate_to_width, truncate_to_width_ellipsis};
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
-use lott_core::{AgentFailure, Connection, FailureKind, HistorySearchView, Note, NoteLevel, State};
+use lott_core::{AgentFailure, Connection, HistorySearchView, Note, NoteLevel, State};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
@@ -239,6 +239,15 @@ fn dialog_text(dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
                 Line::from("y: quit  n: stay").dim(),
             ],
         ),
+        Dialog::Restart { working } => (
+            "Restart",
+            vec![
+                Line::from(format!(
+                    "Restart the agent? Sessions that still work: {working}"
+                )),
+                Line::from("y: restart  n: keep the agent").dim(),
+            ],
+        ),
     }
 }
 
@@ -272,13 +281,7 @@ fn connection(connection: &Connection) -> Text<'_> {
 }
 
 fn failed(failure: &AgentFailure) -> Text<'_> {
-    let summary = match &failure.kind {
-        FailureKind::Start { program, error } => {
-            format!("Agent failed to start: {program}: {error}")
-        }
-        FailureKind::Handshake { cause } => format!("Handshake failed: {cause}"),
-        FailureKind::Exit(end) => format!("Agent exited: {end}"),
-    };
+    let summary = failure.kind.to_string();
     let mut lines = vec![Line::from(summary).red()];
     if !failure.error_output.is_empty() {
         lines.push(Line::default());

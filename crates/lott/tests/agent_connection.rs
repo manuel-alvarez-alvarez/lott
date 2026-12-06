@@ -146,6 +146,14 @@ fn main() -> ExitCode {
             an_agent_that_ignores_end_of_input_is_killed_after_2_seconds,
         ),
         ("sigterm_stops_the_agent", sigterm_stops_the_agent),
+        (
+            "restart_after_an_exit_starts_the_agent_again",
+            restart_after_an_exit_starts_the_agent_again,
+        ),
+        (
+            "a_restart_without_the_program_shows_a_start_failure",
+            a_restart_without_the_program_shows_a_start_failure,
+        ),
     ];
     let trials = tests
         .iter()
@@ -775,8 +783,8 @@ fn a_request_from_the_agent_gets_method_not_found() {
 fn a_notification_and_an_invalid_line_keep_the_connection() {
     let notification = json!({
         "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": { "sessionId": "s", "update": { "sessionUpdate": "plan", "entries": [] } },
+        "method": "_example/unknown",
+        "params": { "value": 1 },
     });
     let fixture = Fixture::new(
         Script::new()
@@ -795,12 +803,10 @@ fn a_notification_and_an_invalid_line_keep_the_connection() {
     fixture.wait_for_lines("reply.jsonl", 1);
 
     thread::sleep(Duration::from_millis(200));
-    assert!(
-        terminal
-            .screen()
-            .contents()
-            .contains("Connected: Fake Agent")
-    );
+    assert!(terminal.is_running());
+    let screen = terminal.screen().contents();
+    assert!(screen.contains("Connected: Fake Agent"), "{screen}");
+    assert!(!screen.contains("hello"), "{screen}");
     quit(&mut terminal);
 }
 
@@ -886,4 +892,51 @@ fn sigterm_stops_the_agent() {
     assert_eq!(terminal.wait_for_exit().exit_code(), 143);
     let pid = fixture.records("start.jsonl")[0].pid;
     assert!(!exists(pid), "the agent process {pid} still runs");
+}
+
+// Scenario: agent-connection > Agent restart > Restart after an exit
+fn restart_after_an_exit_starts_the_agent_again() {
+    let fixture = Fixture::new(
+        Script::new()
+            .then(record("start.jsonl"))
+            .then(Step::Read {
+                save: Some("first.jsonl".into()),
+            })
+            .then(Step::Respond {
+                result: connected_agent(),
+            })
+            .then(Step::Exit { status: 1 }),
+    );
+    let mut terminal = fixture.lott_with_agent();
+    wait_for_text(&terminal, "Agent exited: status 1");
+    assert_eq!(fixture.records("start.jsonl").len(), 1);
+
+    terminal.press(b"/restart\r");
+
+    let first = fixture.wait_for_lines("first.jsonl", 2);
+    let records = fixture.records("start.jsonl");
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].pid, records[1].pid);
+    let message: Value = serde_json::from_str(&first[1]).expect("the line is one JSON value");
+    assert_eq!(message["method"], "initialize");
+    quit(&mut terminal);
+}
+
+fn a_restart_without_the_program_shows_a_start_failure() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(connected_agent())
+            .then(Step::Exit { status: 1 }),
+    );
+    let mut terminal = fixture.lott_with_agent();
+    wait_for_text(&terminal, "Agent exited: status 1");
+
+    std::fs::remove_file(fixture.agent()).unwrap();
+    terminal.press(b"/restart\r");
+
+    wait_for_text(&terminal, "Agent failed to start");
+    assert!(terminal.is_running());
+    terminal.press(b"/restart\r");
+    wait_for_text(&terminal, "Agent failed to start");
+    assert_eq!(quit(&mut terminal), 0);
 }
