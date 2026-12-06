@@ -5,6 +5,7 @@
 
 pub mod action;
 mod agent;
+pub mod attachments;
 pub mod catalog;
 pub mod commands;
 pub mod composer;
@@ -26,6 +27,10 @@ pub use agent::{
     Abilities, AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, AuthKind, AuthMethod,
     Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, QuestionAnswer, StoredSession,
     safe_text,
+};
+pub use attachments::{
+    ClipboardImageOutcome, IndexEntry, IndexEvent, IndexRequest, MentionList, MentionResolution,
+    MentionTarget, PasteRequest, PastedPathOutcome, PendingPrompt, ResolvedPrompt,
 };
 pub use catalog::{
     AgentPickerRow, AgentPickerView, AgentRowKind, RegistryAvailability, RegistryEntry,
@@ -51,8 +56,9 @@ use model::{
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
 
@@ -100,6 +106,14 @@ pub enum Event {
     /// The old agent process of a restart has stopped, and the agent starts
     /// again. Each agent event after it comes from the new process.
     AgentStarting,
+    /// Asynchronous update from the background file index.
+    Index(IndexEvent),
+    /// Result of reading an image from the system clipboard.
+    ClipboardImage(ClipboardImageOutcome),
+    /// Result of inspecting a cleaned bracketed paste path on disk.
+    PastedPath(PastedPathOutcome),
+    /// Result of resolving mention chips on disk at submit time.
+    PromptResolved(Box<ResolvedPrompt>),
 }
 
 /// The terminal dimensions known to [`State`].
@@ -226,6 +240,15 @@ pub struct State {
     value_picker: ValuePickerState,
     /// The child session shown in a child view, when one is open.
     child_view: Option<SessionId>,
+    mention: MentionState,
+    /// Pending requests to build the file index or read one directory at the limit.
+    index_requests: Vec<IndexRequest>,
+    /// Whether `prompt.paste_image` asked the host to read a clipboard image.
+    clipboard_image_requested: bool,
+    /// A bracketed paste whose cleaned text is an absolute path awaiting host inspection.
+    paste_request: Option<PasteRequest>,
+    /// A submitted draft with mention chips awaiting host file resolution.
+    pending_prompt: Option<Box<PendingPrompt>>,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -259,6 +282,36 @@ struct AgentPickerState {
     selected: usize,
     registry_entries: Vec<RegistryEntry>,
     registry_status: RegistryStatus,
+}
+
+/// The state of the mention popup and the cached file index.
+#[derive(Debug, Default)]
+struct MentionState {
+    active: Option<ActiveMention>,
+    index: FileIndexState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveMention {
+    /// Byte offset of the `@` that opened the popup in the draft text.
+    at_byte: usize,
+    /// Last query seen, so selection resets to 0 on each query change.
+    last_query: String,
+    selected: usize,
+}
+
+#[derive(Debug, Default)]
+struct FileIndexState {
+    generation: u64,
+    roots: Option<(PathBuf, Vec<PathBuf>)>,
+    entries: Vec<IndexEntry>,
+    partial: Vec<IndexEntry>,
+    dir_entries: Vec<IndexEntry>,
+    requested_dirs: HashSet<String>,
+    building: bool,
+    has_completed: bool,
+    at_limit: bool,
+    completed_at: Option<Instant>,
 }
 
 /// The filter and the selection of the palette.
@@ -399,6 +452,9 @@ impl State {
             }
             Event::Key(key) if self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
+                Dispatch::Action(action) if self.mention_open() => {
+                    self.run_mention_key(key, action, now);
+                }
                 Dispatch::Action(action) => self.run(action, now),
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
@@ -407,9 +463,19 @@ impl State {
                             self.run(registered("app.help"), now);
                         }
                         Focus::Composer => {
+                            let cursor_before = self.composer().cursor();
+                            let mention_trigger = text == '@'
+                                && (cursor_before == 0
+                                    || self.composer().text()[..cursor_before]
+                                        .chars()
+                                        .next_back()
+                                        .is_some_and(char::is_whitespace));
                             self.edit_composer(|draft, _| draft.insert_char(text));
                             if let Some(session) = self.sessions.visible_mut() {
                                 session.suggestions.clear();
+                            }
+                            if mention_trigger {
+                                self.open_mention(cursor_before, now);
                             }
                         }
                         Focus::Overlay(Overlay::HistorySearch) => {
@@ -480,9 +546,16 @@ impl State {
                     }
                 } else if self.focus() == Focus::Composer && !self.vim_paste(&text) {
                     self.quit_armed = None;
-                    let lines = self.settings.composer.paste_chip_lines;
-                    let chars = self.settings.composer.paste_chip_chars;
-                    self.edit_composer(|draft, _| draft.paste(&text, lines, chars));
+                    self.mention.active = None;
+                    if let Some(path) = attachments::clean_pasted_path(&text) {
+                        self.paste_request = Some(PasteRequest {
+                            raw: text,
+                            path,
+                            max_image_bytes: self.settings.attachments.image_max_bytes,
+                        });
+                    } else {
+                        self.paste_raw(&text);
+                    }
                 }
             }
             Event::Editor(outcome) => self.editor_done(outcome),
@@ -514,8 +587,17 @@ impl State {
             Event::AgentStarting => {
                 self.pending_starts = self.pending_starts.saturating_sub(1);
             }
+            Event::Index(event) => self.apply_index_event(event, now),
+            Event::ClipboardImage(outcome) => self.apply_clipboard_image(outcome),
+            Event::PastedPath(outcome) => self.apply_pasted_path(outcome),
+            Event::PromptResolved(resolved) => {
+                let built =
+                    attachments::build_prompt_content(&resolved.draft, &resolved.resolutions);
+                self.finish_submit(resolved.session, built);
+            }
         }
         self.sync_slash();
+        self.sync_mention();
     }
 
     /// The time of the event that the state applies now.
@@ -713,9 +795,9 @@ impl State {
     }
 
     /// The context of the keys: the context of the focus, or `popup` while
-    /// the slash list is open.
+    /// the slash list or mention list is open.
     fn input_context(&self) -> Context {
-        if self.slash_open() {
+        if self.slash_open() || self.mention_open() {
             Context::Popup
         } else {
             self.focus().context()
@@ -856,6 +938,426 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    fn effective_run_dir(&self) -> PathBuf {
+        if !self.directory.as_os_str().is_empty() {
+            self.directory.clone()
+        } else {
+            self.visible()
+                .and_then(|s| s.cwd.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    fn effective_additional_dirs(&self) -> Vec<PathBuf> {
+        self.visible()
+            .and_then(|s| s.additional_directories.clone())
+            .unwrap_or_default()
+    }
+
+    fn mention_open(&self) -> bool {
+        self.focus() == Focus::Composer && self.mention.active.is_some()
+    }
+
+    fn open_mention(&mut self, at_byte: usize, now: Instant) {
+        self.mention.active = Some(ActiveMention {
+            at_byte,
+            last_query: String::new(),
+            selected: 0,
+        });
+        self.maybe_request_index(now);
+    }
+
+    fn maybe_request_index(&mut self, now: Instant) {
+        let run_dir = self.effective_run_dir();
+        let additional_dirs = self.effective_additional_dirs();
+        let roots = (run_dir.clone(), additional_dirs.clone());
+        let roots_changed = self.mention.index.roots.as_ref() != Some(&roots);
+        let needs_build = if !self.mention.index.has_completed {
+            !self.mention.index.building || roots_changed
+        } else if roots_changed {
+            true
+        } else {
+            !self.mention.index.building
+                && self.mention.index.completed_at.is_some_and(|t| {
+                    now.saturating_duration_since(t) > attachments::INDEX_REFRESH_AGE
+                })
+        };
+        if needs_build {
+            self.mention.index.generation += 1;
+            self.mention.index.roots = Some(roots);
+            self.mention.index.building = true;
+            if !self.mention.index.has_completed || roots_changed {
+                self.mention.index.partial.clear();
+                if roots_changed {
+                    self.mention.index.entries.clear();
+                    self.mention.index.dir_entries.clear();
+                    self.mention.index.requested_dirs.clear();
+                    self.mention.index.has_completed = false;
+                    self.mention.index.at_limit = false;
+                }
+            }
+            self.index_requests.push(IndexRequest::Build {
+                generation: self.mention.index.generation,
+                run_dir,
+                additional_dirs,
+            });
+        }
+    }
+
+    fn apply_index_event(&mut self, event: IndexEvent, now: Instant) {
+        match event {
+            IndexEvent::Batch {
+                generation,
+                entries,
+            } => {
+                if generation == self.mention.index.generation && !self.mention.index.has_completed
+                {
+                    self.mention.index.partial.extend(entries);
+                }
+            }
+            IndexEvent::Finished {
+                generation,
+                entries,
+                at_limit,
+            } => {
+                if generation == self.mention.index.generation {
+                    self.mention.index.entries = entries;
+                    self.mention.index.partial.clear();
+                    self.mention.index.dir_entries.clear();
+                    self.mention.index.requested_dirs.clear();
+                    self.mention.index.at_limit = at_limit;
+                    self.mention.index.building = false;
+                    self.mention.index.has_completed = true;
+                    self.mention.index.completed_at = Some(now);
+                }
+            }
+            IndexEvent::DirEntries {
+                generation,
+                entries,
+                ..
+            } => {
+                if generation == self.mention.index.generation {
+                    for entry in entries {
+                        let known = self
+                            .mention
+                            .index
+                            .entries
+                            .iter()
+                            .chain(self.mention.index.dir_entries.iter())
+                            .any(|existing| existing.path == entry.path);
+                        if !known {
+                            self.mention.index.dir_entries.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn mention_query(&self) -> Option<&str> {
+        let active = self.mention.active.as_ref()?;
+        let draft = self.composer();
+        let text = draft.text();
+        let cursor = draft.cursor();
+        if active.at_byte >= text.len()
+            || text.as_bytes().get(active.at_byte) != Some(&b'@')
+            || cursor <= active.at_byte
+        {
+            return None;
+        }
+        let query = text.get(active.at_byte + 1..cursor)?;
+        if query
+            .chars()
+            .any(|c| c.is_whitespace() || composer::is_chip_char(c))
+        {
+            return None;
+        }
+        Some(query)
+    }
+
+    fn sync_mention(&mut self) {
+        let Some(query) = self.mention_query().map(str::to_owned) else {
+            self.mention.active = None;
+            return;
+        };
+        if let Some(active) = &mut self.mention.active
+            && active.last_query != query
+        {
+            active.last_query = query.clone();
+            active.selected = 0;
+        }
+        if self.mention.index.has_completed
+            && self.mention.index.at_limit
+            && let Some(slash) = query.rfind('/')
+        {
+            let dir_prefix = &query[..=slash];
+            if !dir_prefix.is_empty() && !self.mention.index.requested_dirs.contains(dir_prefix) {
+                self.mention
+                    .index
+                    .requested_dirs
+                    .insert(dir_prefix.to_owned());
+                let (run_dir, additional_dirs) =
+                    self.mention.index.roots.clone().unwrap_or_else(|| {
+                        (self.effective_run_dir(), self.effective_additional_dirs())
+                    });
+                self.index_requests.push(IndexRequest::ReadDir {
+                    generation: self.mention.index.generation,
+                    run_dir,
+                    additional_dirs,
+                    dir_prefix: dir_prefix.to_owned(),
+                });
+            }
+        }
+    }
+
+    fn mention_matches(&self, query: &str) -> Vec<IndexEntry> {
+        if !self.mention.index.has_completed {
+            attachments::match_and_sort_entries(&self.mention.index.partial, query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else if self.mention.index.dir_entries.is_empty() {
+            attachments::match_and_sort_entries(&self.mention.index.entries, query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            let mut combined = Vec::with_capacity(
+                self.mention.index.entries.len() + self.mention.index.dir_entries.len(),
+            );
+            combined.extend(self.mention.index.entries.iter().cloned());
+            combined.extend(self.mention.index.dir_entries.iter().cloned());
+            attachments::match_and_sort_entries(&combined, query)
+                .into_iter()
+                .cloned()
+                .collect()
+        }
+    }
+
+    /// The mention popup, while it is open.
+    pub fn mention_list(&self) -> Option<MentionList> {
+        if !self.mention_open() {
+            return None;
+        }
+        let query = self.mention_query()?.to_owned();
+        let rows = self.mention_matches(&query);
+        let active = self.mention.active.as_ref()?;
+        let selected = active.selected.min(rows.len().saturating_sub(1));
+        Some(MentionList {
+            query,
+            rows,
+            selected,
+            indexing: self.mention.index.building && !self.mention.index.has_completed,
+            at_limit: self.mention.index.has_completed && self.mention.index.at_limit,
+        })
+    }
+
+    fn run_mention_key(&mut self, key: Key, action: &'static Action, now: Instant) {
+        let id = action.id;
+        if id == "popup.submit" {
+            self.run_mention_popup("list.accept");
+        } else if id == "list.accept" && key == Key::plain(KeyCode::Tab) {
+            self.run_mention_popup("mention.complete");
+        } else if id == "mention.complete" || id.starts_with("list.") {
+            self.run_mention_popup(id);
+        } else {
+            self.run(action, now);
+        }
+    }
+
+    fn run_mention_popup(&mut self, id: &str) {
+        let Some(list) = self.mention_list() else {
+            return;
+        };
+        let last = list.rows.len().saturating_sub(1);
+        let selected = list.selected.min(last);
+        match id {
+            "list.up" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = selected.saturating_sub(1);
+                }
+            }
+            "list.down" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = (selected + 1).min(last);
+                }
+            }
+            "list.page_up" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = selected.saturating_sub(attachments::MENTION_POPUP_MAX_ROWS);
+                }
+            }
+            "list.page_down" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = (selected + attachments::MENTION_POPUP_MAX_ROWS).min(last);
+                }
+            }
+            "list.first" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = 0;
+                }
+            }
+            "list.last" => {
+                if let Some(active) = &mut self.mention.active {
+                    active.selected = last;
+                }
+            }
+            "list.cancel" => {
+                self.mention.active = None;
+            }
+            "list.accept" => {
+                self.accept_mention_row(list.rows.get(selected));
+            }
+            "mention.complete" => match list.rows.get(selected) {
+                Some(entry) if entry.is_dir => {
+                    if let Some(at_byte) = self.mention.active.as_ref().map(|a| a.at_byte) {
+                        let cursor = self.composer().cursor();
+                        let dir_path = entry.path.clone();
+                        self.edit_composer(|d, _| {
+                            d.replace_range_with_text(at_byte + 1, cursor, &dir_path);
+                        });
+                    }
+                }
+                row => self.accept_mention_row(row),
+            },
+            _ => {}
+        }
+    }
+
+    fn accept_mention_row(&mut self, row: Option<&IndexEntry>) {
+        if let Some(entry) = row
+            && let Some(at_byte) = self.mention.active.as_ref().map(|a| a.at_byte)
+        {
+            let cursor = self.composer().cursor();
+            let chip = Chip::mention_entry(&entry.path, entry.absolute_path.clone(), entry.is_dir);
+            self.edit_composer(|d, _| d.replace_range_with_chip_and_space(at_byte, cursor, chip));
+        }
+        self.mention.active = None;
+    }
+
+    fn paste_raw(&mut self, text: &str) {
+        let lines = self.settings.composer.paste_chip_lines;
+        let chars = self.settings.composer.paste_chip_chars;
+        self.edit_composer(|draft, _| draft.paste(text, lines, chars));
+    }
+
+    fn can_attach_image(&self) -> bool {
+        matches!(self.connection, Connection::Connected { .. }) && self.abilities.image_prompt
+    }
+
+    fn attach_image_bytes(&mut self, bytes: Arc<[u8]>) {
+        if !self.can_attach_image() {
+            self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+            return;
+        }
+        let Some(mime) = attachments::detect_image_mime(&bytes) else {
+            self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+            return;
+        };
+        let size = bytes.len() as u64;
+        let limit = self.settings.attachments.image_max_bytes;
+        if size > limit {
+            self.footer_message = Some(attachments::image_too_large_message(size, limit));
+            return;
+        }
+        let number = self.composer().next_image_number();
+        self.insert_chip(Chip::image_data(number, mime, bytes));
+    }
+
+    fn apply_clipboard_image(&mut self, outcome: ClipboardImageOutcome) {
+        match outcome {
+            ClipboardImageOutcome::NoProgram => {
+                self.footer_message = Some(attachments::INSTALL_CLIPBOARD_PROGRAM.to_owned());
+            }
+            ClipboardImageOutcome::NoImage => {
+                self.footer_message = Some(attachments::NO_CLIPBOARD_IMAGE.to_owned());
+            }
+            ClipboardImageOutcome::UnsupportedFormat => {
+                if !self.can_attach_image() {
+                    self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+                } else {
+                    self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+                }
+            }
+            ClipboardImageOutcome::Image(bytes) => self.attach_image_bytes(bytes),
+        }
+    }
+
+    fn apply_pasted_path(&mut self, outcome: PastedPathOutcome) {
+        match outcome {
+            PastedPathOutcome::NotFound { raw } => self.paste_raw(&raw),
+            PastedPathOutcome::Image {
+                mime_type: _,
+                size,
+                data,
+            } => {
+                if !self.can_attach_image() {
+                    self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+                    return;
+                }
+                let limit = self.settings.attachments.image_max_bytes;
+                if size > limit {
+                    self.footer_message = Some(attachments::image_too_large_message(size, limit));
+                    return;
+                }
+                let Some(bytes) = data else {
+                    self.footer_message = Some(attachments::image_too_large_message(size, limit));
+                    return;
+                };
+                let Some(detected) = attachments::detect_image_mime(&bytes) else {
+                    self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+                    return;
+                };
+                let number = self.composer().next_image_number();
+                self.insert_chip(Chip::image_data(number, detected, bytes));
+            }
+            PastedPathOutcome::File { raw, path, is_dir } => {
+                let run_dir = self.effective_run_dir();
+                if !run_dir.as_os_str().is_empty()
+                    && let Ok(rel) = path.strip_prefix(&run_dir)
+                    && !rel.as_os_str().is_empty()
+                {
+                    let display = rel.to_string_lossy().into_owned();
+                    let chip = Chip::mention_entry(&display, path, is_dir);
+                    self.insert_chip(chip);
+                    return;
+                }
+                for additional in self.effective_additional_dirs() {
+                    if !additional.as_os_str().is_empty()
+                        && path.starts_with(&additional)
+                        && path != additional
+                    {
+                        let display = path.to_string_lossy().into_owned();
+                        let chip = Chip::mention_entry(&display, path, is_dir);
+                        self.insert_chip(chip);
+                        return;
+                    }
+                }
+                self.paste_raw(&raw);
+            }
+        }
+    }
+
+    /// Take pending file index requests for the host layer.
+    pub fn take_index_requests(&mut self) -> Vec<IndexRequest> {
+        std::mem::take(&mut self.index_requests)
+    }
+
+    /// Take and clear a pending `prompt.paste_image` request.
+    pub fn take_clipboard_image_request(&mut self) -> bool {
+        std::mem::take(&mut self.clipboard_image_requested)
+    }
+
+    /// Take a pending bracketed paste path inspection request.
+    pub fn take_paste_request(&mut self) -> Option<PasteRequest> {
+        self.paste_request.take()
+    }
+
+    /// Take a submitted draft awaiting mention file resolution on disk.
+    pub fn take_pending_prompt(&mut self) -> Option<PendingPrompt> {
+        self.pending_prompt.take().map(|p| *p)
     }
 
     /// The palette, while its overlay is open.
@@ -1269,6 +1771,18 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::ValuePicker) => {
                 self.run_value_picker(id);
             }
+            id if self.mention_open()
+                && (id.starts_with("list.")
+                    || id == "popup.submit"
+                    || id == "mention.complete") =>
+            {
+                let mapped = if id == "popup.submit" {
+                    "list.accept"
+                } else {
+                    id
+                };
+                self.run_mention_popup(mapped);
+            }
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
             }
@@ -1360,6 +1874,7 @@ impl State {
                 }
             }
             "prompt.editor" => self.editor_request = Some(self.composer().entry_text()),
+            "prompt.paste_image" => self.clipboard_image_requested = true,
             _ => {}
         }
     }
@@ -1369,15 +1884,18 @@ impl State {
     /// take stays in the composer.
     fn submit(&mut self, now: Instant) {
         self.composer_mut().vim_reset();
+        self.mention.active = None;
         if self.draft_is_blank() {
             return;
         }
-        // A client command runs its action. It stays out of the history.
-        let text = self.composer().text().to_owned();
+        // A client command runs its action. Each chip counts as its chip text
+        // in the argument, and `lott` reads no file for it.
+        let entry_text = self.composer().entry_text();
         let commands = self.agent_commands();
-        if let Slash::Client(action, argument) = commands::resolve(&text, commands) {
+        if let Slash::Client(action, argument) = commands::resolve(&entry_text, commands) {
+            let argument = argument.to_owned();
             self.composer_mut().clear();
-            self.run_with(action, argument, now);
+            self.run_with(action, &argument, now);
             return;
         }
         let Some(session) = self.visible() else {
@@ -1413,20 +1931,43 @@ impl State {
             return;
         }
         let session = session.id.clone();
-        let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
-        if removed > 0 {
-            let noun = if removed == 1 {
+        let run_dir = self.effective_run_dir();
+        let taken = self.composer_mut().take_draft();
+        let targets = attachments::mention_targets(&taken, &run_dir);
+        if targets.is_empty() {
+            let built = attachments::build_prompt_content(&taken, &[]);
+            self.finish_submit(session, built);
+        } else {
+            self.pending_prompt = Some(Box::new(PendingPrompt {
+                session,
+                draft: taken,
+                targets,
+                embed: self.settings.attachments.embed,
+                embed_max_bytes: self.settings.attachments.embed_max_bytes,
+                can_embed: self.abilities.embedded_context,
+            }));
+        }
+    }
+
+    fn finish_submit(&mut self, session: SessionId, built: attachments::BuiltPrompt) {
+        if let Some(message) = attachments::missing_files_message(&built.missing_files) {
+            self.footer_message = Some(message);
+        } else if built.invisible_removed > 0 {
+            let noun = if built.invisible_removed == 1 {
                 "character"
             } else {
                 "characters"
             };
-            self.say(format!("Removed {removed} invisible {noun}"));
+            self.say(format!(
+                "Removed {} invisible {noun}",
+                built.invisible_removed
+            ));
         }
-        self.add_history(&text);
+        self.add_history(&built.history_text);
         if let Some(visible) = self.sessions.visible_mut() {
             visible.suggestions.clear();
         }
-        self.send_prompt(session, text);
+        self.send_prompt(session, built.blocks, built.history_text);
     }
 
     /// Whether the draft has only white space and no attachment.
@@ -1435,18 +1976,18 @@ impl State {
         let attachment = draft
             .chips()
             .iter()
-            .any(|chip| matches!(chip.kind, ChipKind::Mention | ChipKind::Image));
+            .any(|chip| matches!(chip.kind, ChipKind::Mention { .. } | ChipKind::Image { .. }));
         !attachment && draft.entry_text().trim().is_empty()
     }
 
-    /// Send `text` as the prompt of `session`. The activity becomes `running`
+    /// Send `content` as the prompt of `session`. The activity becomes `running`
     /// at once, so that a second prompt waits.
-    fn send_prompt(&mut self, session: SessionId, text: String) {
+    fn send_prompt(&mut self, session: SessionId, content: PromptContent, submitted_text: String) {
         self.prompt_ids += 1;
         self.commands.push(ModelCommand::Prompt {
             session: session.clone(),
             prompt: PromptId(self.prompt_ids),
-            content: vec![ContentBlock::Text(text.clone())],
+            content,
         });
         self.sessions.apply(
             SessionEvent::Update {
@@ -1460,7 +2001,7 @@ impl State {
             },
             self.clock(),
         );
-        self.submitted = Some(text);
+        self.submitted = Some(submitted_text);
     }
 
     /// `app.interrupt`: do the first step of the interrupt table that
@@ -2455,13 +2996,13 @@ impl State {
                 };
                 if let Some(content) = queued {
                     let text = content
-                        .into_iter()
+                        .iter()
                         .filter_map(|block| match block {
-                            ContentBlock::Text(t) => Some(t),
+                            ContentBlock::Text(t) => Some(t.as_str()),
                             _ => None,
                         })
                         .collect::<String>();
-                    self.send_prompt(session_id.clone(), text);
+                    self.send_prompt(session_id.clone(), content, text);
                 }
                 return;
             };

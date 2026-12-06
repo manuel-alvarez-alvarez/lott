@@ -101,3 +101,40 @@ pub fn truncate_to_width_ellipsis(text: &str, max_width: usize, options: Display
     out.push_str(ellipsis);
     out
 }
+
+/// Truncate `text` from its start to at most `max_width` columns, prepending an
+/// ellipsis (`…` or ASCII `...`) when cut.
+pub fn truncate_start_ellipsis(text: &str, max_width: usize, options: DisplayOptions) -> String {
+    if display_width(text) <= max_width {
+        return text.to_owned();
+    }
+    let (ellipsis, ellipsis_width) = if options.ascii {
+        ("...", 3)
+    } else {
+        ("\u{2026}", 1)
+    };
+    let budget = if max_width < ellipsis_width {
+        max_width
+    } else {
+        max_width - ellipsis_width
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut width = 0;
+    for grapheme in text.graphemes(true).rev() {
+        let grapheme_width = grapheme_display_width(grapheme);
+        if width + grapheme_width > budget {
+            break;
+        }
+        kept.push(grapheme);
+        width += grapheme_width;
+    }
+    kept.reverse();
+    let mut out = String::new();
+    if max_width >= ellipsis_width {
+        out.push_str(ellipsis);
+    }
+    for grapheme in kept {
+        out.push_str(grapheme);
+    }
+    out
+}

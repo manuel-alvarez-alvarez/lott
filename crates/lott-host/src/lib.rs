@@ -10,16 +10,24 @@ mod editor;
 mod environment;
 mod files;
 mod history;
+mod index;
 mod log;
 mod parse;
 
 pub use catalog::{program_identity, resolve_program};
-pub use clipboard::{NativeCopy, has_ssh, in_tmux, write_native_clipboard};
+pub use clipboard::{
+    NativeCopy, has_ssh, in_tmux, read_clipboard_image, read_clipboard_image_linux,
+    write_native_clipboard,
+};
 pub use config::{Config, ConfigError, ConfigFile, FAULT_STATUS, Loaded};
 pub use editor::ProcessEditor;
 pub use environment::Environment;
 pub use files::{Dirs, LottFile, Place};
 pub use history::{read_history, write_history};
+pub use index::{
+    IndexBuild, build_file_index, build_file_index_with_limit, inspect_pasted_path,
+    read_directory_at_limit, resolve_mention_target,
+};
 
 use lott_core::{EditorOutcome, HistoryEntry, HostPort};
 

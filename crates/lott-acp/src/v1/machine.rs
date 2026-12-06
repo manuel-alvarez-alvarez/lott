@@ -878,7 +878,13 @@ impl Machine {
         };
         match outcome.as_str() {
             "injected" | "startedNewTurn" => {
-                self.update(session, SessionUpdate::PromptSent { prompt, content });
+                self.update(
+                    session,
+                    SessionUpdate::PromptSent {
+                        prompt,
+                        content: timeline_prompt_content(content),
+                    },
+                );
             }
             "promptRequired" => self.hold_first(session, prompt, content),
             _ => {
@@ -925,7 +931,13 @@ impl Machine {
         if let Some(known) = self.sessions.get_mut(session) {
             known.prompt = Some(id);
         }
-        self.update(session, SessionUpdate::PromptSent { prompt, content });
+        self.update(
+            session,
+            SessionUpdate::PromptSent {
+                prompt,
+                content: timeline_prompt_content(content),
+            },
+        );
         self.report_state(session, ReportedState::Running, None);
     }
 
@@ -1882,6 +1894,39 @@ fn suggestion(value: &Value) -> Option<PromptContent> {
         .iter()
         .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::ResourceLink { .. }));
     (sendable && !content.is_empty()).then_some(content)
+}
+
+/// Drop raw image bytes and embedded file text before storing a sent prompt in
+/// the timeline, so the user message keeps chips at their places without
+/// retaining or displaying file contents or image data.
+fn timeline_prompt_content(content: PromptContent) -> PromptContent {
+    content
+        .into_iter()
+        .map(|block| match block {
+            ContentBlock::Image {
+                mime_type, size, ..
+            } => ContentBlock::Image {
+                mime_type,
+                size,
+                data: None,
+            },
+            ContentBlock::Resource {
+                uri,
+                mime_type,
+                body,
+            } if uri.starts_with("file://") => ContentBlock::Resource {
+                uri,
+                mime_type,
+                body: match body {
+                    lott_core::model::ResourceBody::Text(_) => {
+                        lott_core::model::ResourceBody::Text(String::new())
+                    }
+                    blob => blob,
+                },
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// Wire metadata extracted from one received line.

@@ -13,12 +13,15 @@ mod screen;
 mod terminal;
 
 use std::io;
+use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use input::{Events, InputControl};
-use lott_core::settings::Clipboard;
+use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
-    AgentCommand, AgentLink, AgentPort, Event, Exit, HostPort, ModelCommand, Note, Settings, State,
+    AgentCommand, AgentLink, AgentPort, ClipboardImageOutcome, Event, Exit, HostPort, IndexEvent,
+    IndexRequest, MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome,
+    ResolvedPrompt, Settings, State,
 };
 use lott_core::{EditorOutcome, StatusContext};
 use ratatui::backend::{Backend, ClearType};
@@ -59,6 +62,39 @@ pub trait Host: HostPort {
     /// Whether `lott` is running inside tmux (for OSC 52 passthrough).
     fn in_tmux(&self) -> bool {
         false
+    }
+
+    /// Start a background file index build or single-directory read, sending
+    /// events through `emit`.
+    fn request_index(&self, _request: IndexRequest, _emit: Box<dyn Fn(IndexEvent) + Send>) {}
+
+    /// Read an image from the system clipboard within 2 seconds, delivering
+    /// the outcome through `emit`.
+    fn read_clipboard_image(&self, emit: Box<dyn FnOnce(ClipboardImageOutcome) + Send>) {
+        emit(ClipboardImageOutcome::NoImage);
+    }
+
+    /// Inspect a cleaned bracketed paste path on disk.
+    fn inspect_pasted_path(
+        &self,
+        raw: &str,
+        _path: &Path,
+        _max_image_bytes: u64,
+    ) -> PastedPathOutcome {
+        PastedPathOutcome::NotFound {
+            raw: raw.to_owned(),
+        }
+    }
+
+    /// Resolve one mention chip on disk at submit time.
+    fn resolve_mention(
+        &self,
+        _target: &MentionTarget,
+        _embed: Embed,
+        _embed_max_bytes: u64,
+        _can_embed: bool,
+    ) -> MentionResolution {
+        MentionResolution::NotFound
     }
 }
 
@@ -231,6 +267,44 @@ fn drive(
             let outcome = run_editor(terminal, control, probes, host, &draft)?;
             shaper.forget();
             state.update(Event::Editor(outcome));
+        }
+        if let Some(paste) = state.take_paste_request() {
+            let outcome = host.inspect_pasted_path(&paste.raw, &paste.path, paste.max_image_bytes);
+            state.update(Event::PastedPath(outcome));
+        }
+        if let Some(pending) = state.take_pending_prompt() {
+            let resolutions = pending
+                .targets
+                .iter()
+                .map(|target| {
+                    host.resolve_mention(
+                        target,
+                        pending.embed,
+                        pending.embed_max_bytes,
+                        pending.can_embed,
+                    )
+                })
+                .collect();
+            state.update(Event::PromptResolved(Box::new(ResolvedPrompt {
+                session: pending.session,
+                draft: pending.draft,
+                resolutions,
+            })));
+        }
+        for request in state.take_index_requests() {
+            let tx = connection.sender.clone();
+            host.request_index(
+                request,
+                Box::new(move |event| {
+                    let _ = tx.send(Ok(Some(Event::Index(event))));
+                }),
+            );
+        }
+        if state.take_clipboard_image_request() {
+            let tx = connection.sender.clone();
+            host.read_clipboard_image(Box::new(move |outcome| {
+                let _ = tx.send(Ok(Some(Event::ClipboardImage(outcome))));
+            }));
         }
         if state.take_history_dirty() {
             host.save_history(state.history().entries());

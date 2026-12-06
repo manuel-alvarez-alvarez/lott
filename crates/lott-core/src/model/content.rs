@@ -1,5 +1,7 @@
 //! The identifiers and the content blocks of the model.
 
+use std::sync::Arc;
+
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -61,6 +63,9 @@ pub enum ContentBlock {
         mime_type: String,
         /// The size of the data after the base64 decoding, in bytes.
         size: u64,
+        /// Raw bytes of an attached image to send to the agent. Absent for
+        /// images received from the agent or stored in the timeline.
+        data: Option<Arc<[u8]>>,
     },
     Audio {
         mime_type: String,
@@ -70,6 +75,10 @@ pub enum ContentBlock {
     ResourceLink {
         name: String,
         uri: String,
+        /// Size of the file in bytes. Absent for directories or when unknown.
+        size: Option<u64>,
+        /// MIME type when known. Absent for directories or unknown extensions.
+        mime_type: Option<String>,
     },
     Resource {
         uri: String,

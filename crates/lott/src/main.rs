@@ -1,18 +1,23 @@
 //! The lott binary.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::thread;
 
 use lott::cli::{self, Action, ResolvedTarget, UnknownAgent};
 use lott_core::catalog::{SelectedAgent, named_agent_command};
-use lott_core::settings::Clipboard;
+use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
-    EditorOutcome, HistoryEntry, HostPort, Note, Settings, State, StatusContext, WireTap,
+    ClipboardImageOutcome, EditorOutcome, HistoryEntry, HostPort, IndexEvent, IndexRequest,
+    MentionResolution, MentionTarget, Note, PastedPathOutcome, Settings, State, StatusContext,
+    WireTap,
 };
 use lott_host::{
-    Config, Environment, Host, NativeCopy, SharedLogFile, has_ssh, in_tmux, program_identity,
-    write_native_clipboard,
+    Config, Environment, Host, NativeCopy, SharedLogFile, build_file_index, has_ssh, in_tmux,
+    inspect_pasted_path, program_identity, read_clipboard_image, read_directory_at_limit,
+    resolve_mention_target, write_native_clipboard,
 };
 use lott_tui::CopyOutcome;
 
@@ -77,6 +82,70 @@ impl lott_tui::Host for ProcessHost {
 
     fn in_tmux(&self) -> bool {
         in_tmux(&self.env)
+    }
+
+    fn request_index(&self, request: IndexRequest, emit: Box<dyn Fn(IndexEvent) + Send>) {
+        let env = self.env.clone();
+        thread::spawn(move || match request {
+            IndexRequest::Build {
+                generation,
+                run_dir,
+                additional_dirs,
+            } => {
+                let built = build_file_index(&run_dir, &additional_dirs, &env, |entries| {
+                    emit(IndexEvent::Batch {
+                        generation,
+                        entries,
+                    });
+                });
+                emit(IndexEvent::Finished {
+                    generation,
+                    entries: built.entries,
+                    at_limit: built.at_limit,
+                });
+            }
+            IndexRequest::ReadDir {
+                generation,
+                run_dir,
+                additional_dirs,
+                dir_prefix,
+            } => {
+                let entries =
+                    read_directory_at_limit(&run_dir, &additional_dirs, &dir_prefix, &env);
+                emit(IndexEvent::DirEntries {
+                    generation,
+                    dir_prefix,
+                    entries,
+                });
+            }
+        });
+    }
+
+    fn read_clipboard_image(&self, emit: Box<dyn FnOnce(ClipboardImageOutcome) + Send>) {
+        let env = self.env.clone();
+        thread::spawn(move || {
+            let outcome = read_clipboard_image(&env);
+            emit(outcome);
+        });
+    }
+
+    fn inspect_pasted_path(
+        &self,
+        raw: &str,
+        path: &Path,
+        max_image_bytes: u64,
+    ) -> PastedPathOutcome {
+        inspect_pasted_path(raw, path, max_image_bytes)
+    }
+
+    fn resolve_mention(
+        &self,
+        target: &MentionTarget,
+        embed: Embed,
+        embed_max_bytes: u64,
+        can_embed: bool,
+    ) -> MentionResolution {
+        resolve_mention_target(target, embed, embed_max_bytes, can_embed)
     }
 }
 

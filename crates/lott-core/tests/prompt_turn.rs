@@ -197,7 +197,12 @@ fn a_draft_with_only_an_image_is_sent() {
 
     state.update(key("enter"));
 
-    assert_eq!(prompts(&mut state).len(), 1);
+    let commands = state.take_commands();
+    assert_eq!(commands.len(), 1);
+    assert!(matches!(
+        &commands[0],
+        ModelCommand::Prompt { content, .. } if matches!(content.as_slice(), [ContentBlock::Image { .. }])
+    ));
 }
 
 // Scenario: prompt-turn > Sessions that take no prompt > Reason table

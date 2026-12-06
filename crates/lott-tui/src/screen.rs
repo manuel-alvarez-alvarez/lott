@@ -1,18 +1,20 @@
 //! The view. It reads the state and does not change it.
 
+use lott_core::attachments;
 use lott_core::composer;
 use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
 use lott_core::model::Plan;
 use lott_core::safety::{
-    DisplayOptions, display_width, truncate_to_width, truncate_to_width_ellipsis,
+    DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
+    truncate_to_width_ellipsis,
 };
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
-    HistorySearchView, InlineStyle, Note, NoteLevel, PaletteView, SPINNER_FRAME, SelectedAgent,
-    SlashList, State, ValuePickerRow, ValuePickerView,
+    HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, SPINNER_FRAME,
+    SelectedAgent, SlashList, State, ValuePickerRow, ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -126,6 +128,8 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
     }
     if let Some(list) = state.slash_list() {
         draw_slash_list(state, &list, regions.composer, frame);
+    } else if let Some(list) = state.mention_list() {
+        draw_mention_list(state, &list, regions.composer, frame);
     }
     frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
 }
@@ -638,6 +642,56 @@ fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut 
         })
         .collect();
     draw_rows(lines, list.selected, area, frame);
+}
+
+/// Draw the mention list above the composer: at most 8 rows including the
+/// `Indexing` and `Too many files · type a longer path` banners. Long paths
+/// are cut from the start with `…` (ASCII `...`).
+fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &mut Frame) {
+    let max_height = u16::try_from(attachments::MENTION_POPUP_MAX_ROWS)
+        .unwrap_or(8)
+        .min(composer.y);
+    if max_height == 0 || composer.width == 0 {
+        return;
+    }
+    let width = usize::from(composer.width);
+    let options = display_options(state);
+    let banners = usize::from(list.indexing) + usize::from(list.at_limit);
+    let room = usize::from(max_height).saturating_sub(banners);
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(max_height));
+    if list.indexing {
+        lines.push(Line::from(truncate_to_width(attachments::INDEXING_BANNER, width)).dim());
+    }
+    if list.rows.is_empty() {
+        if !list.indexing && room > 0 {
+            lines.push(Line::from(truncate_to_width(attachments::NO_FILE_MATCHES, width)).dim());
+        }
+    } else if room > 0 {
+        let top = (list.selected + 1).saturating_sub(room);
+        for (index, entry) in list.rows.iter().enumerate().skip(top).take(room) {
+            let text = truncate_start_ellipsis(&entry.path, width, options);
+            let line = Line::from(text);
+            if index == list.selected {
+                lines.push(line.reversed());
+            } else {
+                lines.push(line);
+            }
+        }
+    }
+    if list.at_limit {
+        lines.push(Line::from(truncate_to_width(attachments::TOO_MANY_FILES_BANNER, width)).dim());
+    }
+
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min(max_height);
+    if height == 0 {
+        return;
+    }
+    let area = Rect::new(composer.x, composer.y - height, composer.width, height);
+    frame.render_widget(Clear, area);
+    frame.render_widget(Text::from(lines), area);
 }
 
 /// The rows of text of the composer.

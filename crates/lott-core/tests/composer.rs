@@ -805,12 +805,23 @@ fn alt_e_without_a_chip_shows_a_message() {
 // Scenario: composer > History entry > Entry of a draft with chips
 #[test]
 fn a_history_entry_holds_the_text_of_each_chip() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("see "));
     state.insert_chip(Chip::mention("@src/main.rs"));
     apply(&mut state, typed(" and "));
     state.update(Event::Paste(lines(10)));
-    state.update(key("ctrl+c"));
+    state.update(key("enter"));
+    let pending = state.take_pending_prompt().expect("pending prompt");
+    state.update(Event::PromptResolved(Box::new(lott_core::ResolvedPrompt {
+        session: pending.session,
+        draft: pending.draft,
+        resolutions: vec![lott_core::MentionResolution::Link {
+            name: "src/main.rs".into(),
+            uri: "file:///work/src/main.rs".into(),
+            size: Some(12),
+            mime_type: None,
+        }],
+    })));
     let entry = state.history().entries().last().expect("an entry");
     assert_eq!(entry.text, format!("see @src/main.rs and {}", lines(10)));
 }
@@ -818,9 +829,22 @@ fn a_history_entry_holds_the_text_of_each_chip() {
 // Scenario: composer > History limits > Same prompt two times
 #[test]
 fn the_same_prompt_two_times_makes_one_entry() {
-    let mut state = State::default();
-    assert!(state.add_history("run the tests"));
-    assert!(!state.add_history("run the tests"));
+    let mut state = idle_session();
+    apply(&mut state, typed("run the tests"));
+    state.update(key("enter"));
+    assert_eq!(state.history().entries().len(), 1);
+    // Return to idle and send the exact same prompt again.
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: SessionUpdate::State(StateReport {
+            state: ReportedState::Idle,
+            stop_reason: None,
+            background: None,
+        }),
+    })));
+    apply(&mut state, typed("run the tests"));
+    state.update(key("enter"));
     assert!(!state.add_history("  \n"));
     assert_eq!(state.history().entries().len(), 1);
 }
@@ -1104,6 +1128,8 @@ fn the_first_usable_suggestion_is_the_placeholder() {
     let link = ContentBlock::ResourceLink {
         name: "a".into(),
         uri: "file:///a".into(),
+        size: None,
+        mime_type: None,
     };
     state.update(suggestions(
         "s1",
@@ -1132,6 +1158,7 @@ fn a_suggestion_with_only_an_image_leaves_the_name_placeholder() {
     let image = ContentBlock::Image {
         mime_type: "image/png".into(),
         size: 3,
+        data: None,
     };
     state.update(suggestions("s1", vec![vec![image]]));
     assert_eq!(state.placeholder().as_deref(), Some("Ask Fake Agent"));
@@ -1268,11 +1295,25 @@ fn paste_lines(count: usize) -> Event {
 // Scenario: composer > Undo depth > Undo after a submit
 #[test]
 fn undo_after_a_submit_keeps_the_draft_empty() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("abc"));
     state.update(key("enter"));
+    assert_eq!(state.take_submitted().as_deref(), Some("abc"));
+    assert_eq!(state.take_commands().len(), 1);
+    assert_eq!(state.draft(), "");
     state.update(run("edit.undo"));
     assert_eq!(state.draft(), "");
+}
+
+// Scenario: composer > Draft in the external editor > Slash name of the action
+#[test]
+fn sending_slash_editor_opens_the_editor_with_an_empty_file() {
+    let mut state = idle_session();
+    apply(&mut state, typed("/editor"));
+    state.update(key("enter"));
+    assert_eq!(state.take_editor_request().as_deref(), Some(""));
+    assert!(state.composer().is_empty());
+    assert!(state.take_commands().is_empty());
 }
 
 // Scenario: composer > Draft after a submit > Composer after a prompt

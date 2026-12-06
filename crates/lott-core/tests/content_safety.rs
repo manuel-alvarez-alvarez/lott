@@ -703,6 +703,7 @@ fn image_block_with_an_address_opens_no_connection() {
         block: ContentBlock::Image {
             mime_type: "image/png".into(),
             size: 0,
+            data: None,
         },
     });
     assert_eq!(session.timeline.items().len(), 1);
@@ -862,6 +863,8 @@ fn resource_link_to_a_local_file_does_not_open_it() {
         block: ContentBlock::ResourceLink {
             name: "secret".into(),
             uri: uri.clone(),
+            size: None,
+            mime_type: None,
         },
     });
 

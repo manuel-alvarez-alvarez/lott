@@ -102,7 +102,11 @@ pub(super) fn content_block(value: &Value) -> Option<ContentBlock> {
             let mime_type = string(block, "mimeType")?;
             let size = base64_size(block.get("data")?.as_str()?);
             if kind == "image" {
-                ContentBlock::Image { mime_type, size }
+                ContentBlock::Image {
+                    mime_type,
+                    size,
+                    data: None,
+                }
             } else {
                 ContentBlock::Audio { mime_type, size }
             }
@@ -110,6 +114,8 @@ pub(super) fn content_block(value: &Value) -> Option<ContentBlock> {
         "resource_link" => ContentBlock::ResourceLink {
             name: string(block, "name")?,
             uri: string(block, "uri")?,
+            size: block.get("size").and_then(Value::as_u64),
+            mime_type: string(block, "mimeType"),
         },
         "resource" => {
             let resource = object(block, "resource")?;

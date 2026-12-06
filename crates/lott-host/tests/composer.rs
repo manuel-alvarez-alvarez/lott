@@ -59,6 +59,18 @@ fn the_time_of_an_entry_is_rfc_3339_in_utc() {
     assert_eq!(rfc3339_utc(leap_day), "2024-02-29T00:00:00Z");
 }
 
+fn return_to_idle(state: &mut State) {
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: lott_core::model::SessionUpdate::State(lott_core::model::StateReport {
+            state: lott_core::model::ReportedState::Idle,
+            stop_reason: None,
+            background: None,
+        }),
+    })));
+}
+
 // Scenario: composer > History entry > Fields of an entry
 #[test]
 fn the_history_file_has_one_json_object_for_each_entry() {
@@ -70,7 +82,8 @@ fn the_history_file_has_one_json_object_for_each_entry() {
         cwd: PathBuf::from("/work/app"),
         additional_directories: Vec::new(),
     })));
-    assert!(state.add_history("fix the test"));
+    typed(&mut state, "fix the test");
+    state.update(key("enter"));
     assert!(state.take_history_dirty());
     write_history(&dirs, state.history().entries()).unwrap();
 
@@ -92,9 +105,17 @@ fn a_full_history_drops_the_oldest_entry_from_the_file() {
     let root = TempDir::new().unwrap();
     let dirs = dirs(root.path());
     let mut state = state_with_history_size(3);
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work/app"),
+        additional_directories: Vec::new(),
+    })));
     for prompt in ["p1", "p2", "p3", "p4"] {
-        state.add_history(prompt);
+        typed(&mut state, prompt);
+        state.update(key("enter"));
+        assert!(state.take_history_dirty());
         write_history(&dirs, state.history().entries()).unwrap();
+        return_to_idle(&mut state);
     }
     let texts: Vec<String> = file_lines(&dirs)
         .iter()
@@ -112,7 +133,13 @@ fn a_history_size_of_zero_writes_no_file() {
     let root = TempDir::new().unwrap();
     let dirs = dirs(root.path());
     let mut state = state_with_history_size(0);
-    assert!(!state.add_history("hello"));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work/app"),
+        additional_directories: Vec::new(),
+    })));
+    typed(&mut state, "hello");
+    state.update(key("enter"));
     assert!(!state.take_history_dirty());
     write_history(&dirs, state.history().entries()).unwrap();
     assert!(!dirs.path(LottFile::History).exists());

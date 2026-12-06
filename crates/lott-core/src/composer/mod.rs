@@ -323,6 +323,20 @@ impl Draft {
         text
     }
 
+    /// Take the text and chips of the draft (keeping the stash) and clear the
+    /// draft.
+    pub fn take_draft(&mut self) -> Draft {
+        let taken = Draft {
+            text: std::mem::take(&mut self.text),
+            chips: std::mem::take(&mut self.chips),
+            ..Draft::default()
+        };
+        self.cursor = 0;
+        self.reset_edits();
+        self.scroll_top = 0;
+        taken
+    }
+
     fn reset_edits(&mut self) {
         self.desired_col = None;
         self.undo.clear();
@@ -508,6 +522,50 @@ impl Draft {
             .map_or_else(|| chip.label.clone(), String::from);
         self.text.insert_str(self.cursor, &inserted);
         self.cursor += inserted.len();
+    }
+
+    /// Replace bytes `start..end` with `chip` followed by one space, as one
+    /// edit group, placing the cursor directly after the space.
+    pub(crate) fn replace_range_with_chip_and_space(
+        &mut self,
+        start: usize,
+        end: usize,
+        chip: Chip,
+    ) {
+        let end = end.min(self.text.len());
+        let start = start.min(end);
+        self.begin_edit(None);
+        let mut inserted = self
+            .alloc_chip(chip.clone())
+            .map_or_else(|| chip.label.clone(), String::from);
+        inserted.push(' ');
+        self.text.replace_range(start..end, &inserted);
+        self.cursor = start + inserted.len();
+    }
+
+    /// Replace bytes `start..end` with plain `replacement`, as one edit group,
+    /// placing the cursor at the end of `replacement`.
+    pub(crate) fn replace_range_with_text(&mut self, start: usize, end: usize, replacement: &str) {
+        let end = end.min(self.text.len());
+        let start = start.min(end);
+        self.begin_edit(None);
+        self.text.replace_range(start..end, replacement);
+        self.cursor = start + replacement.len();
+    }
+
+    /// The number of the next image chip: 1 plus the largest image chip number
+    /// in the draft.
+    pub fn next_image_number(&self) -> u32 {
+        let largest = self
+            .text
+            .chars()
+            .filter_map(|c| match self.chip(c).map(|chip| &chip.kind) {
+                Some(ChipKind::Image { number, .. }) => Some(*number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        largest + 1
     }
 
     /// The number of the next paste chip: 1 plus the largest number in the draft.

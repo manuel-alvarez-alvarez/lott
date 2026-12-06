@@ -19,8 +19,8 @@ pub use terminal::{
     TerminalStyle,
 };
 pub use width::{
-    char_display_width, display_width, grapheme_display_width, truncate_to_width,
-    truncate_to_width_ellipsis, wrap_to_width,
+    char_display_width, display_width, grapheme_display_width, truncate_start_ellipsis,
+    truncate_to_width, truncate_to_width_ellipsis, wrap_to_width,
 };
 
 /// The maximum number of characters shown for one line of agent text.
