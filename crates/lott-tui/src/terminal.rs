@@ -123,16 +123,31 @@ pub(crate) fn suspend(
     pause_input: impl FnOnce(),
     resume_input: impl FnOnce(),
 ) -> io::Result<()> {
+    release(pause_input);
+    let stop = signal_hook::low_level::raise(SIGTSTP);
+    retake(terminal, probes, resume_input)?;
+    stop
+}
+
+/// Pause the input and give the terminal back: the primary screen, the
+/// cursor, the modes and the earlier input mode.
+pub(crate) fn release(pause_input: impl FnOnce()) {
     pause_input();
     restore();
-    let stop = signal_hook::low_level::raise(SIGTSTP);
-    // After `SIGCONT`, take the terminal again, turn the modes back on, and
-    // force a full redraw of all cells.
+}
+
+/// Take the terminal again after [`release`]: raw mode, the full screen and
+/// the modes of the cached `probes`. Force a full redraw of all cells.
+pub(crate) fn retake(
+    terminal: &mut DefaultTerminal,
+    probes: &ProbeResults,
+    resume_input: impl FnOnce(),
+) -> io::Result<()> {
     take_raw_and_screen()?;
     enable_modes(probes)?;
     crate::clear_for_redraw(terminal)?;
     resume_input();
-    stop
+    Ok(())
 }
 
 /// Give the primary screen, the cursor, the terminal modes and the earlier

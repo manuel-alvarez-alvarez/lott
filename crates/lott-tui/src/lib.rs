@@ -14,7 +14,8 @@ mod terminal;
 use std::io;
 
 use input::{Events, InputControl};
-use lott_core::{AgentCommand, AgentPort, Event, Exit, State};
+use lott_core::EditorOutcome;
+use lott_core::{AgentCommand, AgentPort, Event, Exit, HostPort, State};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 
@@ -32,7 +33,12 @@ pub use terminal::{enable_modes, require_terminal, with_terminal};
 ///
 /// Fails when standard input or standard output is not a terminal, and when
 /// the terminal gives an error.
-pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io::Result<Exit> {
+pub fn run(
+    mut state: State,
+    agent: &dyn AgentPort,
+    command: AgentCommand,
+    host: &dyn HostPort,
+) -> io::Result<Exit> {
     // Without a terminal, no agent starts.
     terminal::require_terminal()?;
     // Listen for the signals before the terminal changes.
@@ -45,7 +51,7 @@ pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io
         let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent.
         link = Some(agent.connect(command, input::agent_events(sender)));
-        drive(terminal, &mut state, &events, &control, &probes).or_else(|error| {
+        drive(terminal, &mut state, &events, &control, &probes, host).or_else(|error| {
             // A closed terminal gives an error and `SIGHUP` in any order.
             // The signal is then the cause of the end.
             state.update(events.late_signal().ok_or(error)?);
@@ -68,6 +74,7 @@ fn drive(
     events: &Events,
     control: &InputControl,
     probes: &ProbeResults,
+    host: &dyn HostPort,
 ) -> io::Result<Exit> {
     let size = terminal.size()?;
     state.update(Event::Resize {
@@ -85,10 +92,42 @@ fn drive(
         if state.take_suspend() {
             terminal::suspend(terminal, probes, || control.pause(), || control.resume())?;
         }
+        if let Some(draft) = state.take_editor_request() {
+            let outcome = run_editor(terminal, control, probes, host, &draft)?;
+            state.update(Event::Editor(outcome));
+        }
+        if state.take_history_dirty() {
+            host.save_history(state.history().entries());
+        }
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
     }
+}
+
+/// Give the terminal to the external editor and take it again. The keys stay
+/// unread while the editor runs. The agent messages wait in the queue of the
+/// events, and the loop applies them after the editor.
+fn run_editor(
+    terminal: &mut DefaultTerminal,
+    control: &InputControl,
+    probes: &ProbeResults,
+    host: &dyn HostPort,
+    draft: &str,
+) -> io::Result<EditorOutcome> {
+    let mut released = false;
+    let outcome = host.edit(
+        draft,
+        &mut || {
+            released = true;
+            terminal::release(|| control.pause());
+        },
+        &mut || {},
+    );
+    if released {
+        terminal::retake(terminal, probes, || control.resume())?;
+    }
+    Ok(outcome)
 }
 
 fn draw_frame(

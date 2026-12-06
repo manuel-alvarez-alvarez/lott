@@ -6,6 +6,7 @@
 pub mod action;
 mod agent;
 pub mod composer;
+mod editor;
 mod key;
 mod keymap;
 pub mod model;
@@ -20,13 +21,16 @@ pub use agent::{
     safe_text,
 };
 pub use composer::Draft;
+pub use composer::{Chip, ChipKind, History, HistoryEntry};
+use composer::{Fragment, KillRing, StashOutcome};
+pub use editor::{EditorOutcome, HostPort};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
-use model::{Activity, PendingRequest, Session, Sessions};
+use model::{Activity, ContentBlock, PendingRequest, PromptContent, Session, Sessions};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// A signal that asks `lott` to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,8 @@ pub enum Event {
     Run(&'static Action),
     /// Time passed. A timed part of the state can end.
     Tick,
+    /// The external editor ended.
+    Editor(EditorOutcome),
 }
 
 /// The terminal dimensions known to [`State`].
@@ -135,6 +141,66 @@ pub struct State {
     error: Option<String>,
     message: Option<String>,
     stored_sessions: Vec<StoredSession>,
+    /// The time of the event that the state applies now.
+    now: Option<Instant>,
+    history: History,
+    history_dirty: bool,
+    search: Search,
+    kill_ring: KillRing,
+    /// The yank that the last action made, for `edit.yank_cycle`.
+    yank: Option<Yank>,
+    /// The yank before the action that runs now.
+    previous_yank: Option<Yank>,
+    /// The footer message of the last action.
+    footer_message: Option<String>,
+    /// The draft that waits for the external editor.
+    editor_request: Option<String>,
+}
+
+/// The text and the selection of the history search.
+#[derive(Debug, Default)]
+struct Search {
+    query: String,
+    selected: usize,
+}
+
+/// The text that `edit.yank` or `edit.yank_cycle` inserted.
+#[derive(Clone, Copy, Debug)]
+struct Yank {
+    /// The index of the ring entry, the newest first.
+    index: usize,
+    start: usize,
+    end: usize,
+}
+
+/// The rows of the history search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistorySearchView {
+    pub query: String,
+    /// The full text of each entry that matches, the newest first.
+    pub entries: Vec<String>,
+    pub selected: usize,
+}
+
+impl HistorySearchView {
+    /// The first line of each entry that matches.
+    pub fn rows(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .map(|entry| entry.lines().next().unwrap_or_default())
+            .collect()
+    }
+
+    /// The text that the overlay shows in place of the rows.
+    pub fn empty_message(&self, any_entry: bool) -> Option<&'static str> {
+        if !self.entries.is_empty() {
+            None
+        } else if any_entry {
+            Some("No match")
+        } else {
+            Some("No prompt in the history")
+        }
+    }
 }
 
 impl State {
@@ -152,6 +218,7 @@ impl State {
             })
             .collect();
         State {
+            history: History::new(usize::try_from(settings.composer.history_size).unwrap_or(0)),
             settings,
             notes,
             keymap,
@@ -166,23 +233,48 @@ impl State {
 
     /// Change the state as `event` tells, at the time `now`.
     pub fn update_at(&mut self, event: Event, now: Instant) {
+        self.now = Some(now);
+        if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Run(_)) {
+            self.previous_yank = self.yank.take();
+            self.footer_message = None;
+        }
         match event {
             Event::Key(key) => match self.keymap.dispatch(self.focus().context(), key) {
                 Dispatch::Action(action) => self.run(action, now),
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
-                    if self.focus() == Focus::Composer {
-                        self.edit_composer(|draft, _| draft.insert_char(text));
+                    match self.focus() {
+                        Focus::Composer => {
+                            self.edit_composer(|draft, _| draft.insert_char(text));
+                            if let Some(session) = self.sessions.visible_mut() {
+                                session.suggestions.clear();
+                            }
+                        }
+                        Focus::Overlay(Overlay::HistorySearch) => {
+                            self.search.query.push(text);
+                            self.search.selected = 0;
+                        }
+                        _ => {}
                     }
                 }
-                Dispatch::Unbound => {}
+                Dispatch::Unbound => {
+                    if self.focus() == Focus::Overlay(Overlay::HistorySearch)
+                        && key == Key::plain(KeyCode::Backspace)
+                    {
+                        self.search.query.pop();
+                        self.search.selected = 0;
+                    }
+                }
             },
             Event::Paste(text) => {
                 if self.focus() == Focus::Composer {
                     self.quit_armed = None;
-                    self.edit_composer(|draft, _| draft.paste(&text));
+                    let lines = self.settings.composer.paste_chip_lines;
+                    let chars = self.settings.composer.paste_chip_chars;
+                    self.edit_composer(|draft, _| draft.paste(&text, lines, chars));
                 }
             }
+            Event::Editor(outcome) => self.editor_done(outcome),
             Event::Resize { columns, rows } => {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
@@ -252,6 +344,9 @@ impl State {
             "list.cancel" if matches!(self.focus(), Focus::Overlay(Overlay::SessionList)) => {
                 self.views.close_focus();
             }
+            id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
+                self.run_history_search(id);
+            }
             "app.interrupt" => {
                 self.views.close_focus();
             }
@@ -274,8 +369,8 @@ impl State {
             "edit.word_right" => self.edit_composer(|d, _| d.word_right()),
             "edit.line_start" => self.edit_composer(|d, _| d.line_start()),
             "edit.line_end" => self.edit_composer(|d, _| d.line_end()),
-            "edit.up" => self.edit_composer(|d, width| d.move_up(width)),
-            "edit.down" => self.edit_composer(|d, width| d.move_down(width)),
+            "edit.up" => self.up(self.composer_text_width()),
+            "edit.down" => self.down(self.composer_text_width()),
             "edit.delete_back" => self.edit_composer(|d, _| d.delete_back()),
             "edit.delete_forward" => self.edit_composer(|d, _| d.delete_forward()),
             "edit.delete_forward_or_quit" => {
@@ -285,19 +380,293 @@ impl State {
                     self.edit_composer(|d, _| d.delete_forward());
                 }
             }
-            "edit.delete_word_back" => self.edit_composer(|d, _| d.delete_word_back()),
-            "edit.delete_word_forward" => self.edit_composer(|d, _| d.delete_word_forward()),
-            "edit.kill_line_end" => self.edit_composer(|d, _| d.kill_line_end()),
-            "edit.kill_line_start" => self.edit_composer(|d, _| d.kill_line_start()),
+            "edit.delete_word_back" => {
+                let killed = self.edit_composer(|d, _| d.delete_word_back());
+                self.kill(killed);
+            }
+            "edit.delete_word_forward" => {
+                let killed = self.edit_composer(|d, _| d.delete_word_forward());
+                self.kill(killed);
+            }
+            "edit.kill_line_end" => {
+                let killed = self.edit_composer(|d, _| d.kill_line_end());
+                self.kill(killed);
+            }
+            "edit.kill_line_start" => {
+                let killed = self.edit_composer(|d, _| d.kill_line_start());
+                self.kill(killed);
+            }
+            "edit.yank" => self.yank(),
+            "edit.yank_cycle" => self.yank_cycle(),
+            "edit.undo" => self.edit_composer(|d, _| d.undo()),
+            "edit.redo" => self.edit_composer(|d, _| d.redo()),
             "prompt.newline" => self.edit_composer(|d, _| d.insert_newline()),
             "prompt.submit" => {
                 let continued = self.edit_composer(|d, _| d.continue_backslash());
                 if !continued {
-                    self.submitted = Some(self.composer().text().to_owned());
+                    self.submit();
+                }
+            }
+            "prompt.stash" => {
+                if self.edit_composer(|d, _| d.stash()) == StashOutcome::Full {
+                    self.footer_message = Some(STASH_FULL.to_owned());
+                }
+            }
+            "prompt.history_search" => {
+                self.search = Search::default();
+                self.views.open_overlay(Overlay::HistorySearch);
+            }
+            "prompt.expand_paste" => {
+                if !self.edit_composer(|d, _| d.expand_paste()) {
+                    self.footer_message = Some("No pasted text at the cursor".to_owned());
+                }
+            }
+            "prompt.accept_suggestion" => {
+                if self.composer().is_empty()
+                    && let Some(text) = self.suggestion()
+                {
+                    self.edit_composer(|d, _| d.replace_text(&text));
+                    if let Some(session) = self.sessions.visible_mut() {
+                        session.suggestions.clear();
+                    }
+                }
+            }
+            "prompt.editor" => self.editor_request = Some(self.composer().entry_text()),
+            _ => {}
+        }
+    }
+
+    /// The local part of `prompt.submit`: give the full draft, clean it, add
+    /// it to the history and clear the composer. It sends and queues nothing.
+    fn submit(&mut self) {
+        if self.composer().is_empty() {
+            self.submitted = Some(String::new());
+            return;
+        }
+        let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
+        if removed > 0 {
+            let noun = if removed == 1 {
+                "character"
+            } else {
+                "characters"
+            };
+            self.footer_message = Some(format!("Removed {removed} invisible {noun}"));
+        }
+        self.add_history(&text);
+        if let Some(session) = self.sessions.visible_mut() {
+            session.suggestions.clear();
+        }
+        self.submitted = Some(text);
+    }
+
+    /// The labels of the top border of the composer, from the left: the mode
+    /// name, then `stash`.
+    pub fn border_labels(&self) -> Vec<String> {
+        let mut labels = Vec::new();
+        labels.extend(self.visible().and_then(composer::mode_label));
+        if self.composer().has_stash() {
+            labels.push("stash".to_owned());
+        }
+        labels
+    }
+
+    fn kill(&mut self, killed: Option<Fragment>) {
+        if let Some(killed) = killed {
+            self.kill_ring.push(killed);
+        }
+    }
+
+    fn yank(&mut self) {
+        let Some(entry) = self.kill_ring.get(0).cloned() else {
+            self.edit_composer(|d, _| d.break_run());
+            return;
+        };
+        let (start, end) = self.edit_composer(|d, _| d.insert_fragment(&entry));
+        self.yank = Some(Yank {
+            index: 0,
+            start,
+            end,
+        });
+    }
+
+    fn yank_cycle(&mut self) {
+        let Some(previous) = self.previous_yank else {
+            self.edit_composer(|d, _| d.break_run());
+            return;
+        };
+        let index = (previous.index + 1) % self.kill_ring.len().max(1);
+        let Some(entry) = self.kill_ring.get(index).cloned() else {
+            return;
+        };
+        let (start, end) = self
+            .edit_composer(|d, _| d.replace_with_fragment(previous.start, previous.end, &entry));
+        self.yank = Some(Yank { index, start, end });
+    }
+
+    /// The step of `edit.up`: a cursor action, or on the first visual row a
+    /// step in the history.
+    fn up(&mut self, width: usize) {
+        if self.composer().layout(width).cursor_row > 0 {
+            self.edit_composer(|d, width| d.move_up(width));
+            return;
+        }
+        let history = std::mem::take(&mut self.history);
+        self.edit_composer(|d, width| d.history_up(&history.prompts(), width));
+        self.history = history;
+    }
+
+    fn down(&mut self, width: usize) {
+        let layout = self.composer().layout(width);
+        if layout.cursor_row + 1 < layout.rows.len() {
+            self.edit_composer(|d, width| d.move_down(width));
+            return;
+        }
+        let history = std::mem::take(&mut self.history);
+        self.edit_composer(|d, _| d.history_down(&history.prompts()));
+        self.history = history;
+    }
+
+    fn run_history_search(&mut self, id: &str) {
+        let rows = self.search_entries().len();
+        let page = 10;
+        match id {
+            "list.up" => self.search.selected = self.search.selected.saturating_sub(1),
+            "list.down" => {
+                self.search.selected = (self.search.selected + 1).min(rows.saturating_sub(1))
+            }
+            "list.page_up" => self.search.selected = self.search.selected.saturating_sub(page),
+            "list.page_down" => {
+                self.search.selected = (self.search.selected + page).min(rows.saturating_sub(1));
+            }
+            "list.first" => self.search.selected = 0,
+            "list.last" => self.search.selected = rows.saturating_sub(1),
+            "list.cancel" => {
+                self.views.close_focus();
+            }
+            "list.accept" => {
+                let Some(text) = self.search_entries().into_iter().nth(self.search.selected) else {
+                    return;
+                };
+                if self.edit_composer(|d, _| d.use_history_entry(&text)) {
+                    self.views.close_focus();
+                } else {
+                    self.footer_message = Some(STASH_FULL.to_owned());
                 }
             }
             _ => {}
         }
+    }
+
+    /// The texts of the entries that match the query, the newest first.
+    fn search_entries(&self) -> Vec<String> {
+        let query = self.search.query.to_lowercase();
+        self.history
+            .prompts()
+            .into_iter()
+            .filter(|text| text.to_lowercase().contains(&query))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The rows of the history search, while its overlay is open.
+    pub fn history_search(&self) -> Option<HistorySearchView> {
+        (self.views.overlay() == Some(Overlay::HistorySearch)).then(|| {
+            let entries = self.search_entries();
+            HistorySearchView {
+                query: self.search.query.clone(),
+                selected: self.search.selected.min(entries.len().saturating_sub(1)),
+                entries,
+            }
+        })
+    }
+
+    /// Whether the history has an entry of the kind `prompt`.
+    pub fn has_prompt_history(&self) -> bool {
+        !self.history.prompts().is_empty()
+    }
+
+    /// The history.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Replace the history with `entries`, the oldest first, as read from
+    /// the history file. Only the newest `composer.history_size` entries stay.
+    pub fn load_history(&mut self, entries: Vec<HistoryEntry>) {
+        let limit = usize::try_from(self.settings.composer.history_size).unwrap_or(0);
+        self.history = History::from_entries(limit, entries);
+    }
+
+    /// Add a prompt to the history, with the working directory and the time
+    /// of now. The submit path calls it for each draft that it takes.
+    /// Return whether the history took the entry.
+    pub fn add_history(&mut self, text: &str) -> bool {
+        let cwd = self
+            .visible()
+            .and_then(|session| session.cwd.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .map(|path| safe_text(&path.to_string_lossy()))
+            .unwrap_or_default();
+        let entry = HistoryEntry::prompt(text, &cwd, SystemTime::now());
+        let added = self.history.add(entry);
+        self.history_dirty |= added;
+        added
+    }
+
+    /// Whether the history changed since the last call. The loop then writes
+    /// the history file.
+    pub fn take_history_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.history_dirty)
+    }
+
+    /// The footer message of the last action, such as `Stash is full`.
+    pub fn footer_message(&self) -> Option<&str> {
+        self.footer_message.as_deref()
+    }
+
+    /// The prompt suggestion that the composer shows: the text of the first
+    /// usable suggestion of the visible session.
+    pub fn suggestion(&self) -> Option<String> {
+        // The placeholder shows a suggestion only while the agent is connected.
+        if !matches!(self.connection, Connection::Connected { .. }) {
+            return None;
+        }
+        self.visible()?
+            .suggestions
+            .iter()
+            .find_map(usable_suggestion)
+    }
+
+    /// Insert a chip at the cursor of the active draft, as one edit group.
+    /// The attachments of `prompt-attachments` use it.
+    pub fn insert_chip(&mut self, chip: composer::Chip) {
+        self.edit_composer(|draft, _| draft.insert_chip(chip));
+    }
+
+    /// Take the draft that waits for the external editor.
+    pub fn take_editor_request(&mut self) -> Option<String> {
+        self.editor_request.take()
+    }
+
+    fn editor_done(&mut self, outcome: EditorOutcome) {
+        let message = match outcome {
+            EditorOutcome::NoEditor => "Set VISUAL or EDITOR".to_owned(),
+            EditorOutcome::CouldNotStart(error) => {
+                format!("Could not start the editor: {}", safe_text(&error))
+            }
+            EditorOutcome::Exited(status) => format!("Editor exited with status {status}"),
+            EditorOutcome::Signal(name) => {
+                format!("Editor stopped by signal {}", safe_text(&name))
+            }
+            EditorOutcome::Saved(bytes) => {
+                match String::from_utf8(bytes) {
+                    Ok(content) => self.edit_composer(|d, _| d.apply_editor_text(&content)),
+                    Err(_) => self.footer_message = Some("The file is not UTF-8 text".to_owned()),
+                }
+                return;
+            }
+        };
+        self.footer_message = Some(message);
     }
 
     fn composer_text_width(&self) -> usize {
@@ -311,7 +680,11 @@ impl State {
     fn edit_composer<R>(&mut self, edit: impl FnOnce(&mut Draft, usize) -> R) -> R {
         let width = self.composer_text_width();
         let visible_rows = self.composer_visible_rows();
+        let now = self.now;
         let draft = self.composer_mut();
+        if let Some(now) = now {
+            draft.set_time(now);
+        }
         let result = edit(draft, width);
         draft.keep_cursor_in_view(width, visible_rows);
         result
@@ -346,6 +719,8 @@ impl State {
         if self.composer().is_empty() {
             self.quit_armed = Some(now);
         } else {
+            let (text, _) = composer::remove_invisible(&self.composer().entry_text());
+            self.add_history(&text);
             self.composer_mut().clear();
         }
     }
@@ -408,16 +783,19 @@ impl State {
     }
 
     /// The text of the active draft of the composer.
-    pub fn draft(&self) -> &str {
-        self.composer().text()
+    pub fn draft(&self) -> String {
+        self.composer().entry_text()
     }
 
     /// The placeholder text of the composer, or `None` while the draft is not
     /// empty.
     pub fn placeholder(&self) -> Option<String> {
-        self.composer()
-            .is_empty()
-            .then(|| composer::placeholder(&self.connection))
+        self.composer().is_empty().then(|| match &self.connection {
+            Connection::Connected { .. } => self
+                .suggestion()
+                .unwrap_or_else(|| composer::placeholder(&self.connection)),
+            _ => composer::placeholder(&self.connection),
+        })
     }
 
     /// Take the draft passed to `prompt.submit`, if one is pending.
@@ -506,4 +884,19 @@ impl State {
 /// prompt.
 fn works(session: &Session) -> bool {
     session.activity() != Activity::Idle || !session.queue.is_empty()
+}
+
+/// The footer message when the stash cannot take a draft.
+const STASH_FULL: &str = "Stash is full · send or clear the draft first";
+
+/// The text of a suggestion that has only text blocks and not only white space.
+fn usable_suggestion(suggestion: &PromptContent) -> Option<String> {
+    let mut text = String::new();
+    for block in suggestion {
+        match block {
+            ContentBlock::Text(part) => text.push_str(part),
+            _ => return None,
+        }
+    }
+    (!text.trim().is_empty()).then_some(text)
 }

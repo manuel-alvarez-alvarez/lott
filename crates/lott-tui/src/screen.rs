@@ -2,12 +2,13 @@
 
 use lott_core::composer;
 use lott_core::model::{Activity, Plan, Session};
-use lott_core::safety::truncate_to_width;
+use lott_core::safety::{DisplayOptions, truncate_to_width, truncate_to_width_ellipsis};
+use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
-use lott_core::{AgentFailure, Connection, FailureKind, Note, NoteLevel, State};
+use lott_core::{AgentFailure, Connection, FailureKind, HistorySearchView, Note, NoteLevel, State};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Stylize;
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
@@ -59,7 +60,12 @@ pub fn view(state: &State, frame: &mut Frame) {
     if let Some(overlay) = state.views().overlay() {
         let area = regions.overlay();
         frame.render_widget(Clear, area);
-        frame.render_widget(Block::bordered().title(overlay_title(overlay)), area);
+        let block = Block::bordered().title(overlay_title(overlay));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if let Some(search) = state.history_search() {
+            draw_history_search(state, &search, inner, frame);
+        }
     } else if let Some(dialog) = state.views().dialog() {
         // A dialog waits under an open overlay.
         let (title, lines) = dialog_text(dialog);
@@ -76,13 +82,25 @@ pub fn view(state: &State, frame: &mut Frame) {
     // The status line task draws the rest of the footer.
     if state.quit_hint() {
         frame.render_widget(Line::from(QUIT_HINT), regions.footer);
+    } else if let Some(message) = state.footer_message() {
+        frame.render_widget(Line::from(message), regions.footer);
     }
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
 /// the terminal cursor at the caret when the composer has the focus.
 fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
-    let block = Block::bordered();
+    let mut block = Block::bordered();
+    let labels = state.border_labels();
+    for label in &labels {
+        block = block.title(format!(" {label} "));
+    }
+    // The role `mode_other` shows while a mode name shows. The label gives the
+    // state without the colour.
+    let mode_shown = state.visible().and_then(composer::mode_label).is_some();
+    if mode_shown && state.settings().ui.colors != Colors::None {
+        block = block.border_style(Style::new().magenta());
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -92,10 +110,13 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let text_width = usize::from(inner.width);
     let visible_rows = usize::from(inner.height);
     let draft = state.composer();
+    let options = display_options(state);
 
     if draft.is_empty() {
         if let Some(placeholder) = state.placeholder() {
-            let line = Line::from(truncate_to_width(&placeholder, text_width)).dim();
+            let first_line = placeholder.lines().next().unwrap_or_default();
+            let cut = truncate_to_width_ellipsis(first_line, text_width, options);
+            let line = Line::from(cut).dim();
             frame.render_widget(line, Rect::new(inner.x, inner.y, inner.width, 1));
         }
         if state.focus() == Focus::Composer {
@@ -108,7 +129,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let top = layout.scroll_top(draft.scroll_top(), visible_rows);
     let end = (top + visible_rows).min(layout.rows.len());
     let lines: Vec<Line> = (top..end)
-        .map(|row| Line::from(layout.display_row(draft.text(), row)))
+        .map(|row| Line::from(layout.display_row(draft, row, options)))
         .collect();
     frame.render_widget(Text::from(lines), inner);
 
@@ -119,6 +140,48 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         let y = inner.y + u16::try_from(rel_y).unwrap_or(0);
         frame.set_cursor_position(Position::new(x, y));
     }
+}
+
+fn display_options(state: &State) -> DisplayOptions {
+    if state.settings().ui.ascii {
+        DisplayOptions::ascii()
+    } else {
+        DisplayOptions::unicode()
+    }
+}
+
+/// Draw the query and the rows of the history search.
+fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let mut lines = vec![Line::from(truncate_to_width(
+        &format!("> {}", search.query),
+        width,
+    ))];
+    if let Some(message) = search.empty_message(state.has_prompt_history()) {
+        lines.push(Line::from(message).dim());
+    }
+    let room = usize::from(area.height).saturating_sub(lines.len());
+    let rows = search.rows();
+    let top = (search.selected + 1).saturating_sub(room);
+    lines.extend(
+        rows.iter()
+            .enumerate()
+            .skip(top)
+            .take(room)
+            .map(|(index, row)| {
+                let line = Line::from(truncate_to_width_ellipsis(row, width, options));
+                if index == search.selected {
+                    line.reversed()
+                } else {
+                    line
+                }
+            }),
+    );
+    frame.render_widget(Text::from(lines), area);
 }
 
 /// The rows of text of the composer.
@@ -163,6 +226,7 @@ fn overlay_title(overlay: Overlay) -> &'static str {
     match overlay {
         Overlay::SessionList => "Sessions",
         Overlay::TranscriptViewer => "Transcript",
+        Overlay::HistorySearch => "History",
     }
 }
 

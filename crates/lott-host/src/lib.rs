@@ -4,10 +4,58 @@
 //! It depends on `lott-core` only.
 
 mod config;
+mod editor;
 mod environment;
 mod files;
+mod history;
 mod parse;
 
 pub use config::{Config, ConfigError, ConfigFile, FAULT_STATUS, Loaded};
+pub use editor::ProcessEditor;
 pub use environment::Environment;
 pub use files::{Dirs, LottFile, Place};
+pub use history::{read_history, write_history};
+
+use lott_core::{EditorOutcome, HistoryEntry, HostPort};
+
+/// The host work of the user interface: the external editor and the history
+/// file.
+#[derive(Clone, Debug)]
+pub struct Host {
+    editor: ProcessEditor,
+    dirs: Option<Dirs>,
+}
+
+impl Host {
+    /// The host for `environment`. With no state directory, the history stays
+    /// in memory.
+    pub fn new(environment: &Environment) -> Self {
+        Host {
+            editor: ProcessEditor::new(environment.clone()),
+            dirs: Dirs::locate(environment),
+        }
+    }
+
+    /// The entries of the history file, the oldest first.
+    pub fn read_history(&self) -> Vec<HistoryEntry> {
+        self.dirs.as_ref().map(read_history).unwrap_or_default()
+    }
+}
+
+impl HostPort for Host {
+    fn edit(
+        &self,
+        content: &str,
+        suspend: &mut dyn FnMut(),
+        resume: &mut dyn FnMut(),
+    ) -> EditorOutcome {
+        self.editor.edit(content, suspend, resume)
+    }
+
+    fn save_history(&self, entries: &[HistoryEntry]) {
+        if let Some(dirs) = &self.dirs {
+            // A history that cannot be written is not a reason to stop.
+            let _ = write_history(dirs, entries);
+        }
+    }
+}

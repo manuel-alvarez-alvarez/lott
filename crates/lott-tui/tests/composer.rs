@@ -390,3 +390,169 @@ fn wide_characters_take_two_columns_and_left_places_cursor_on_second_character()
     let cursor = terminal.backend_mut().get_cursor_position().unwrap();
     assert_eq!(cursor, Position::new(inner.x + 2, inner.y));
 }
+
+fn connected_with_suggestion(blocks: Vec<Vec<lott_core::model::ContentBlock>>) -> State {
+    use lott_core::model::{SessionEvent, SessionUpdate};
+    let mut state = State::default();
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: "/work".into(),
+        additional_directories: Vec::new(),
+    })));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: SessionUpdate::Suggestions(blocks),
+    })));
+    state
+}
+
+// Scenario: composer > Prompt suggestion > Suggestion as dim text
+#[test]
+fn a_suggestion_shows_as_dim_text_in_the_empty_composer() {
+    use lott_core::model::ContentBlock;
+    let state = connected_with_suggestion(vec![vec![ContentBlock::Text("Run the tests".into())]]);
+    let terminal = screen_of(&state, 80, 24);
+    let inner = composer_inner(&state, 80, 24);
+    let rows = composer_rows(&state, &terminal);
+    assert!(rows[0].starts_with("Run the tests"));
+    let buffer = terminal.backend().buffer();
+    for x in inner.x..inner.x + 13 {
+        assert!(buffer[(x, inner.y)].modifier.contains(Modifier::DIM));
+    }
+    assert_eq!(state.draft(), "");
+}
+
+#[test]
+fn a_suggestion_shows_only_its_first_line_cut_to_the_width() {
+    use lott_core::model::ContentBlock;
+    let text = "Run all the tests of the workspace\nthen commit";
+    let state = connected_with_suggestion(vec![vec![ContentBlock::Text(text.into())]]);
+    let terminal = screen_of(&state, 20, 12);
+    assert_eq!(composer_rows(&state, &terminal)[0], "Run all the tests…");
+}
+
+#[test]
+fn a_paste_chip_shows_its_label_and_a_wide_chip_is_cut() {
+    let mut state = State::default();
+    state.update(Event::Paste("1\n2\n3\n4\n5\n6\n7\n8\n9\n10".into()));
+    let terminal = screen_of(&state, 80, 24);
+    assert!(composer_rows(&state, &terminal)[0].starts_with("[Pasted #1 +10 lines]"));
+
+    // The text width is 10 columns: 9 columns of label and the ellipsis.
+    let terminal = screen_of(&state, 12, 12);
+    assert_eq!(composer_rows(&state, &terminal)[0], "[Pasted #…");
+}
+
+#[test]
+fn the_footer_shows_the_message_of_the_last_action() {
+    let mut state = State::default();
+    apply(&mut state, typed("abc"));
+    state.update(key("alt+e"));
+    let terminal = screen_of(&state, 40, 12);
+    let buffer = terminal.backend().buffer();
+    let footer: String = (0..40)
+        .map(|x| buffer[(x, 11)].symbol().to_owned())
+        .collect();
+    assert!(
+        footer.starts_with("No pasted text at the cursor"),
+        "{footer:?}"
+    );
+}
+
+#[test]
+fn the_history_search_overlay_shows_the_query_and_the_rows() {
+    let mut state = State::default();
+    state.add_history("Fix the PORT race");
+    state.add_history("add a test");
+    state.update(key("ctrl+r"));
+    apply(&mut state, typed("port"));
+    let terminal = screen_of(&state, 40, 12);
+    let buffer = terminal.backend().buffer();
+    let screen: Vec<String> = (0..12)
+        .map(|y| {
+            (0..40)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect()
+        })
+        .collect();
+    let all = screen.join("\n");
+    assert!(all.contains("> port"), "{all}");
+    assert!(all.contains("Fix the PORT race"), "{all}");
+    assert!(!all.contains("add a test"), "{all}");
+}
+
+// Scenario: composer > Border labels > Session without a mode option
+#[test]
+fn a_full_stash_shows_stash_on_the_top_border() {
+    let mut state = State::default();
+    apply(&mut state, typed("one"));
+    let terminal = screen_of(&state, 40, 12);
+    let composer = lott_tui::regions(&state, Rect::new(0, 0, 40, 12)).composer;
+    let border = |terminal: &Terminal<TestBackend>| -> String {
+        let buffer = terminal.backend().buffer();
+        (0..40)
+            .map(|x| buffer[(x, composer.y)].symbol().to_owned())
+            .collect()
+    };
+    assert!(!border(&terminal).contains("stash"));
+
+    state.update(key("ctrl+s"));
+    let terminal = screen_of(&state, 40, 12);
+    let top = border(&terminal);
+    assert!(top.contains("stash"), "{top:?}");
+    assert_eq!(top.replace(['─', '┌', '┐'], "").trim(), "stash");
+}
+
+// Scenario: composer > Border colour > No colours
+#[test]
+fn the_mode_label_shows_without_colours() {
+    use lott_core::model::{ConfigOption, ConfigValue, SelectValue, SessionEvent, SessionUpdate};
+    let mut settings = Settings::default();
+    settings.ui.colors = lott_core::settings::Colors::None;
+    let mut state = State::new(settings, Vec::new());
+    let value = |name: &str| SelectValue {
+        id: name.into(),
+        name: name.into(),
+        description: None,
+        group: None,
+    };
+    for event in [
+        SessionEvent::Opened {
+            id: "s1".into(),
+            cwd: "/work".into(),
+            additional_directories: Vec::new(),
+        },
+        SessionEvent::Update {
+            session: "s1".into(),
+            time: None,
+            update: SessionUpdate::ConfigOptions(vec![ConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                description: None,
+                category: Some("mode".into()),
+                value: ConfigValue::Select {
+                    current: "Plan".into(),
+                    values: vec![value("Default"), value("Plan")],
+                },
+            }]),
+        },
+    ] {
+        state.update(Event::Agent(AgentEvent::Session(event)));
+    }
+    let terminal = screen_of(&state, 40, 12);
+    let composer = lott_tui::regions(&state, Rect::new(0, 0, 40, 12)).composer;
+    let buffer = terminal.backend().buffer();
+    let top: String = (0..40)
+        .map(|x| buffer[(x, composer.y)].symbol().to_owned())
+        .collect();
+    assert_eq!(top.replace(['─', '┌', '┐'], "").trim(), "Plan");
+    // No colour: the border has the default style.
+    assert_eq!(
+        buffer[(composer.x, composer.y)].fg,
+        ratatui::style::Color::Reset
+    );
+}

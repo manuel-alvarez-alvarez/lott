@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use lott::cli::{self, Action, ResolvedTarget, UnknownAgent};
 use lott_core::State;
-use lott_host::{Config, Environment};
+use lott_host::{Config, Environment, Host};
 
 fn main() -> ExitCode {
     // 1. Read the command line before the configuration file and the terminal.
@@ -77,8 +77,10 @@ fn main() -> ExitCode {
     };
 
     // 5. Take the terminal and run the UI.
-    let state = State::new(loaded.config.settings().clone(), loaded.notes);
-    match lott_tui::run(state, &lott_acp::Acp, command) {
+    let mut state = State::new(loaded.config.settings().clone(), loaded.notes);
+    let host = Host::new(&Environment::from_process());
+    state.load_history(host.read_history());
+    match lott_tui::run(state, &lott_acp::Acp, command, &host) {
         Ok(exit) => ExitCode::from(exit.status()),
         Err(error) => {
             // `eprintln!` panics when standard error is gone.

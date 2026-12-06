@@ -18,6 +18,8 @@ pub enum Overlay {
     SessionList,
     /// The transcript viewer of `transcript`.
     TranscriptViewer,
+    /// The history search of `composer`.
+    HistorySearch,
 }
 
 impl Overlay {
@@ -26,6 +28,7 @@ impl Overlay {
         match self {
             Overlay::SessionList => Context::Sessions,
             Overlay::TranscriptViewer => Context::Viewer,
+            Overlay::HistorySearch => Context::List,
         }
     }
 }

@@ -207,7 +207,12 @@ impl Session {
             SessionUpdate::ShellCommand(command) => {
                 self.timeline.push(Item::ShellCommand(command));
             }
-            SessionUpdate::Suggestions(suggestions) => self.suggestions = suggestions,
+            // A child session shows no suggestion.
+            SessionUpdate::Suggestions(suggestions) => {
+                if self.parent.is_none() {
+                    self.suggestions = suggestions;
+                }
+            }
             SessionUpdate::RequestWaiting(request) => self.requests.push(request),
             SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
             SessionUpdate::QuestionComplete(id) => complete_question(&mut self.requests, &id),
