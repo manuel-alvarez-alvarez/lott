@@ -1,0 +1,472 @@
+//! The typed settings of the user, with their defaults.
+//!
+//! The `configuration` capability owns this table. `lott-host` reads the
+//! configuration file into it. Each other capability reads the settings here.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// A note that `lott` writes for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub level: NoteLevel,
+    pub text: String,
+}
+
+impl Note {
+    pub fn warning(text: impl Into<String>) -> Self {
+        Note {
+            level: NoteLevel::Warning,
+            text: text.into(),
+        }
+    }
+}
+
+/// The level of a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteLevel {
+    Warning,
+}
+
+/// An ACP version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Protocol {
+    #[default]
+    V1,
+    V2,
+}
+
+/// The settings of one named agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSettings {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// `None` takes the value of [`Settings::protocol`].
+    pub protocol: Option<Protocol>,
+    pub session_defaults: BTreeMap<String, String>,
+}
+
+/// A way to start a registry agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Distribution {
+    Binary,
+    Npx,
+    Uvx,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry {
+    pub enabled: bool,
+    pub url: String,
+    pub max_age_hours: u32,
+    pub prefer: Vec<Distribution>,
+    pub quarantine_url: String,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Registry {
+            enabled: true,
+            url: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json".into(),
+            max_age_hours: 24,
+            prefer: vec![Distribution::Binary, Distribution::Npx, Distribution::Uvx],
+            quarantine_url:
+                "https://raw.githubusercontent.com/agentclientprotocol/registry/main/quarantine.json"
+                    .into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sessions {
+    /// From 1 to 32.
+    pub max_live: u32,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Sessions { max_live: 8 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+/// The colour depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Colors {
+    #[default]
+    Auto,
+    TrueColor,
+    Ansi256,
+    Ansi16,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mouse {
+    #[default]
+    On,
+    Wheel,
+    Off,
+}
+
+/// A setting with the values `auto`, `on` and `off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Switch {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ui {
+    pub theme: String,
+    pub background: Background,
+    pub colors: Colors,
+    pub animations: bool,
+    pub ascii: bool,
+    pub screen_reader: bool,
+    pub mouse: Mouse,
+    pub hyperlinks: Switch,
+    /// 0 is no limit.
+    pub max_width: u32,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui {
+            theme: "terminal".into(),
+            background: Background::Auto,
+            colors: Colors::Auto,
+            animations: true,
+            ascii: false,
+            screen_reader: false,
+            mouse: Mouse::On,
+            hyperlinks: Switch::Auto,
+            max_width: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Detail {
+    #[default]
+    Compact,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Thoughts {
+    #[default]
+    Folded,
+    Shown,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transcript {
+    pub detail: Detail,
+    pub thoughts: Thoughts,
+    /// From 1 to 100.
+    pub tool_output_lines: u32,
+    /// From 1 to 1000.
+    pub diff_lines: u32,
+    pub syntax_highlight: bool,
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Transcript {
+            detail: Detail::Compact,
+            thoughts: Thoughts::Folded,
+            tool_output_lines: 5,
+            diff_lines: 40,
+            syntax_highlight: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Composer {
+    pub vim: bool,
+    /// From 3 to 40.
+    pub max_rows: u32,
+    /// From 0 to 100000.
+    pub history_size: u32,
+    pub paste_chip_lines: u32,
+    pub paste_chip_chars: u32,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Composer {
+            vim: false,
+            max_rows: 10,
+            history_size: 1000,
+            paste_chip_lines: 5,
+            paste_chip_chars: 1000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Embed {
+    #[default]
+    Auto,
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachments {
+    pub embed: Embed,
+    pub embed_max_bytes: u64,
+    pub image_max_bytes: u64,
+}
+
+impl Default for Attachments {
+    fn default() -> Self {
+        Attachments {
+            embed: Embed::Auto,
+            embed_max_bytes: 262_144,
+            image_max_bytes: 5_242_880,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub enabled: bool,
+    pub attach_output: bool,
+    pub attach_max_chars: u64,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell {
+            enabled: true,
+            attach_output: true,
+            attach_max_chars: 30_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Footer {
+    /// The item names. The `status-line` capability checks them.
+    pub items: Vec<String>,
+}
+
+impl Default for Footer {
+    fn default() -> Self {
+        let items = [
+            "agent",
+            "mode",
+            "model",
+            "thought_level",
+            "context",
+            "cost",
+            "sessions",
+        ];
+        Footer {
+            items: items.map(String::from).to_vec(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotifyMethod {
+    #[default]
+    Auto,
+    Osc9,
+    Osc777,
+    Bell,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotifyWhen {
+    #[default]
+    Unfocused,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifyEvent {
+    TurnEnd,
+    NeedsYou,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notifications {
+    pub method: NotifyMethod,
+    pub when: NotifyWhen,
+    pub events: Vec<NotifyEvent>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            method: NotifyMethod::Auto,
+            when: NotifyWhen::Unfocused,
+            events: vec![
+                NotifyEvent::TurnEnd,
+                NotifyEvent::NeedsYou,
+                NotifyEvent::Error,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clipboard {
+    #[default]
+    Auto,
+    Osc52,
+    Native,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    pub title: bool,
+    pub progress: bool,
+    pub clipboard: Clipboard,
+    pub program_status: bool,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Terminal {
+            title: true,
+            progress: true,
+            clipboard: Clipboard::Auto,
+            program_status: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitSettings {
+    pub print_resume_hint: bool,
+    pub print_transcript: bool,
+}
+
+impl Default for ExitSettings {
+    fn default() -> Self {
+        ExitSettings {
+            print_resume_hint: true,
+            print_transcript: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Log {
+    pub file: Option<PathBuf>,
+}
+
+/// The raw entries of one key context: each action ID with its key names.
+/// The `keymap` capability checks them.
+pub type KeyEntries = BTreeMap<String, Vec<String>>;
+
+/// All settings. [`Settings::default`] gives the default of each row of the
+/// settings table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub default_agent: Option<String>,
+    pub protocol: Protocol,
+    pub agents: BTreeMap<String, AgentSettings>,
+    pub registry: Registry,
+    pub sessions: Sessions,
+    pub ui: Ui,
+    pub transcript: Transcript,
+    pub composer: Composer,
+    pub attachments: Attachments,
+    pub shell: Shell,
+    pub footer: Footer,
+    pub notifications: Notifications,
+    pub terminal: Terminal,
+    pub exit: ExitSettings,
+    pub log: Log,
+    /// The key entries by context.
+    pub keys: BTreeMap<String, KeyEntries>,
+}
+
+/// Values from a source that comes before the configuration file: the
+/// command line or the environment. `None` leaves the setting as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// Sets `protocol` and the protocol of each named agent.
+    pub protocol: Option<Protocol>,
+    pub screen_reader: Option<bool>,
+    pub log_file: Option<PathBuf>,
+    pub colors: Option<Colors>,
+}
+
+/// The names of the settings that apply only at the next start.
+const RESTART_ONLY: [&str; 4] = ["default_agent", "protocol", "agents", "ui.screen_reader"];
+
+impl Settings {
+    /// The ACP version for the agent `name`.
+    pub fn agent_protocol(&self, name: &str) -> Protocol {
+        self.agents
+            .get(name)
+            .and_then(|agent| agent.protocol)
+            .unwrap_or(self.protocol)
+    }
+
+    /// Put the values of `overrides` in place of the values here.
+    ///
+    /// Apply the sources from the last to the first of the order: the
+    /// environment, then the command line.
+    pub fn apply(&mut self, overrides: &Overrides) {
+        if let Some(protocol) = overrides.protocol {
+            self.protocol = protocol;
+            for agent in self.agents.values_mut() {
+                agent.protocol = Some(protocol);
+            }
+        }
+        if let Some(screen_reader) = overrides.screen_reader {
+            self.ui.screen_reader = screen_reader;
+        }
+        if let Some(file) = &overrides.log_file {
+            self.log.file = Some(file.clone());
+        }
+        if let Some(colors) = overrides.colors {
+            self.ui.colors = colors;
+        }
+    }
+
+    /// The settings after a reload that read `new`.
+    ///
+    /// The settings that apply only at the next start keep their value here.
+    /// The notes say which of them changed.
+    pub fn reload(&self, new: Settings) -> (Settings, Vec<Note>) {
+        let changed = [
+            self.default_agent != new.default_agent,
+            self.protocol != new.protocol,
+            self.agents != new.agents,
+            self.ui.screen_reader != new.ui.screen_reader,
+        ];
+        let notes = RESTART_ONLY
+            .iter()
+            .zip(changed)
+            .filter(|(_, changed)| *changed)
+            .map(|(name, _)| Note::warning(format!("{name} changed: it applies at the next start")))
+            .collect();
+        let mut settings = new;
+        settings.default_agent = self.default_agent.clone();
+        settings.protocol = self.protocol;
+        settings.agents = self.agents.clone();
+        settings.ui.screen_reader = self.ui.screen_reader;
+        (settings, notes)
+    }
+}

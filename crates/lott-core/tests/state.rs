@@ -149,3 +149,20 @@ fn the_command_line_without_an_agent_is_refused() {
         );
     }
 }
+
+#[test]
+fn the_state_holds_the_settings_and_the_notes_of_the_start() {
+    let mut settings = lott_core::Settings::default();
+    settings.ui.ascii = true;
+
+    let state = State::new(
+        settings.clone(),
+        vec![lott_core::Note::warning("unknown setting ui.\u{1b}x")],
+    );
+
+    assert_eq!(state.settings(), &settings);
+    assert_eq!(
+        state.notes(),
+        [lott_core::Note::warning("unknown setting ui.\u{fffd}x")]
+    );
+}

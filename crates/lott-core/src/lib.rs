@@ -5,12 +5,14 @@
 
 mod agent;
 pub mod model;
+pub mod settings;
 
 pub use agent::{
     AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
     ProcessEnd, USAGE, safe_text,
 };
 use model::Sessions;
+pub use settings::{Note, NoteLevel, Settings};
 
 /// A key that the user presses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,9 +76,29 @@ pub struct State {
     exit: Option<Exit>,
     connection: Connection,
     sessions: Sessions,
+    settings: Settings,
+    notes: Vec<Note>,
 }
 
 impl State {
+    /// The state at the start, with the settings in effect and the notes of
+    /// the configuration.
+    pub fn new(settings: Settings, notes: Vec<Note>) -> Self {
+        // A key of the configuration file can hold a control character.
+        let notes = notes
+            .into_iter()
+            .map(|note| Note {
+                text: safe_text(&note.text),
+                ..note
+            })
+            .collect();
+        State {
+            settings,
+            notes,
+            ..State::default()
+        }
+    }
+
     /// Change the state as `event` tells.
     pub fn update(&mut self, event: Event) {
         let exit = match event {
@@ -109,5 +131,15 @@ impl State {
     /// The sessions of the run.
     pub fn sessions(&self) -> &Sessions {
         &self.sessions
+    }
+
+    /// The settings in effect.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The notes that `lott` wrote, the oldest first.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
     }
 }

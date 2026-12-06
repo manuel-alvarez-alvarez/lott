@@ -104,3 +104,24 @@ fn a_failure_shows_its_cause_and_the_error_output() {
     "Ctrl+C: quit                            "
     "#);
 }
+
+#[test]
+fn the_first_screen_shows_each_note_below_the_connection() {
+    let state = State::new(
+        lott_core::Settings::default(),
+        vec![lott_core::Note::warning("unknown setting ui.sparkle")],
+    );
+    let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+
+    terminal
+        .draw(|frame| lott_tui::view(&state, frame))
+        .expect("the screen draws");
+
+    assert_snapshot!(terminal.backend(), @r#"
+    "lott                                    "
+    "Connecting                              "
+    "                                        "
+    "Warning: unknown setting ui.sparkle     "
+    "Ctrl+C: quit                            "
+    "#);
+}
