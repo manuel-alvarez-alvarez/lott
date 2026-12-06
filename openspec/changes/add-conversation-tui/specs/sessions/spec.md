@@ -522,14 +522,19 @@ With no user message, a live session SHALL show `New session`. A stored session 
 - **THEN** the row of that session shows `Session 01234567`
 
 ### Requirement: Time of the last activity
-Each update of a live session with no key `updatedAt` SHALL set the time of its last activity to the clock time of `lott`.
+A `session_info_update` without `updatedAt` SHALL keep the time of the last activity.
+With a valid `updatedAt`, it SHALL set the time to that value. A `null` `updatedAt` SHALL clear it.
+Each other `updatedAt` value SHALL change nothing.
+Each other update of a live session without `updatedAt` SHALL set the time to the clock time of `lott`.
 An update of a replay SHALL NOT use the clock time.
-A `session_info_update` with `updatedAt` SHALL set the time to that value.
-An `updatedAt` that is not a valid time SHALL change nothing.
 For a stored session, the time SHALL be the `updatedAt` of its entry.
 
 #### Scenario: Time from the agent
 - **WHEN** the clock is `2026-12-06T12:00:00Z` and the agent sends a `session_info_update` with the `updatedAt` `2026-12-06T09:00:00Z` for `s1`
+- **THEN** the row of `s1` shows `3h`
+
+#### Scenario: Session info update without a time
+- **WHEN** the row of `s1` shows `3h` and the agent sends a `session_info_update` with the `title` `Port race` and no `updatedAt`
 - **THEN** the row of `s1` shows `3h`
 
 #### Scenario: Time from the clock
