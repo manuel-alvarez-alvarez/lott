@@ -15,6 +15,7 @@ pub mod model;
 pub mod safety;
 pub mod settings;
 pub mod shell;
+pub mod turn;
 mod vim_keys;
 
 pub use action::{Action, Context};
@@ -34,13 +35,13 @@ pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
 use model::{
-    Activity, ContentBlock, LocalId, NoteKind, PendingRequest, PromptContent, Session,
-    SessionEvent, SessionId, SessionUpdate, Sessions,
+    Activity, ContentBlock, LocalId, NoteKind, PendingRequest, PromptContent, PromptId,
+    ReportedState, Session, SessionEvent, SessionId, SessionUpdate, Sessions, StateReport,
 };
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
 
 /// A signal that asks `lott` to end.
@@ -143,8 +144,10 @@ pub struct State {
     setup_failure: Option<String>,
     /// The last terminal size reported to the state.
     screen: ScreenSize,
-    /// The draft handed to `prompt.submit`, until task 3.3 sends or queues it.
+    /// The text of the last prompt that `prompt.submit` sent.
     submitted: Option<String>,
+    /// The count of the prompt IDs that `lott` gave.
+    prompt_ids: u64,
     /// Whether the last focus report was a loss of focus.
     unfocused: bool,
     /// Whether `app.suspend` asked the terminal loop to stop `lott`.
@@ -214,6 +217,24 @@ struct SlashState {
     /// The user closed the popup with `Esc`.
     dismissed: bool,
 }
+
+/// The status row of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusRow {
+    /// Whether a spinner shows before the text.
+    pub spinner: bool,
+    pub text: String,
+}
+
+/// The footer message of a prompt for no session.
+const NO_SESSION: &str = "There is no session";
+/// The footer message of a prompt for a session whose agent ended.
+const DISCONNECTED: &str = "The session is disconnected";
+/// The footer message of a second interrupt.
+const WAITING_TO_STOP: &str = "Waiting for the agent to stop";
+
+/// The time between two frames of the spinner.
+pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
 
 /// The text and the selection of the history search.
 #[derive(Debug, Default)]
@@ -367,7 +388,10 @@ impl State {
             Event::Focus(focused) => self.unfocused = !focused,
             Event::Run(action) => self.run(action, now),
             Event::Tick => {
-                if self.deadline().is_some_and(|deadline| now >= deadline) {
+                if self
+                    .quit_armed
+                    .is_some_and(|armed| now >= armed + SECOND_CTRL_C)
+                {
                     self.quit_armed = None;
                 }
             }
@@ -382,6 +406,11 @@ impl State {
         self.sync_slash();
     }
 
+    /// The time of the event that the state applies now.
+    fn clock(&self) -> Instant {
+        self.now.unwrap_or_else(Instant::now)
+    }
+
     /// Change the state as an event of the agent tells.
     fn agent(&mut self, event: AgentEvent) {
         match event {
@@ -390,7 +419,7 @@ impl State {
             }
             AgentEvent::Session(event) => {
                 let had_live = self.visible().is_some();
-                self.sessions.apply(event);
+                self.sessions.apply(event, self.clock());
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
                     for note in self.pending_session_notes.drain(..) {
@@ -498,14 +527,17 @@ impl State {
         };
         let text = safe_text(&kind.to_string());
         for id in ids {
-            self.sessions.apply(SessionEvent::Update {
-                session: id,
-                time: None,
-                update: SessionUpdate::Note(model::Note {
-                    kind: NoteKind::Error,
-                    text: text.clone(),
-                }),
-            });
+            self.sessions.apply(
+                SessionEvent::Update {
+                    session: id,
+                    time: None,
+                    update: SessionUpdate::Note(model::Note {
+                        kind: NoteKind::Error,
+                        text: text.clone(),
+                    }),
+                },
+                self.clock(),
+            );
         }
     }
 
@@ -811,9 +843,7 @@ impl State {
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
             }
-            "app.interrupt" => {
-                self.views.close_focus();
-            }
+            "app.interrupt" => self.interrupt(),
             "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Quit { .. })) => {
                 self.end(Exit::Quit);
             }
@@ -905,13 +935,12 @@ impl State {
         }
     }
 
-    /// The local part of `prompt.submit`: give the full draft, clean it, add
-    /// it to the history and clear the composer. It sends and queues nothing.
-    /// A client command runs its action instead.
+    /// `prompt.submit`: send the draft as a prompt in an idle session. A
+    /// client command runs its action instead. A draft that no session can
+    /// take stays in the composer.
     fn submit(&mut self, now: Instant) {
         self.composer_mut().vim_reset();
-        if self.composer().is_empty() {
-            self.submitted = Some(String::new());
+        if self.draft_is_blank() {
             return;
         }
         // A client command runs its action. It stays out of the history.
@@ -922,6 +951,20 @@ impl State {
             self.run_with(action, argument, now);
             return;
         }
+        let Some(session) = self.visible() else {
+            self.footer_message = Some(NO_SESSION.to_owned());
+            return;
+        };
+        if matches!(self.connection, Connection::Failed(_)) {
+            self.footer_message = Some(DISCONNECTED.to_owned());
+            return;
+        }
+        // The queue of the capability `prompt-turn` takes a draft for a
+        // session that is busy or not ready. Until then, the draft stays.
+        if session.is_starting() || session.activity() != Activity::Idle {
+            return;
+        }
+        let session = session.id.clone();
         let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
         if removed > 0 {
             let noun = if removed == 1 {
@@ -932,10 +975,97 @@ impl State {
             self.footer_message = Some(format!("Removed {removed} invisible {noun}"));
         }
         self.add_history(&text);
-        if let Some(session) = self.sessions.visible_mut() {
-            session.suggestions.clear();
+        if let Some(visible) = self.sessions.visible_mut() {
+            visible.suggestions.clear();
         }
+        self.send_prompt(session, text);
+    }
+
+    /// Whether the draft has only white space and no attachment.
+    fn draft_is_blank(&self) -> bool {
+        let draft = self.composer();
+        let attachment = draft
+            .chips()
+            .iter()
+            .any(|chip| matches!(chip.kind, ChipKind::Mention | ChipKind::Image));
+        !attachment && draft.entry_text().trim().is_empty()
+    }
+
+    /// Send `text` as the prompt of `session`. The activity becomes `running`
+    /// at once, so that a second prompt waits.
+    fn send_prompt(&mut self, session: SessionId, text: String) {
+        self.prompt_ids += 1;
+        self.commands.push(ModelCommand::Prompt {
+            session: session.clone(),
+            prompt: PromptId(self.prompt_ids),
+            content: vec![ContentBlock::Text(text.clone())],
+        });
+        self.sessions.apply(
+            SessionEvent::Update {
+                session,
+                time: Some(SystemTime::now()),
+                update: SessionUpdate::State(StateReport {
+                    state: ReportedState::Running,
+                    stop_reason: None,
+                    background: None,
+                }),
+            },
+            self.clock(),
+        );
         self.submitted = Some(text);
+    }
+
+    /// `app.interrupt`: do the first step of the interrupt table that
+    /// applies. The steps of the child view, the shell mode and the `!`
+    /// command belong to later tasks.
+    fn interrupt(&mut self) {
+        if self.views.close_focus() {
+            return;
+        }
+        let Some(session) = self.visible() else {
+            return;
+        };
+        if session.is_starting() || session.activity() == Activity::Idle {
+            return;
+        }
+        if session.interrupting {
+            self.footer_message = Some(WAITING_TO_STOP.to_owned());
+            return;
+        }
+        let id = session.id.clone();
+        if let Some(visible) = self.sessions.visible_mut() {
+            visible.interrupt();
+        }
+        self.commands.push(ModelCommand::Interrupt(id));
+    }
+
+    /// The status row of the visible session at `now`: the text after the
+    /// spinner, and whether the spinner shows. `None`: no row.
+    pub fn status_row(&self, now: Instant) -> Option<StatusRow> {
+        let session = self.visible().filter(|session| !session.is_starting())?;
+        let elapsed = turn::format_elapsed(session.elapsed(now).unwrap_or_default());
+        let (spinner, text) = if session.interrupting {
+            (false, "Interrupting".to_owned())
+        } else {
+            match session.activity() {
+                Activity::Idle => return None,
+                Activity::RequiresAction => (false, "Waiting for you".to_owned()),
+                Activity::Unknown => (false, "State unknown".to_owned()),
+                activity => {
+                    let name = match (&session.reported, activity) {
+                        (ReportedState::Other(name), _) => format!(" ({})", safe_text(name)),
+                        _ => String::new(),
+                    };
+                    let mut text = format!("Working{name} {elapsed}");
+                    if let Some(key) = self.keymap.keys(Context::Global, "app.interrupt").last() {
+                        let dot = if self.settings.ui.ascii { "-" } else { "·" };
+                        text.push_str(&format!(" {dot} {} to interrupt", key.label()));
+                    }
+                    (true, text)
+                }
+            }
+        };
+        Some(StatusRow { spinner, text })
     }
 
     /// The labels of the top border of the composer, from the left: the mode
@@ -1236,7 +1366,13 @@ impl State {
     /// The time at which a timed part of the state ends. The loop sends
     /// [`Event::Tick`] at that time.
     pub fn deadline(&self) -> Option<Instant> {
-        self.quit_armed.map(|armed| armed + SECOND_CTRL_C)
+        let quit = self.quit_armed.map(|armed| armed + SECOND_CTRL_C);
+        // The spinner and the elapsed time of the status row change on time.
+        let status = self
+            .status_row(self.clock())
+            .filter(|row| row.spinner)
+            .map(|_| self.clock() + SPINNER_FRAME);
+        [quit, status].into_iter().flatten().min()
     }
 
     /// Whether the footer shows `Ctrl+C again to quit`.

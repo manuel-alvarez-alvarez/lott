@@ -37,6 +37,11 @@ harness = false
 name = "sessions"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "prompt_turn"
+harness = false
+
 # This test has its own `main`, because it crashes a process that owns a terminal.
 [[test]]
 name = "crash"

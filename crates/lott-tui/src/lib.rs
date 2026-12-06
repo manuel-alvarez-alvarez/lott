@@ -27,7 +27,7 @@ pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
 pub use layout::{LIVE_ROWS, LiveArea, Regions};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
-pub use screen::{QUIT_HINT, regions, view};
+pub use screen::{QUIT_HINT, regions, view, view_at};
 pub use terminal::{CursorShaper, enable_modes, require_terminal, with_terminal};
 
 /// Result of a host clipboard write attempt.

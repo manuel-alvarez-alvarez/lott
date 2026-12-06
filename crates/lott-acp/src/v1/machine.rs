@@ -758,10 +758,15 @@ impl Machine {
                 let stop = result
                     .and_then(|r| string(r, "stopReason"))
                     .map(|stop| read::stop_reason(&stop));
-                self.report_state(session, ReportedState::Idle, stop);
+                // The token use comes first, so that the summary of the turn has it.
                 if let Some(usage) = result.and_then(|r| object(r, "usage")).and_then(token_use) {
                     self.update(session, SessionUpdate::TurnUsage(usage));
                 }
+                // The agent drops a refused prompt from its context.
+                if stop == Some(StopReason::Refusal) {
+                    self.update(session, SessionUpdate::TurnDropped);
+                }
+                self.report_state(session, ReportedState::Idle, stop);
             }
             Err(error) => {
                 let login = error.code == code(ErrorCode::AUTH_REQUIRED);

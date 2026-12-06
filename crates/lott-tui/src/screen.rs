@@ -2,7 +2,7 @@
 
 use lott_core::composer;
 use lott_core::diagnostics::LogSection;
-use lott_core::model::{Activity, Plan, Session};
+use lott_core::model::Plan;
 use lott_core::safety::{
     DisplayOptions, display_width, truncate_to_width, truncate_to_width_ellipsis,
 };
@@ -10,13 +10,14 @@ use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, Connection, HelpView, HistorySearchView, Note, NoteLevel, PaletteView, SlashList,
-    State,
+    SPINNER_FRAME, State,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use std::time::Instant;
 
 use crate::layout::{LiveArea, Regions};
 
@@ -28,7 +29,7 @@ pub const QUIT_HINT: &str = "Ctrl+C again to quit";
 
 /// The regions of the main screen of `state` on `area`.
 pub fn regions(state: &State, area: Rect) -> Regions {
-    layout(state, &live_area(state.visible()), area)
+    layout(state, &live_area(state, Instant::now()), area)
 }
 
 /// The regions for the rows of `live` that fit.
@@ -42,7 +43,12 @@ fn layout(state: &State, live: &LiveArea, area: Rect) -> Regions {
 
 /// Draw `state` on the full frame.
 pub fn view(state: &State, frame: &mut Frame) {
-    let live = live_area(state.visible());
+    view_at(state, frame, Instant::now());
+}
+
+/// Draw `state` on the full frame, as it looks at `now`.
+pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
+    let live = live_area(state, now);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
 
@@ -363,13 +369,35 @@ fn text_rows(state: &State, area: Rect) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
+/// The frames of the spinner.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The frames of the spinner with `ui.ascii`.
+const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// The text of the status row at `now`, with its spinner frame.
+fn status_text(state: &State, now: Instant) -> Option<String> {
+    let row = state.status_row(now)?;
+    if !row.spinner {
+        return Some(row.text);
+    }
+    let session = state.visible()?;
+    let elapsed = session.elapsed(now).unwrap_or_default();
+    let frames: &[&str] = if state.settings().ui.ascii {
+        &SPINNER_ASCII
+    } else {
+        &SPINNER
+    };
+    let step = usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
+    Some(format!("{} {}", frames[step % frames.len()], row.text))
+}
+
 /// The rows of the live area of the visible session. The task of each
 /// capability gives the final text of its rows.
-fn live_area(session: Option<&Session>) -> LiveArea {
-    let Some(session) = session else {
+fn live_area(state: &State, now: Instant) -> LiveArea {
+    let Some(session) = state.visible() else {
         return LiveArea::default();
     };
-    let status = (session.activity() != Activity::Idle).then(|| "Working".to_owned());
+    let status = status_text(state, now);
     let plan = session
         .plans
         .iter()

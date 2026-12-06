@@ -1,6 +1,7 @@
 //! The view rules of the `app-shell` capability, on a backend in memory.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use insta::assert_snapshot;
 use lott_core::model::{ReportedState, SessionEvent, SessionUpdate, StateReport};
@@ -178,23 +179,26 @@ fn a_short_terminal_keeps_the_status_row_and_one_transcript_row() {
 
 #[test]
 fn the_live_area_of_a_busy_session_shows_the_status_row_above_the_composer() {
+    let base = Instant::now();
     let mut state = State::default();
-    state.update(opened("s1"));
-    state.update(running("s1"));
-
-    let terminal = screen_of(&state, 30, 10);
+    state.update_at(opened("s1"), base);
+    state.update_at(running("s1"), base);
+    let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(&state, frame, base))
+        .expect("the screen draws");
 
     assert_snapshot!(terminal.backend(), @r#"
-    "                              "
-    "                              "
-    "                              "
-    "                              "
-    "                              "
-    "Working                       "
-    "┌────────────────────────────┐"
-    "│Connecting                  │"
-    "└────────────────────────────┘"
-    "                              "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "⠋ Working 0s · Esc to interrupt         "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "                                        "
     "#);
 }
 

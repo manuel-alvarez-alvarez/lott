@@ -29,6 +29,11 @@ impl Timeline {
         self.places.get(key).map(|&place| &self.items[place])
     }
 
+    /// The items, to change in place. A change keeps each key.
+    pub(crate) fn items_mut(&mut self) -> &mut [Item] {
+        &mut self.items
+    }
+
     pub(crate) fn last_mut(&mut self) -> Option<&mut Item> {
         self.items.last_mut()
     }
@@ -365,4 +370,6 @@ pub enum NoteKind {
     Information,
     Warning,
     Error,
+    /// The summary at the end of a turn. It shows dim.
+    Summary,
 }

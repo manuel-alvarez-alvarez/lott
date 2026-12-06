@@ -47,6 +47,13 @@ fn running(id: &str) -> Event {
     }))
 }
 
+/// A state with the idle session `s1`, which takes a prompt.
+fn idle_session() -> State {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state
+}
+
 // Scenario: composer > Typed text > Type in the middle
 #[test]
 fn typing_in_the_middle_inserts_at_the_cursor() {
@@ -356,7 +363,7 @@ fn backslash_before_cursor_and_enter_inserts_a_line_break() {
 // Scenario: composer > Line break > Backslash that is not before the cursor
 #[test]
 fn enter_with_backslash_not_before_cursor_runs_prompt_submit() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed(r"a\b"));
 
     state.update(Event::Key(Key::new(Modifiers::NONE, KeyCode::Enter)));
@@ -1271,7 +1278,7 @@ fn undo_after_a_submit_keeps_the_draft_empty() {
 // Scenario: composer > Draft after a submit > Composer after a prompt
 #[test]
 fn a_submit_gives_the_draft_clears_the_composer_and_adds_the_entry() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("fix the test"));
     state.update(key("enter"));
     assert_eq!(state.take_submitted().as_deref(), Some("fix the test"));
@@ -1284,7 +1291,7 @@ fn a_submit_gives_the_draft_clears_the_composer_and_adds_the_entry() {
 // Scenario: composer > Paste chip numbers > Chip in the next draft
 #[test]
 fn the_chip_numbers_start_at_one_after_a_submit() {
-    let mut state = State::default();
+    let mut state = idle_session();
     state.update(paste_lines(10));
     state.update(key("enter"));
     state.update(paste_lines(7));
@@ -1294,7 +1301,7 @@ fn the_chip_numbers_start_at_one_after_a_submit() {
 // Scenario: composer > Paste chip in the prompt > Prompt with a chip
 #[test]
 fn the_prompt_has_the_full_text_of_a_chip() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("Explain: "));
     state.update(paste_lines(10));
     state.update(key("enter"));
@@ -1307,7 +1314,7 @@ fn the_prompt_has_the_full_text_of_a_chip() {
 // Scenario: composer > Invisible characters > Hidden direction change
 #[test]
 fn a_submit_removes_a_direction_change() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("ab\u{202E}cd"));
     state.update(key("enter"));
     assert_eq!(state.take_submitted().as_deref(), Some("abcd"));
@@ -1321,7 +1328,7 @@ fn a_submit_removes_a_direction_change() {
 // Scenario: composer > Invisible characters > Tag characters in a paste chip
 #[test]
 fn a_submit_removes_the_tag_characters_of_a_chip() {
-    let mut state = State::default();
+    let mut state = idle_session();
     state.update(Event::Paste(format!(
         "{}\u{E0041}\u{E0042}\u{E0043}",
         lines(9)
@@ -1338,7 +1345,7 @@ fn a_submit_removes_the_tag_characters_of_a_chip() {
 // Scenario: composer > Invisible characters > Clean draft
 #[test]
 fn a_clean_draft_gives_no_message() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("abcd"));
     state.update(key("enter"));
     assert_eq!(state.footer_message(), None);
@@ -1347,7 +1354,7 @@ fn a_clean_draft_gives_no_message() {
 // Scenario: composer > Stash > Stash and bring back
 #[test]
 fn a_stash_survives_a_submit_with_its_chips() {
-    let mut state = State::default();
+    let mut state = idle_session();
     apply(&mut state, typed("long question "));
     state.insert_chip(Chip::image("[Image #1]"));
     state.update(key("ctrl+s"));
@@ -1368,7 +1375,7 @@ fn a_stash_survives_a_submit_with_its_chips() {
 // Scenario: composer > Draft size > Paste of 1 MiB
 #[test]
 fn a_paste_of_one_mib_is_a_chip_and_a_whole_prompt() {
-    let mut state = State::default();
+    let mut state = idle_session();
     state.update(Event::Paste("a".repeat(1_048_576)));
     assert_eq!(state.composer().display_text(), "[Pasted #1 1048576 chars]");
     apply(&mut state, typed("x"));

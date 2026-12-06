@@ -25,7 +25,8 @@ pub enum Step {
     Record {
         path: PathBuf,
     },
-    /// Read one line from standard input. Append it to `save`.
+    /// Read one line from standard input. Append it to `save`. A message
+    /// with an ID sets the request that `Respond` answers.
     /// At the end of the input, exit with status 0.
     Read {
         save: Option<PathBuf>,
@@ -124,6 +125,47 @@ impl Script {
             })
     }
 
+    /// Read one `session/prompt` request and save it to `save` when given.
+    #[must_use]
+    pub fn read_prompt(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+    }
+
+    /// Answer the last request that the agent read, a `session/prompt`, with
+    /// the stop reason `stop_reason`.
+    #[must_use]
+    pub fn end_turn(self, stop_reason: &str) -> Self {
+        self.then(Step::Respond {
+            result: json!({ "stopReason": stop_reason }),
+        })
+    }
+
+    /// Answer the last request that the agent read, a `session/prompt`, with
+    /// the stop reason `end_turn` and the token use of the turn.
+    #[must_use]
+    pub fn end_turn_with_usage(self, input: u64, output: u64) -> Self {
+        self.then(Step::Respond {
+            result: json!({
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": input,
+                    "outputTokens": output,
+                    "totalTokens": input + output,
+                },
+            }),
+        })
+    }
+
+    /// Answer the last request that the agent read, a `session/prompt`, with
+    /// an error.
+    #[must_use]
+    pub fn fail_turn(self, code: i64, message: &str) -> Self {
+        self.then(Step::RespondError {
+            code,
+            message: message.to_owned(),
+        })
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -214,8 +256,11 @@ pub fn run(script: &Script) -> ExitCode {
                     if let Some(path) = save {
                         append(path, &line);
                     }
-                    if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                        last_id = message.get("id").cloned().unwrap_or(Value::Null);
+                    // A notification has no ID. The answer is for the last request.
+                    if let Ok(message) = serde_json::from_str::<Value>(&line)
+                        && let Some(id) = message.get("id")
+                    {
+                        last_id = id.clone();
                     }
                 }
                 None => return ExitCode::SUCCESS,

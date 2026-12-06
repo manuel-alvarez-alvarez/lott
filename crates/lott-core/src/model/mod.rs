@@ -15,7 +15,7 @@ mod timeline;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 pub use content::{
     CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId,
@@ -214,7 +214,7 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn apply(&mut self, event: SessionEvent) {
+    pub(crate) fn apply(&mut self, event: SessionEvent, now: Instant) {
         match event {
             SessionEvent::Opened {
                 id,
@@ -241,7 +241,7 @@ impl Sessions {
                 session,
                 time,
                 update,
-            } => self.update(session, time, update),
+            } => self.update(session, time, update, now),
         }
     }
 
@@ -304,7 +304,13 @@ impl Sessions {
         }
     }
 
-    fn update(&mut self, id: SessionId, time: Option<SystemTime>, update: SessionUpdate) {
+    fn update(
+        &mut self,
+        id: SessionId,
+        time: Option<SystemTime>,
+        update: SessionUpdate,
+        now: Instant,
+    ) {
         // An update for a session that `lott` does not know changes nothing.
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
@@ -316,14 +322,20 @@ impl Sessions {
             session.last_activity = time;
         }
         match update {
-            SessionUpdate::Subagent(update) => self.subagent(id, *update, time),
-            update => session.apply(update, time),
+            SessionUpdate::Subagent(update) => self.subagent(id, *update, time, now),
+            update => session.apply(update, time, now),
         }
     }
 
     /// The first announcement makes the child session and its Subagent item
     /// at the end of the parent timeline. A later one changes them in place.
-    fn subagent(&mut self, parent: SessionId, update: SubagentUpdate, time: Option<SystemTime>) {
+    fn subagent(
+        &mut self,
+        parent: SessionId,
+        update: SubagentUpdate,
+        time: Option<SystemTime>,
+        now: Instant,
+    ) {
         let child = update.session;
         if child == parent {
             return;
@@ -344,8 +356,8 @@ impl Sessions {
         update.can_cancel.apply_or(&mut session.can_cancel, false);
         match update.state {
             Field::Keep => {}
-            Field::Clear => session.state(ReportedState::Unknown, None, time),
-            Field::Value(state) => session.state(state.state, state.stop_reason, time),
+            Field::Clear => session.state(ReportedState::Unknown, None, time, now),
+            Field::Value(state) => session.state(state.state, state.stop_reason, time, now),
         }
         update.cwd.apply(&mut session.cwd);
         update

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::composer::Draft;
 
@@ -13,8 +13,8 @@ use super::content::{
 };
 use super::field::Field;
 use super::timeline::{
-    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, Notice,
-    SentPrompt, SessionMessage, ShellCommand, Timeline, ToolCall, ToolContent, ToolKind,
+    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, NoteKind,
+    Notice, SentPrompt, SessionMessage, ShellCommand, Timeline, ToolCall, ToolContent, ToolKind,
     ToolStatus,
 };
 
@@ -58,6 +58,31 @@ pub struct Session {
     pub background: Option<Vec<BackgroundWork>>,
     /// Whether the setup request of the session is still open.
     pub setup: Setup,
+    /// The user interrupted the turn, and the activity is not `idle` yet.
+    pub interrupting: bool,
+    /// The clock of the current turn, on the clock of `lott`.
+    turn_clock: Option<TurnClock>,
+    /// The token use that came before the end of the turn.
+    turn_usage: Option<TokenUse>,
+    /// The timeline places of the items that the agent dropped, as ranges.
+    dimmed: Vec<std::ops::Range<usize>>,
+}
+
+/// The time of one turn on the clock of `lott`. The time that the session
+/// waits for the user does not count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TurnClock {
+    started: Instant,
+    paused: Duration,
+    waiting_since: Option<Instant>,
+}
+
+impl TurnClock {
+    fn elapsed(&self, now: Instant) -> Duration {
+        let end = self.waiting_since.unwrap_or(now);
+        end.saturating_duration_since(self.started)
+            .saturating_sub(self.paused)
+    }
 }
 
 /// The setup state of a session.
@@ -133,6 +158,10 @@ impl Session {
             suggestions: Vec::new(),
             background: None,
             setup: Setup::Ready,
+            interrupting: false,
+            turn_clock: None,
+            turn_usage: None,
+            dimmed: Vec::new(),
         }
     }
 
@@ -150,6 +179,56 @@ impl Session {
         }
     }
 
+    /// The time of the current turn at `now`, without the time that the
+    /// session waited for the user. `None`: no turn runs.
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        self.turn_clock.as_ref().map(|clock| clock.elapsed(now))
+    }
+
+    /// Whether the item at `index` of the timeline shows dim, because the
+    /// agent dropped it from its context.
+    pub fn is_dimmed(&self, index: usize) -> bool {
+        self.dimmed.iter().any(|range| range.contains(&index))
+    }
+
+    /// Interrupt the turn: each tool call of the turn that is not final gets
+    /// the status `cancelled`, and the requests that wait for the user close.
+    pub(crate) fn interrupt(&mut self) {
+        self.interrupting = true;
+        let start = self.turn_start();
+        for item in &mut self.timeline.items_mut()[start..] {
+            if let Item::ToolCall(call) = item
+                && !call.status.is_final()
+            {
+                call.status = ToolStatus::Cancelled;
+            }
+        }
+        self.requests.retain(|request| {
+            !matches!(
+                request.kind,
+                RequestKind::Permission { .. } | RequestKind::Question(_)
+            )
+        });
+    }
+
+    /// The place of the user message of the current turn.
+    fn turn_start(&self) -> usize {
+        self.timeline
+            .items()
+            .iter()
+            .rposition(|item| {
+                matches!(
+                    item,
+                    Item::Message(Message {
+                        kind: MessageKind::User,
+                        prompt: Some(_),
+                        ..
+                    })
+                )
+            })
+            .unwrap_or(0)
+    }
+
     /// The plan with this ID.
     pub fn plan(&self, id: &PlanId) -> Option<&Plan> {
         self.plans
@@ -159,7 +238,38 @@ impl Session {
     }
 
     /// Apply each update that changes only this session.
-    pub(crate) fn apply(&mut self, update: SessionUpdate, time: Option<SystemTime>) {
+    pub(crate) fn apply(&mut self, update: SessionUpdate, time: Option<SystemTime>, now: Instant) {
+        let before = self.activity();
+        self.apply_update(update, time, now);
+        self.track_turn(before, now);
+    }
+
+    /// Start the clock of a turn that leaves `idle`, and stop it while the
+    /// session waits for the user.
+    fn track_turn(&mut self, before: Activity, now: Instant) {
+        let after = self.activity();
+        if before == Activity::Idle && after != Activity::Idle {
+            self.turn_clock.get_or_insert(TurnClock {
+                started: now,
+                paused: Duration::ZERO,
+                waiting_since: None,
+            });
+        }
+        let Some(clock) = &mut self.turn_clock else {
+            return;
+        };
+        let waiting = after == Activity::RequiresAction;
+        match (clock.waiting_since, waiting) {
+            (None, true) => clock.waiting_since = Some(now),
+            (Some(since), false) => {
+                clock.paused += now.saturating_duration_since(since);
+                clock.waiting_since = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_update(&mut self, update: SessionUpdate, time: Option<SystemTime>, now: Instant) {
         match update {
             SessionUpdate::MessageChunk { kind, id, block } => self.message_chunk(kind, id, block),
             SessionUpdate::Message { kind, id, content } => {
@@ -209,7 +319,7 @@ impl Session {
                 updated_at.apply(&mut self.last_activity);
             }
             SessionUpdate::State(report) => {
-                self.state(report.state, report.stop_reason, time);
+                self.state(report.state, report.stop_reason, time, now);
                 self.background = report.background;
             }
             SessionUpdate::SessionMessage(update) => {
@@ -252,9 +362,15 @@ impl Session {
             SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
             SessionUpdate::QuestionComplete(id) => complete_question(&mut self.requests, &id),
             SessionUpdate::TurnUsage(usage) => {
-                if let Some(turn) = &mut self.last_turn {
+                if self.reported != ReportedState::Idle {
+                    self.turn_usage = Some(usage);
+                } else if let Some(turn) = &mut self.last_turn {
                     turn.usage = Some(usage);
                 }
+            }
+            SessionUpdate::TurnDropped => {
+                let start = self.turn_start();
+                self.dimmed.push(start..self.timeline.items().len());
             }
             SessionUpdate::PromptReturned(content) => self.queue.insert(0, content),
             // The store of the sessions applies an announcement.
@@ -402,13 +518,15 @@ impl Session {
         }
     }
 
-    /// A change from `idle` starts a turn. The next `idle` ends it. A second
-    /// `idle` is not a turn end, and its stop reason does not count.
+    /// A change from `idle` starts a turn. The next `idle` ends it, and
+    /// writes the notes of the turn end. A second `idle` is not a turn end,
+    /// and its stop reason does not count.
     pub(crate) fn state(
         &mut self,
         state: ReportedState,
         stop_reason: Option<StopReason>,
         time: Option<SystemTime>,
+        now: Instant,
     ) {
         let was_idle = self.reported == ReportedState::Idle;
         let is_idle = state == ReportedState::Idle;
@@ -416,12 +534,43 @@ impl Session {
             self.turn_started = time;
         } else if !was_idle && is_idle {
             self.turn_started = None;
-            self.last_turn = Some(TurnEnd {
-                stop_reason,
-                usage: None,
-            });
+            self.interrupting = false;
+            let usage = self.turn_usage.take();
+            let elapsed = self.turn_clock.take().map(|clock| clock.elapsed(now));
+            // A replay and a child session write no note.
+            if time.is_some() && self.parent.is_none() {
+                self.write_turn_end(stop_reason.as_ref(), usage, elapsed.unwrap_or_default());
+            }
+            self.last_turn = Some(TurnEnd { stop_reason, usage });
         }
         self.reported = state;
+    }
+
+    /// The note of the stop reason, then the summary of the turn.
+    fn write_turn_end(
+        &mut self,
+        stop: Option<&StopReason>,
+        usage: Option<TokenUse>,
+        elapsed: Duration,
+    ) {
+        if let Some((kind, text)) = crate::turn::stop_note(stop) {
+            self.timeline.push(Item::Note(Note { kind, text }));
+        }
+        if matches!(stop, Some(StopReason::Error(_))) {
+            return;
+        }
+        let mut text = format!("Done in {}", crate::turn::format_elapsed(elapsed));
+        if let Some(usage) = usage {
+            text.push_str(&format!(
+                " · {} in · {} out",
+                crate::turn::format_tokens(usage.input),
+                crate::turn::format_tokens(usage.output)
+            ));
+        }
+        self.timeline.push(Item::Note(Note {
+            kind: NoteKind::Summary,
+            text,
+        }));
     }
 }
 
@@ -895,6 +1044,10 @@ pub enum SessionUpdate {
     QuestionComplete(RequestId),
     /// The token use of the turn that ended last.
     TurnUsage(TokenUse),
+    /// The agent drops the current turn from its context: the user message
+    /// of the turn and each item after it show dim. The v1 adapter sends it
+    /// before the end of a refused turn.
+    TurnDropped,
     /// A prompt that the agent did not take goes back to the front of the queue.
     PromptReturned(PromptContent),
 }

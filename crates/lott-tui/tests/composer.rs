@@ -1,5 +1,6 @@
 //! View and cursor tests of the `composer` capability on a backend in memory.
 
+use lott_core::model::SessionEvent;
 use lott_core::{
     AgentEvent, AgentFailure, Event, FailureKind, Key, KeyCode, ProcessEnd, Settings, State,
 };
@@ -210,6 +211,11 @@ fn pasted_tab_shows_as_four_spaces_and_stays_a_tab_in_the_prompt() {
         columns: 40,
         rows: 24,
     });
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: "/work".into(),
+        additional_directories: Vec::new(),
+    })));
     state.update(Event::Paste("a\tb".into()));
 
     let terminal = screen_of(&state, 40, 24);

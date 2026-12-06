@@ -122,6 +122,20 @@ impl Key {
         Key::new(Modifiers::CTRL, KeyCode::Char(c))
     }
 
+    /// The name of the key for the user: `Esc`, `Ctrl+Q`.
+    pub fn label(&self) -> String {
+        self.to_string()
+            .split('+')
+            .map(|part| {
+                let mut chars = part.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
     /// The name of the key, as the configuration file writes it.
     pub fn name(&self) -> String {
         self.to_string()
