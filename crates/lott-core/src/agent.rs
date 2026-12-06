@@ -266,6 +266,8 @@ pub enum FailureKind {
     },
     /// The agent process exited or closed its output.
     Exit(ProcessEnd),
+    /// A registry agent that cannot run on this system.
+    NotAvailable { reasons: Vec<String> },
 }
 
 impl fmt::Display for FailureKind {
@@ -277,6 +279,7 @@ impl fmt::Display for FailureKind {
             }
             FailureKind::Handshake { cause } => write!(f, "Handshake failed: {cause}"),
             FailureKind::Exit(end) => write!(f, "Agent exited: {end}"),
+            FailureKind::NotAvailable { .. } => write!(f, "Agent failed to start"),
         }
     }
 }
@@ -354,6 +357,9 @@ fn safe_failure(failure: AgentFailure) -> AgentFailure {
             cause: safe_text(&cause),
         },
         exit @ FailureKind::Exit(_) => exit,
+        FailureKind::NotAvailable { reasons } => FailureKind::NotAvailable {
+            reasons: reasons.iter().map(|r| safe_text(r)).collect(),
+        },
     };
     AgentFailure {
         kind,

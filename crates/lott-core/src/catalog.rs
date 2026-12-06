@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::agent::{AgentCommand, safe_text};
 use crate::settings::AgentSettings;
+pub use crate::settings::Distribution;
 
 /// Whether `name` matches `^[a-z][a-z0-9-]*$`.
 pub fn is_valid_agent_name(name: &str) -> bool {
@@ -78,9 +79,10 @@ pub fn program_identity(command: &AgentCommand, resolved: Option<&Path>) -> Stri
 }
 
 /// Whether a registry entry can run on this system, and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RegistryAvailability {
     /// Ready to run through `npx` or `uvx`.
+    #[default]
     Package,
     /// Uses a `binary` target; `installed_version` is the version in the cache, if any.
     Binary { installed_version: Option<String> },
@@ -89,14 +91,107 @@ pub enum RegistryAvailability {
 }
 
 /// One registry entry shown in the agent picker.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegistryEntry {
     pub id: String,
     pub name: String,
     pub version: String,
     pub description: Option<String>,
+    pub license: Option<String>,
     pub quarantine: Option<String>,
     pub availability: RegistryAvailability,
+    /// How to start the entry. `None` when the entry cannot run here.
+    pub plan: Option<StartPlan>,
+}
+
+/// How `lott` starts a registry entry on this system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartPlan {
+    pub kind: Distribution,
+    /// The program, its arguments and its environment. For `binary` the
+    /// program is the path of the installed file.
+    pub command: AgentCommand,
+    /// The `package` of an `npx` or `uvx` distribution.
+    pub package: Option<String>,
+    /// What to download and check. `Some` for `binary` only.
+    pub install: Option<InstallRequest>,
+}
+
+/// What the host downloads and installs for a `binary` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallRequest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The `archive` address.
+    pub archive: String,
+    pub sha256: Option<String>,
+    /// The `cmd` of the target, as the index has it.
+    pub cmd: String,
+}
+
+/// An approval in `consent.json`: one ID, one version and one kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub id: String,
+    pub version: String,
+    pub kind: Distribution,
+}
+
+/// The result of a load of the registry index and the quarantine list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexLoad {
+    pub entries: Vec<RegistryEntry>,
+    pub status: RegistryStatus,
+    /// Whether `lott` has a quarantine list, from the server or the cache.
+    pub quarantine_available: bool,
+}
+
+/// A step of an install, sent by the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallEvent {
+    /// Bytes arrived. `total` is the length that the server gave.
+    Downloading { received: u64, total: Option<u64> },
+    /// The download ended and the install checks and extracts.
+    Installing,
+    /// The directory `agents/<id>/<version>/` is complete.
+    Done,
+    /// The install failed. No directory stays.
+    Failed { cause: String },
+    /// The user cancelled. No file stays.
+    Cancelled,
+}
+
+/// A running install, which the user can cancel.
+pub trait InstallHandle: Send {
+    /// Stop the download and remove its files.
+    fn cancel(&self);
+}
+
+/// The port to the registry: the index, the downloads, the cache and the
+/// consent file. `lott-host` implements it.
+pub trait CatalogPort: Send + Sync {
+    /// Load the index and the quarantine list in the background and send
+    /// the result to `done`.
+    fn load_index(
+        &self,
+        registry: crate::settings::Registry,
+        done: Box<dyn FnOnce(IndexLoad) + Send>,
+    );
+
+    /// Download and install in the background. Send each step to `events`.
+    fn install(
+        &self,
+        request: InstallRequest,
+        events: Box<dyn Fn(InstallEvent) + Send>,
+    ) -> Box<dyn InstallHandle>;
+
+    /// Remove each directory of `id` except `agents/<id>/<keep>/`.
+    fn prune(&self, id: &str, keep: &str);
+
+    /// Write the approvals to `consent.json`. Return `false` when the write
+    /// failed.
+    fn save_consents(&self, approvals: &[Approval]) -> bool;
 }
 
 impl RegistryEntry {
@@ -275,4 +370,92 @@ pub(crate) fn picker_rows(
     }
 
     (rows, has_any)
+}
+
+/// Quote an argument of the command line of the consent dialog: single quotes
+/// for an argument that is empty or has a space.
+fn shown_argument(argument: &str) -> String {
+    if argument.is_empty() || argument.contains(' ') {
+        format!("'{argument}'")
+    } else {
+        argument.to_owned()
+    }
+}
+
+/// The lines of the consent dialog of `entry`, in the order of the consent
+/// line table. `None` when the entry has no start plan.
+pub fn consent_lines(entry: &RegistryEntry, quarantine_available: bool) -> Option<Vec<String>> {
+    let plan = entry.plan.as_ref()?;
+    let mut command = plan.command.program.to_string_lossy().into_owned();
+    for arg in &plan.command.args {
+        command.push(' ');
+        command.push_str(&shown_argument(&arg.to_string_lossy()));
+    }
+    let mut lines = vec![
+        format!("Start {}?", entry.name),
+        format!("ID: {}", entry.id),
+        format!("Version: {}", entry.version),
+        format!("Command: {command}"),
+    ];
+    for (key, value) in &plan.command.env {
+        lines.push(format!("Environment: {key}={value}"));
+    }
+    match (&plan.install, &plan.package) {
+        (Some(install), _) => lines.push(format!("Download: {}", install.archive)),
+        (None, Some(package)) => lines.push(format!("Package: {package}")),
+        (None, None) => {}
+    }
+    let checksum = plan.install.as_ref().is_some_and(|i| i.sha256.is_some());
+    lines.push(
+        if checksum {
+            "sha256: yes"
+        } else {
+            "no checksum"
+        }
+        .to_owned(),
+    );
+    lines.push(match &entry.license {
+        Some(license) => format!("Licence: {license}"),
+        None => "Licence: not given".to_owned(),
+    });
+    lines.push(
+        if quarantine_available {
+            "Quarantine: not listed"
+        } else {
+            "The quarantine list is not available"
+        }
+        .to_owned(),
+    );
+    Some(lines.iter().map(|line| safe_text(line)).collect())
+}
+
+/// The text of a size in MiB with one decimal place.
+pub fn mebibytes(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = bytes as f64 / 1_048_576.0;
+    format!("{value:.1} MiB")
+}
+
+/// The rows that `text` takes after a wrap at the spaces, where a word wider
+/// than `width` takes more than one row.
+pub fn wrapped_rows(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let mut rows = 1;
+    let mut used = 0;
+    for word in text.split(' ') {
+        let mut length = crate::safety::display_width(word);
+        if used > 0 && used + 1 + length <= width {
+            used += 1 + length;
+            continue;
+        }
+        if used > 0 {
+            rows += 1;
+        }
+        while length > width {
+            rows += 1;
+            length -= width;
+        }
+        used = length;
+    }
+    rows
 }

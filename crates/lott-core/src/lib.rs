@@ -18,6 +18,7 @@ pub mod model;
 pub mod safety;
 pub mod settings;
 pub mod shell;
+mod start;
 mod status;
 pub mod turn;
 mod vim_keys;
@@ -33,8 +34,9 @@ pub use attachments::{
     MentionTarget, PasteRequest, PastedPathOutcome, PendingPrompt, ResolvedPrompt,
 };
 pub use catalog::{
-    AgentPickerRow, AgentPickerView, AgentRowKind, RegistryAvailability, RegistryEntry,
-    RegistryStatus, SelectedAgent,
+    AgentPickerRow, AgentPickerView, AgentRowKind, Approval, CatalogPort, Distribution, IndexLoad,
+    InstallEvent, InstallHandle, InstallRequest, RegistryAvailability, RegistryEntry,
+    RegistryStatus, SelectedAgent, StartPlan,
 };
 use commands::Slash;
 pub use commands::{HelpRow, HelpView, PaletteRow, PaletteView, SlashList, SlashRow};
@@ -104,6 +106,13 @@ pub enum Event {
     Tick,
     /// The external editor ended.
     Editor(EditorOutcome),
+    /// The registry index and the quarantine list loaded.
+    RegistryIndex(IndexLoad),
+    /// A step of the install of a registry agent.
+    Install {
+        run: u64,
+        event: InstallEvent,
+    },
     /// The old agent process of a restart has stopped, and the agent starts
     /// again. Each agent event after it comes from the new process.
     AgentStarting,
@@ -231,7 +240,6 @@ pub struct State {
     agent_started: bool,
     picker_active: bool,
     pending_start: Option<AgentCommand>,
-    pending_registry_selection: Option<String>,
     agent_picker: AgentPickerState,
     /// In-flight `SetOption` requests per session, oldest first.
     pending_options: HashMap<SessionId, Vec<PendingOptionSet>>,
@@ -253,6 +261,7 @@ pub struct State {
     /// How `pending_prompt` should be delivered once mention files resolve.
     pending_delivery: PendingDelivery,
     queue_overlay: QueueOverlayState,
+    registry_flow: start::Flow,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -492,6 +501,9 @@ impl State {
             {
                 self.protocol_log_search_key(key, now);
             }
+            Event::Key(key) if self.install_running() && key == Key::plain(KeyCode::Esc) => {
+                self.cancel_install();
+            }
             Event::Key(key) if self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) if self.mention_open() => {
@@ -646,6 +658,8 @@ impl State {
                     attachments::build_prompt_content(&resolved.draft, &resolved.resolutions);
                 self.finish_submit(resolved.session, resolved.draft, built, delivery);
             }
+            Event::RegistryIndex(load) => self.index_loaded(load),
+            Event::Install { run, event } => self.install_event(run, event, now),
         }
         self.sync_slash();
         self.sync_mention();
@@ -786,6 +800,7 @@ impl State {
             }
             event @ AgentEvent::Connected { .. } => {
                 self.connection.update(event);
+                self.registry_connected();
                 // A session that is live already needs no first session.
                 if self.sessions.live().next().is_none() {
                     self.start_session();
@@ -854,7 +869,9 @@ impl State {
         }
         let ids: Vec<SessionId> = match kind {
             FailureKind::Exit(_) => self.sessions.live().map(|s| s.id.clone()).collect(),
-            FailureKind::Start { .. } | FailureKind::Handshake { .. } => {
+            FailureKind::Start { .. }
+            | FailureKind::Handshake { .. }
+            | FailureKind::NotAvailable { .. } => {
                 self.visible().map(|s| s.id.clone()).into_iter().collect()
             }
         };
@@ -1538,6 +1555,7 @@ impl State {
         self.connection = Connection::Unselected;
         self.picker_active = true;
         self.views.open_overlay(Overlay::AgentPicker);
+        self.request_index();
     }
 
     /// Record the agent selected for this run (from the command line or
@@ -1623,37 +1641,38 @@ impl State {
         self.pending_start.take()
     }
 
-    /// Take a pending registry agent ID accepted from the picker (for consent
-    /// and install in task 7.2).
-    pub fn take_selected_registry_agent(&mut self) -> Option<String> {
-        self.pending_registry_selection.take()
-    }
-
     /// Hint lines shown below `Agent failed to start` on the start view.
     pub fn failure_hints(&self) -> Vec<String> {
         let Connection::Failed(failure) = &self.connection else {
             return Vec::new();
         };
-        let FailureKind::Start {
-            program,
-            not_found: true,
-            ..
-        } = &failure.kind
-        else {
-            return Vec::new();
-        };
-        if self
-            .selected_agent
-            .as_ref()
-            .is_some_and(SelectedAgent::is_named)
-        {
-            if program.contains('/') {
-                vec![format!("Looked for {program}")]
-            } else {
-                vec![format!("Looked for {program} in PATH")]
+        match &failure.kind {
+            FailureKind::NotAvailable { reasons } => {
+                let mut hints = vec![format!("Not available here: {}", reasons.join("; "))];
+                if reasons.iter().any(|r| r == "needs npx") {
+                    hints.push("Install Node.js".to_owned());
+                }
+                if reasons.iter().any(|r| r == "needs uvx") {
+                    hints.push("Install uv".to_owned());
+                }
+                hints
             }
-        } else {
-            Vec::new()
+            FailureKind::Start {
+                program,
+                not_found: true,
+                ..
+            } if self
+                .selected_agent
+                .as_ref()
+                .is_some_and(SelectedAgent::is_named) =>
+            {
+                if program.contains('/') {
+                    vec![format!("Looked for {program}")]
+                } else {
+                    vec![format!("Looked for {program} in PATH")]
+                }
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1721,7 +1740,8 @@ impl State {
                             self.footer_message =
                                 Some(format!("Not available here: {}", reasons.join("; ")));
                         } else {
-                            self.pending_registry_selection = Some(entry.id.clone());
+                            let entry = entry.clone();
+                            self.begin_consent(entry, start::Origin::Picker, self.clock());
                         }
                     }
                 }
@@ -1886,6 +1906,18 @@ impl State {
                 self.run_popup(id, now);
             }
             "app.interrupt" => self.interrupt(),
+            "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Consent) => {
+                self.consent_yes(now);
+            }
+            "list.up" if self.focus() == Focus::Dialog(Dialog::Consent) => {
+                self.scroll_consent(-1);
+            }
+            "list.down" if self.focus() == Focus::Dialog(Dialog::Consent) => {
+                self.scroll_consent(1);
+            }
+            "confirm.no" if self.focus() == Focus::Dialog(Dialog::Consent) => {
+                self.consent_no();
+            }
             "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Quit { .. })) => {
                 self.end(Exit::Quit);
             }
@@ -2975,6 +3007,7 @@ impl State {
             Connection::Connected { .. } => self
                 .suggestion()
                 .unwrap_or_else(|| composer::placeholder(&self.connection)),
+            Connection::Connecting if self.package_start_text().is_some() => "Starting".to_owned(),
             _ => composer::placeholder(&self.connection),
         })
     }

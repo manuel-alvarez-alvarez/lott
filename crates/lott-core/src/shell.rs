@@ -67,13 +67,15 @@ pub enum Dialog {
     /// The confirmation of `agent.restart`, with the count of the live
     /// sessions that still work.
     Restart { working: usize },
+    /// The consent of a registry agent. The state holds its lines.
+    Consent,
 }
 
 impl Dialog {
     /// The context of the keys while the dialog has the focus.
     pub fn context(self) -> Context {
         match self {
-            Dialog::Quit { .. } | Dialog::Restart { .. } => Context::Confirm,
+            Dialog::Quit { .. } | Dialog::Restart { .. } | Dialog::Consent => Context::Confirm,
         }
     }
 }

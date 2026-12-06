@@ -44,6 +44,8 @@ fn registry_row_shows_name_version_readiness_and_description() {
                 "ACP wrapper for Amp - the frontier coding agent\nSecond line".into(),
             ),
             quarantine: None,
+            license: None,
+            plan: None,
             availability: RegistryAvailability::Binary {
                 installed_version: None,
             },
@@ -54,6 +56,8 @@ fn registry_row_shows_name_version_readiness_and_description() {
             version: "1.0.0".into(),
             description: None,
             quarantine: None,
+            license: None,
+            plan: None,
             availability: RegistryAvailability::Package,
         },
     ]);
@@ -102,6 +106,8 @@ fn narrow_screen_keeps_each_picker_row_to_one_line_with_ellipsis() {
         version: "0.13.0".into(),
         description: Some(description.clone()),
         quarantine: None,
+        license: None,
+        plan: None,
         availability: RegistryAvailability::Binary {
             installed_version: None,
         },
@@ -127,6 +133,8 @@ fn narrow_screen_keeps_each_picker_row_to_one_line_with_ellipsis() {
         version: "0.13.0".into(),
         description: Some(description),
         quarantine: None,
+        license: None,
+        plan: None,
         availability: RegistryAvailability::Binary {
             installed_version: None,
         },

@@ -123,14 +123,31 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
         }
     } else if let Some(dialog) = state.views().dialog() {
         // A dialog waits under an open overlay.
-        let (title, lines) = dialog_text(dialog);
-        let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+        let (title, lines) = dialog_text(state, dialog);
+        let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
+        let rows: usize = lines
+            .iter()
+            .map(|line| lott_core::catalog::wrapped_rows(&line.to_string(), inner_width))
+            .sum();
+        let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
         let area = regions.dialog(height);
+        // A dialog that is taller than the screen scrolls.
+        let visible = usize::from(area.height.saturating_sub(2));
+        let scroll = if dialog == Dialog::Consent {
+            state.consent_scroll().min(rows.saturating_sub(visible))
+        } else {
+            0
+        };
+        let mut block = Block::bordered().title(title);
+        if rows > visible {
+            block = block.title_bottom("Up/Down: scroll");
+        }
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
-                .block(Block::bordered().title(title)),
+                .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+                .block(block),
             area,
         );
     }
@@ -880,8 +897,18 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
     }
 }
 
-fn dialog_text(dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
+fn dialog_text(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
     match dialog {
+        Dialog::Consent => {
+            let mut lines: Vec<Line> = state
+                .consent_lines()
+                .unwrap_or_default()
+                .into_iter()
+                .map(Line::from)
+                .collect();
+            lines.push(Line::from("Enter: start  Esc: back").dim());
+            ("Registry agent", lines)
+        }
         Dialog::Quit { working } => (
             "Quit",
             vec![
@@ -905,6 +932,8 @@ fn dialog_text(dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
 fn start_view(state: &State) -> Text<'_> {
     let mut text = Text::from(Line::from(format!("lott {VERSION}")).bold());
     text.lines.extend(connection(state).lines);
+    text.lines
+        .extend(state.registry_start_lines().into_iter().map(Line::from));
     if let Some(error) = state.setup_failure() {
         text.lines.push(Line::from("Session failed").red());
         text.lines.push(Line::from(error));
@@ -934,6 +963,9 @@ fn note(note: &Note) -> Line<'_> {
 fn connection(state: &State) -> Text<'_> {
     match state.connection() {
         Connection::Unselected => Text::default(),
+        Connection::Connecting if state.package_start_text().is_some() => {
+            Text::from(state.package_start_text().unwrap_or_default())
+        }
         Connection::Connecting => {
             match state.selected_agent().and_then(SelectedAgent::display_name) {
                 Some(name) => Text::from(format!("Connecting: {name}")),

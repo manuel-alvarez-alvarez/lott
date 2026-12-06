@@ -10,9 +10,13 @@ mod editor;
 mod environment;
 mod files;
 mod history;
+mod http;
 mod index;
+mod install;
 mod log;
 mod parse;
+mod registry;
+mod registry_index;
 
 pub use catalog::{program_identity, resolve_program};
 pub use clipboard::{
@@ -24,10 +28,17 @@ pub use editor::ProcessEditor;
 pub use environment::Environment;
 pub use files::{Dirs, LottFile, Place};
 pub use history::{read_history, write_history};
+pub use http::{
+    FetchError, Fetched, HttpError, HttpRequest, HttpResponse, Transport, UreqTransport,
+    fetch_limited, get_following,
+};
 pub use index::{
     IndexBuild, build_file_index, build_file_index_with_limit, inspect_pasted_path,
     read_directory_at_limit, resolve_mention_target,
 };
+pub use install::{Cancel, Limits};
+pub use registry::{Catalog, read_consents};
+pub use registry_index::{Platform, normalize_cmd, parse_entries, platform_key};
 
 use lott_core::{EditorOutcome, HistoryEntry, HostPort};
 

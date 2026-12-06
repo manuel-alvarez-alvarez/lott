@@ -65,6 +65,8 @@ fn registry_entry(
         version: version.to_owned(),
         description: None,
         quarantine: None,
+        license: None,
+        plan: None,
         availability,
     }
 }
@@ -135,6 +137,8 @@ fn each_row_shows_the_first_matching_readiness_of_the_table() {
             version: "1.0.0".into(),
             description: None,
             quarantine: Some("Broken wheel".into()),
+            license: None,
+            plan: None,
             availability: RegistryAvailability::Unavailable(vec!["needs npx".into()]),
         },
         // 3. First reason is `needs npx`.

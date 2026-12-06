@@ -9,8 +9,11 @@ mod common;
 
 use std::ffi::OsStr;
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,6 +66,42 @@ fn main() -> ExitCode {
         (
             "named_agent_without_program_shows_looked_for_hint",
             named_agent_without_program_shows_looked_for_hint,
+        ),
+        (
+            "program_after_the_separator_sends_no_registry_request",
+            program_after_the_separator_sends_no_registry_request,
+        ),
+        (
+            "registry_off_lists_only_named_agents_and_sends_no_request",
+            registry_off_lists_only_named_agents_and_sends_no_request,
+        ),
+        (
+            "configured_name_hides_a_registry_id",
+            configured_name_hides_a_registry_id,
+        ),
+        (
+            "name_only_in_the_registry_shows_the_consent_and_esc_quits_with_status_0",
+            name_only_in_the_registry_shows_the_consent_and_esc_quits_with_status_0,
+        ),
+        (
+            "quarantined_agent_on_the_command_line_exits_with_status_2",
+            quarantined_agent_on_the_command_line_exits_with_status_2,
+        ),
+        (
+            "named_agent_with_a_quarantined_name_starts",
+            named_agent_with_a_quarantined_name_starts,
+        ),
+        (
+            "installed_agent_starts_without_the_network",
+            installed_agent_starts_without_the_network,
+        ),
+        (
+            "package_agent_without_npx_shows_the_reason_and_the_hint",
+            package_agent_without_npx_shows_the_reason_and_the_hint,
+        ),
+        (
+            "registry_description_cannot_send_an_escape_sequence",
+            registry_description_cannot_send_an_escape_sequence,
         ),
     ];
     let trials = tests
@@ -444,4 +483,258 @@ command = "/no/such/program"
         "{screen}"
     );
     assert_eq!(quit(&mut terminal), 0);
+}
+
+/// A listener that counts the connections. A registry address that points to
+/// it shows each request of `lott`, with no real network.
+struct Trap {
+    count: Arc<AtomicUsize>,
+    port: u16,
+}
+
+impl Trap {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        thread::spawn(move || {
+            for _ in listener.incoming() {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        Trap { count, port }
+    }
+
+    fn config(&self) -> String {
+        format!(
+            "[registry]\nurl = \"https://127.0.0.1:{0}/registry.json\"\nquarantine_url = \"https://127.0.0.1:{0}/quarantine.json\"\n",
+            self.port
+        )
+    }
+
+    fn requests(&self) -> usize {
+        thread::sleep(Duration::from_millis(200));
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+impl Fixture {
+    /// Write a fresh cache of the index and of the quarantine list.
+    fn write_registry_cache(&self, agents: &str, quarantine: &str) {
+        let dir = self.path(".cache/lott");
+        fs::create_dir_all(&dir).unwrap();
+        let time = now_seconds();
+        fs::write(
+            dir.join("registry.json"),
+            format!(r#"{{"etag":null,"time":{time},"body":{{"agents":[{agents}]}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("quarantine.json"),
+            format!(r#"{{"etag":null,"time":{time},"body":{quarantine}}}"#),
+        )
+        .unwrap();
+    }
+
+    fn write_consent(&self, id: &str, version: &str, kind: &str) {
+        let dir = self.path(".local/state/lott");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("consent.json"),
+            format!(r#"{{"approvals":[{{"id":"{id}","version":"{version}","kind":"{kind}"}}]}}"#),
+        )
+        .unwrap();
+    }
+}
+
+const NPX_AMP: &str = r#"{"id":"amp-acp","name":"Amp","version":"0.13.0","description":"ACP wrapper","distribution":{"npx":{"package":"amp-acp@0.13.0"}}}"#;
+
+fn npx_in_path(fixture: &Fixture) {
+    let npx = fixture.path("bin/npx");
+    std::os::unix::fs::symlink(fixture.path("bin/fake-agent"), npx).unwrap();
+}
+
+// Scenario: agent-catalog > Time of the index request > Program after the separator
+fn program_after_the_separator_sends_no_registry_request() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    let trap = Trap::new();
+    fixture.write_config(&trap.config());
+    let mut terminal = fixture.lott(&["--", "fake-agent"]);
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert_eq!(trap.requests(), 0);
+    quit(&mut terminal);
+}
+
+// Scenario: agent-catalog > Registry switch > Registry off
+fn registry_off_lists_only_named_agents_and_sends_no_request() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    let trap = Trap::new();
+    fixture.write_config(&format!(
+        "[agents.fake]\ncommand = \"fake-agent\"\n{}",
+        trap.config()
+            .replace("[registry]\n", "[registry]\nenabled = false\n")
+    ));
+    let mut terminal = fixture.lott_raw(&[]);
+    wait_for_text(&terminal, "fake");
+    let screen = terminal.screen().contents();
+    assert!(!screen.contains("Loading the registry"), "{screen}");
+    assert_eq!(trap.requests(), 0);
+    terminal.press(b"\x1b");
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+}
+
+// Scenario: agent-catalog > Resolution order > Configured name hides a registry ID
+fn configured_name_hides_a_registry_id() {
+    let fixture = Fixture::new(
+        Script::new()
+            .then(record("start.jsonl"))
+            .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
+    );
+    let trap = Trap::new();
+    fixture.write_config(&format!(
+        "[agents.amp-acp]\ncommand = \"fake-agent\"\n{}",
+        trap.config()
+    ));
+    fixture.write_registry_cache(NPX_AMP, "{}");
+    let mut terminal = fixture.lott(&["amp-acp"]);
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert!(!terminal.screen().contents().contains("Start Amp?"));
+    quit(&mut terminal);
+}
+
+// Scenario: agent-catalog > Resolution order > Name only in the registry
+// Scenario: agent-catalog > Back from a consent or a download > Back with a named agent
+// Scenario: agent-catalog > Consent dialog > First start asks
+fn name_only_in_the_registry_shows_the_consent_and_esc_quits_with_status_0() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    npx_in_path(&fixture);
+    fixture.write_config(&Trap::new().config());
+    fixture.write_registry_cache(NPX_AMP, "{}");
+    let mut terminal = fixture.lott_raw(&["amp-acp"]);
+    wait_for_text(&terminal, "Start Amp?");
+    wait_for_text(&terminal, "Command: npx --yes amp-acp@0.13.0");
+    thread::sleep(Duration::from_millis(300));
+    assert!(fixture.records("start.jsonl").is_empty());
+    terminal.press(b"\x1b");
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    assert!(fixture.records("start.jsonl").is_empty());
+}
+
+// Scenario: agent-catalog > Quarantined agent > Quarantined agent on the command line
+fn quarantined_agent_on_the_command_line_exits_with_status_2() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    npx_in_path(&fixture);
+    fixture.write_config(&Trap::new().config());
+    fixture.write_registry_cache(NPX_AMP, r#"{"amp-acp":"Broken wheel"}"#);
+    let mut terminal = fixture.lott_raw(&["amp-acp"]);
+    assert_eq!(terminal.wait_for_exit().exit_code(), 2);
+    terminal.wait_until("the report arrives", |t| {
+        t.output().contains("is quarantined")
+    });
+    let output = terminal.output();
+    assert!(
+        output.contains("lott: agent amp-acp is quarantined: Broken wheel"),
+        "{output:?}"
+    );
+    assert!(!output.contains(common::ENTER_ALTERNATE_SCREEN));
+    assert!(fixture.records("start.jsonl").is_empty());
+}
+
+// Scenario: agent-catalog > Quarantined agent > Named agent with a quarantined name
+fn named_agent_with_a_quarantined_name_starts() {
+    let fixture = Fixture::new(
+        Script::new()
+            .then(record("start.jsonl"))
+            .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
+    );
+    fixture.write_config(&format!(
+        "[agents.amp-acp]\ncommand = \"fake-agent\"\n{}",
+        Trap::new().config()
+    ));
+    fixture.write_registry_cache(NPX_AMP, r#"{"amp-acp":"Broken wheel"}"#);
+    let mut terminal = fixture.lott(&["amp-acp"]);
+    fixture.wait_for_lines("start.jsonl", 1);
+    quit(&mut terminal);
+}
+
+// Scenario: agent-catalog > Installed version > Start without the network
+fn installed_agent_starts_without_the_network() {
+    let fixture = Fixture::new(
+        Script::new()
+            .then(record("start.jsonl"))
+            .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
+    );
+    let trap = Trap::new();
+    fixture.write_config(&trap.config());
+    let target = r#"{"archive":"https://example.com/amp.tar.gz","cmd":"./amp-acp"}"#;
+    let targets: Vec<String> = [
+        "darwin-aarch64",
+        "darwin-x86_64",
+        "linux-aarch64",
+        "linux-x86_64",
+        "linux-aarch64-musl",
+        "linux-x86_64-musl",
+    ]
+    .iter()
+    .map(|key| format!(r#""{key}":{target}"#))
+    .collect();
+    fixture.write_registry_cache(
+        &format!(
+            r#"{{"id":"amp-acp","name":"Amp","version":"0.13.0","distribution":{{"binary":{{{}}}}}}}"#,
+            targets.join(",")
+        ),
+        "{}",
+    );
+    fixture.write_consent("amp-acp", "0.13.0", "binary");
+    let dir = fixture.path(".cache/lott/agents/amp-acp/0.13.0");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(fixture.path("bin/fake-agent"), dir.join("amp-acp")).unwrap();
+    let mut terminal = fixture.lott(&["amp-acp"]);
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert!(!terminal.screen().contents().contains("Start Amp?"));
+    assert_eq!(trap.requests(), 0);
+    quit(&mut terminal);
+}
+
+// Scenario: agent-catalog > Failure hints > Registry agent without npx
+fn package_agent_without_npx_shows_the_reason_and_the_hint() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config(&Trap::new().config());
+    fixture.write_registry_cache(
+        r#"{"id":"auggie","name":"Auggie CLI","version":"0.37.0","distribution":{"npx":{"package":"auggie@0.37.0"}}}"#,
+        "{}",
+    );
+    let mut command = fixture.command(&["auggie"]);
+    command.env("PATH", fixture.path("bin"));
+    let mut terminal = Terminal::start(command);
+    wait_for_text(&terminal, "Agent failed to start");
+    wait_for_text(&terminal, "Not available here: needs npx");
+    wait_for_text(&terminal, "Install Node.js");
+    assert!(terminal.is_running());
+    assert!(fixture.records("start.jsonl").is_empty());
+    quit(&mut terminal);
+}
+
+// Scenario: agent-catalog > Registry text is agent text > Escape sequence in a description
+fn registry_description_cannot_send_an_escape_sequence() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config(&Trap::new().config());
+    fixture.write_registry_cache(
+        r#"{"id":"amp-acp","name":"Amp","version":"0.13.0","description":"x\u001b]0;PWNED\u0007y","distribution":{"npx":{"package":"amp-acp@0.13.0"}}}"#,
+        "{}",
+    );
+    let mut terminal = fixture.lott_raw(&[]);
+    wait_for_text(&terminal, "Amp");
+    wait_for_text(&terminal, "PWNED");
+    assert!(!terminal.output().contains("\x1b]0;PWNED"));
+    terminal.press(b"\x1b");
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
 }

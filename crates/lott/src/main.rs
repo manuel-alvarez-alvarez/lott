@@ -8,15 +8,16 @@ use std::thread;
 
 use lott::cli::{self, Action, ResolvedTarget, UnknownAgent};
 use lott_core::catalog::{SelectedAgent, named_agent_command};
+use lott_core::safe_text;
 use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
-    ClipboardImageOutcome, EditorOutcome, HistoryEntry, HostPort, IndexEvent, IndexRequest,
-    MentionResolution, MentionTarget, Note, PastedPathOutcome, Settings, State, StatusContext,
-    WireTap,
+    CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, HistoryEntry, HostPort, IndexEvent,
+    IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome, RegistryStatus,
+    Settings, State, StatusContext, WireTap,
 };
 use lott_host::{
-    Config, Environment, Host, NativeCopy, SharedLogFile, build_file_index, has_ssh, in_tmux,
-    inspect_pasted_path, program_identity, read_clipboard_image, read_directory_at_limit,
+    Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, build_file_index, has_ssh,
+    in_tmux, inspect_pasted_path, program_identity, read_clipboard_image, read_directory_at_limit,
     resolve_mention_target, write_native_clipboard,
 };
 use lott_tui::CopyOutcome;
@@ -28,6 +29,7 @@ struct ProcessHost {
     config: Config,
     log_file: SharedLogFile,
     env: Environment,
+    catalog: Option<Arc<Catalog>>,
 }
 
 impl HostPort for ProcessHost {
@@ -147,6 +149,11 @@ impl lott_tui::Host for ProcessHost {
     ) -> MentionResolution {
         resolve_mention_target(target, embed, embed_max_bytes, can_embed)
     }
+
+    fn catalog(&self) -> Option<Arc<dyn CatalogPort>> {
+        let catalog: Arc<dyn CatalogPort> = self.catalog.clone()?;
+        Some(catalog)
+    }
 }
 
 fn main() -> ExitCode {
@@ -194,6 +201,8 @@ fn main() -> ExitCode {
 
     // 4. Find the agent of a name before taking the terminal.
     let settings = loaded.config.settings();
+    let catalog = Catalog::new(&env).map(Arc::new);
+    let mut registry_start: Option<(lott_core::IndexLoad, String)> = None;
     let (command, selected_agent) =
         match command_line.resolve_target(settings.default_agent.as_deref()) {
             ResolvedTarget::Program(command) => {
@@ -204,10 +213,36 @@ fn main() -> ExitCode {
                 if let Some(command) = settings.agents.get(&name).and_then(named_agent_command) {
                     (Some(command), Some(SelectedAgent::Named { name }))
                 } else {
-                    // Registry lookup is owned by `agent-catalog` task 7.2.
-                    let unknown = UnknownAgent::new(name, settings.agents.keys().cloned(), false);
-                    let _ = writeln!(std::io::stderr(), "{unknown}");
-                    return ExitCode::from(unknown.status());
+                    // The name is not a configured agent: ask the registry.
+                    let mut unreachable = false;
+                    if settings.registry.enabled
+                        && let Some(catalog) = &catalog
+                    {
+                        let load = catalog.load_index_blocking(&settings.registry);
+                        unreachable = load.status == RegistryStatus::Unreachable;
+                        let entry = load.entries.iter().find(|e| e.id == name).cloned();
+                        if let Some(entry) = entry {
+                            if let Some(reason) = &entry.quarantine {
+                                let _ = writeln!(
+                                    std::io::stderr(),
+                                    "lott: agent {} is quarantined: {}",
+                                    entry.id,
+                                    safe_text(reason)
+                                );
+                                return ExitCode::from(2);
+                            }
+                            registry_start = Some((load, name.clone()));
+                        } else {
+                            registry_start = None;
+                        }
+                    }
+                    if registry_start.is_none() {
+                        let unknown =
+                            UnknownAgent::new(name, settings.agents.keys().cloned(), unreachable);
+                        let _ = writeln!(std::io::stderr(), "{unknown}");
+                        return ExitCode::from(unknown.status());
+                    }
+                    (None, None)
                 }
             }
             ResolvedTarget::Picker => (None, None),
@@ -226,9 +261,16 @@ fn main() -> ExitCode {
         state.note_log_file_fault(fault);
     }
     state.set_directory(cwd);
-    match selected_agent {
-        Some(selected) => state.set_selected_agent(selected),
-        None => state.open_agent_picker(),
+    if let Some(catalog) = &catalog {
+        state.load_consents(catalog.read_consents());
+    }
+    match (selected_agent, registry_start) {
+        (Some(selected), _) => state.set_selected_agent(selected),
+        (None, Some((load, id))) => {
+            state.update(Event::RegistryIndex(load));
+            state.start_named_registry_agent(&id, std::time::Instant::now());
+        }
+        (None, None) => state.open_agent_picker(),
     }
     state.set_status_context(StatusContext {
         config: loaded
@@ -247,6 +289,7 @@ fn main() -> ExitCode {
         config: loaded.config,
         log_file,
         env,
+        catalog,
     };
     match lott_tui::run(state, &acp, command, &mut process_host) {
         Ok(exit) => ExitCode::from(exit.status()),

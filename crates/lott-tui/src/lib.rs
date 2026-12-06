@@ -14,14 +14,15 @@ mod terminal;
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use input::{Events, InputControl};
 use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
-    AgentCommand, AgentLink, AgentPort, ClipboardImageOutcome, Event, Exit, HostPort, IndexEvent,
-    IndexRequest, MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome,
-    ResolvedPrompt, Settings, State,
+    AgentCommand, AgentLink, AgentPort, CatalogPort, ClipboardImageOutcome, Event, Exit, HostPort,
+    IndexEvent, IndexRequest, InstallHandle, MentionResolution, MentionTarget, ModelCommand, Note,
+    PastedPathOutcome, ResolvedPrompt, Settings, State,
 };
 use lott_core::{EditorOutcome, StatusContext};
 use ratatui::backend::{Backend, ClearType};
@@ -57,6 +58,11 @@ pub trait Host: HostPort {
     /// Write `text` to the clipboard according to `mode`, or ask the terminal loop to emit OSC 52.
     fn copy_to_clipboard(&mut self, _mode: Clipboard, _text: &str) -> CopyOutcome {
         CopyOutcome::UseOsc52
+    }
+
+    /// The port to the registry, when the host has one.
+    fn catalog(&self) -> Option<Arc<dyn CatalogPort>> {
+        None
     }
 
     /// Whether `lott` is running inside tmux (for OSC 52 passthrough).
@@ -150,6 +156,7 @@ struct AgentConnection<'a> {
     command: Option<AgentCommand>,
     sender: Sender<input::Message>,
     link: Box<dyn AgentLink>,
+    install: Option<Box<dyn InstallHandle>>,
 }
 
 impl<'a> AgentConnection<'a> {
@@ -167,6 +174,7 @@ impl<'a> AgentConnection<'a> {
             command,
             sender,
             link,
+            install: None,
         }
     }
 
@@ -195,7 +203,56 @@ impl<'a> AgentConnection<'a> {
     }
 
     fn stop(self) {
+        if let Some(install) = &self.install {
+            install.cancel();
+        }
         self.link.stop();
+    }
+
+    /// Do the work that the state asked for: the index, the install, the
+    /// start of an agent and the removal of old versions.
+    fn service(&mut self, state: &mut State, host: &dyn Host) {
+        if let Some(registry) = state.take_index_request()
+            && let Some(catalog) = host.catalog()
+        {
+            let sender = self.sender.clone();
+            catalog.load_index(
+                registry,
+                Box::new(move |load| {
+                    let _ = sender.send(Ok(Some(Event::RegistryIndex(load))));
+                }),
+            );
+        }
+        if let Some(approvals) = state.take_consents() {
+            let stored = host
+                .catalog()
+                .is_some_and(|catalog| catalog.save_consents(&approvals));
+            state.consent_saved(stored);
+        }
+        if state.take_install_cancel()
+            && let Some(install) = self.install.take()
+        {
+            install.cancel();
+        }
+        if let Some((run, request)) = state.take_install_request()
+            && let Some(catalog) = host.catalog()
+        {
+            let sender = self.sender.clone();
+            self.install = Some(catalog.install(
+                request,
+                Box::new(move |event| {
+                    let _ = sender.send(Ok(Some(Event::Install { run, event })));
+                }),
+            ));
+        }
+        if let Some(command) = state.take_start_agent() {
+            self.start_selected(command);
+        }
+        if let Some((id, keep)) = state.take_prune()
+            && let Some(catalog) = host.catalog()
+        {
+            catalog.prune(&id, &keep);
+        }
     }
 }
 
@@ -225,6 +282,7 @@ fn drive(
     });
     let mut painter = Painter::default();
     let mut shaper = CursorShaper::default();
+    connection.service(state, host);
     loop {
         draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
         shaper.update(&mut io::stdout().lock(), state.cursor_shape())?;
@@ -312,9 +370,7 @@ fn drive(
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
-        if let Some(command) = state.take_start_agent() {
-            connection.start_selected(command);
-        }
+        connection.service(state, host);
         for command in state.take_commands() {
             connection.link.send(command);
         }

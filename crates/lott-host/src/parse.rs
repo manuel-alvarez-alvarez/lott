@@ -167,10 +167,10 @@ impl Reader {
     fn registry(&mut self, key: &str, v: &Value, p: &str, r: &mut Registry) -> bool {
         fields!(self, key, p, v;
             "enabled" => r.enabled, boolean;
-            "url" => r.url, string;
+            "url" => r.url, https_url;
             "max_age_hours" => r.max_age_hours, integer, ANY;
             "prefer" => r.prefer, choices, DISTRIBUTIONS;
-            "quarantine_url" => r.quarantine_url, string;
+            "quarantine_url" => r.quarantine_url, https_url;
         )
     }
 
@@ -375,6 +375,21 @@ impl Reader {
             self.note(path, "expected a string");
         }
         string
+    }
+
+    /// A string that is an `https` address.
+    fn https_url(&mut self, path: &str, value: &Value) -> Option<String> {
+        let url = self.string(path, value)?;
+        if url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            && url.len() > 8
+        {
+            Some(url)
+        } else {
+            self.note(path, "expected an https address");
+            None
+        }
     }
 
     fn integer<T: TryFrom<i64>>(

@@ -1050,9 +1050,9 @@ pub fn placeholder(connection: &Connection) -> String {
         Connection::Connected { name } => format!("Ask {name}"),
         Connection::Failed(failure) => match failure.kind {
             FailureKind::Exit(_) => "The agent exited · /restart".to_owned(),
-            FailureKind::Start { .. } | FailureKind::Handshake { .. } => {
-                "The agent did not start · /restart".to_owned()
-            }
+            FailureKind::Start { .. }
+            | FailureKind::Handshake { .. }
+            | FailureKind::NotAvailable { .. } => "The agent did not start · /restart".to_owned(),
         },
     }
 }
