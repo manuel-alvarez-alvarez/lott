@@ -1,10 +1,12 @@
 //! The view. It reads the state and does not change it.
 
+use lott_core::composer;
 use lott_core::model::{Activity, Plan, Session};
-use lott_core::shell::{Dialog, Overlay};
+use lott_core::safety::truncate_to_width;
+use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{AgentFailure, Connection, FailureKind, Note, NoteLevel, State};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
@@ -24,10 +26,11 @@ pub fn regions(state: &State, area: Rect) -> Regions {
 
 /// The regions for the rows of `live` that fit.
 fn layout(state: &State, live: &LiveArea, area: Rect) -> Regions {
-    let probe = Regions::new(area, text_rows(state), 0);
+    let composer_rows = text_rows(state, area);
+    let probe = Regions::new(area, composer_rows, 0);
     let room = Regions::live_room(probe.transcript.height);
     let rows = u16::try_from(live.fit(room).len()).unwrap_or(u16::MAX);
-    Regions::new(area, text_rows(state), rows)
+    Regions::new(area, composer_rows, rows)
 }
 
 /// Draw `state` on the full frame.
@@ -47,10 +50,12 @@ pub fn view(state: &State, frame: &mut Frame) {
     );
     let rows: Vec<Line> = live.fit(room).into_iter().map(Line::from).collect();
     frame.render_widget(Text::from(rows), regions.live);
-    frame.render_widget(
-        Paragraph::new(state.draft()).block(Block::bordered()),
-        regions.composer,
-    );
+
+    let dialog_shown = state.views().overlay().is_none() && state.views().dialog().is_some();
+    if !dialog_shown {
+        draw_composer(state, regions.composer, frame);
+    }
+
     if let Some(overlay) = state.views().overlay() {
         let area = regions.overlay();
         frame.render_widget(Clear, area);
@@ -74,9 +79,58 @@ pub fn view(state: &State, frame: &mut Frame) {
     }
 }
 
+/// Draw the composer box, its placeholder or wrapped visible rows, and place
+/// the terminal cursor at the caret when the composer has the focus.
+fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
+    let block = Block::bordered();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let text_width = usize::from(inner.width);
+    let visible_rows = usize::from(inner.height);
+    let draft = state.composer();
+
+    if draft.is_empty() {
+        if let Some(placeholder) = state.placeholder() {
+            let line = Line::from(truncate_to_width(&placeholder, text_width)).dim();
+            frame.render_widget(line, Rect::new(inner.x, inner.y, inner.width, 1));
+        }
+        if state.focus() == Focus::Composer {
+            frame.set_cursor_position(Position::new(inner.x, inner.y));
+        }
+        return;
+    }
+
+    let layout = draft.layout(text_width);
+    let top = layout.scroll_top(draft.scroll_top(), visible_rows);
+    let end = (top + visible_rows).min(layout.rows.len());
+    let lines: Vec<Line> = (top..end)
+        .map(|row| Line::from(layout.display_row(draft.text(), row)))
+        .collect();
+    frame.render_widget(Text::from(lines), inner);
+
+    if state.focus() == Focus::Composer {
+        let rel_y = layout.cursor_row.saturating_sub(top);
+        let rel_x = layout.cursor_col.min(text_width.saturating_sub(1));
+        let x = inner.x + u16::try_from(rel_x).unwrap_or(0);
+        let y = inner.y + u16::try_from(rel_y).unwrap_or(0);
+        frame.set_cursor_position(Position::new(x, y));
+    }
+}
+
 /// The rows of text of the composer.
-fn text_rows(state: &State) -> u16 {
-    u16::try_from(state.draft().lines().count().clamp(1, 10)).unwrap_or(1)
+fn text_rows(state: &State, area: Rect) -> u16 {
+    let limit = composer::row_limit(state.settings().composer.max_rows, area.height);
+    let rows = if state.composer().is_empty() {
+        1
+    } else {
+        let width = usize::from(area.width.saturating_sub(2)).max(1);
+        state.composer().layout(width).rows.len().clamp(1, limit)
+    };
+    u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
 /// The rows of the live area of the visible session. The task of each

@@ -5,6 +5,7 @@
 
 pub mod action;
 mod agent;
+pub mod composer;
 mod key;
 mod keymap;
 pub mod model;
@@ -17,6 +18,7 @@ pub use agent::{
     AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
     ProcessEnd, safe_text,
 };
+pub use composer::Draft;
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 use model::{Activity, Session, Sessions};
@@ -47,6 +49,13 @@ impl Signal {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Key(Key),
+    /// Bracketed paste text from the terminal.
+    Paste(String),
+    /// The terminal size, in columns and rows.
+    Resize {
+        columns: u16,
+        rows: u16,
+    },
     Signal(Signal),
     Agent(AgentEvent),
     /// The user runs an action without a key: from the palette or a slash
@@ -54,6 +63,22 @@ pub enum Event {
     Run(&'static Action),
     /// Time passed. A timed part of the state can end.
     Tick,
+}
+
+/// The terminal dimensions known to [`State`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScreenSize {
+    columns: u16,
+    rows: u16,
+}
+
+impl Default for ScreenSize {
+    fn default() -> Self {
+        ScreenSize {
+            columns: 80,
+            rows: 24,
+        }
+    }
 }
 
 /// The cause of the end of a run.
@@ -84,8 +109,12 @@ pub struct State {
     notes: Vec<Note>,
     keymap: Keymap,
     views: Views,
-    /// The draft of the composer.
-    draft: String,
+    /// The draft kept before the first live session opens.
+    draft: Draft,
+    /// The last terminal size reported to the state.
+    screen: ScreenSize,
+    /// The draft handed to `prompt.submit`, until task 3.3 sends or queues it.
+    submitted: Option<String>,
     /// The time of the step `Ctrl+C again to quit` of the cancel table.
     quit_armed: Option<Instant>,
     /// The count of the requests to draw each cell again.
@@ -127,11 +156,21 @@ impl State {
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
                     if self.focus() == Focus::Composer {
-                        self.draft.push(text);
+                        self.edit_composer(|draft, _| draft.insert_char(text));
                     }
                 }
                 Dispatch::Unbound => {}
             },
+            Event::Paste(text) => {
+                if self.focus() == Focus::Composer {
+                    self.quit_armed = None;
+                    self.edit_composer(|draft, _| draft.paste(&text));
+                }
+            }
+            Event::Resize { columns, rows } => {
+                self.screen = ScreenSize { columns, rows };
+                self.keep_composer_cursor_in_view();
+            }
             Event::Run(action) => self.run(action, now),
             Event::Tick => {
                 if self.deadline().is_some_and(|deadline| now >= deadline) {
@@ -139,7 +178,13 @@ impl State {
                 }
             }
             Event::Signal(signal) => self.end(Exit::Signal(signal)),
-            Event::Agent(AgentEvent::Session(event)) => self.sessions.apply(event),
+            Event::Agent(AgentEvent::Session(event)) => {
+                let had_live = self.visible().is_some();
+                self.sessions.apply(event);
+                if !had_live && let Some(session) = self.sessions.visible_mut() {
+                    session.draft = std::mem::take(&mut self.draft);
+                }
+            }
             Event::Agent(event) => self.connection.update(event),
         }
     }
@@ -163,7 +208,73 @@ impl State {
             "confirm.no" if matches!(self.focus(), Focus::Dialog(_)) => {
                 self.views.close_focus();
             }
+            id if self.focus() == Focus::Composer => self.run_composer(id),
             _ => {}
+        }
+    }
+
+    fn run_composer(&mut self, id: &str) {
+        match id {
+            "edit.char_left" => self.edit_composer(|d, _| d.char_left()),
+            "edit.char_right" => self.edit_composer(|d, _| d.char_right()),
+            "edit.word_left" => self.edit_composer(|d, _| d.word_left()),
+            "edit.word_right" => self.edit_composer(|d, _| d.word_right()),
+            "edit.line_start" => self.edit_composer(|d, _| d.line_start()),
+            "edit.line_end" => self.edit_composer(|d, _| d.line_end()),
+            "edit.up" => self.edit_composer(|d, width| d.move_up(width)),
+            "edit.down" => self.edit_composer(|d, width| d.move_down(width)),
+            "edit.delete_back" => self.edit_composer(|d, _| d.delete_back()),
+            "edit.delete_forward" => self.edit_composer(|d, _| d.delete_forward()),
+            "edit.delete_forward_or_quit" => {
+                if self.composer().is_empty() {
+                    self.quit();
+                } else {
+                    self.edit_composer(|d, _| d.delete_forward());
+                }
+            }
+            "edit.delete_word_back" => self.edit_composer(|d, _| d.delete_word_back()),
+            "edit.delete_word_forward" => self.edit_composer(|d, _| d.delete_word_forward()),
+            "edit.kill_line_end" => self.edit_composer(|d, _| d.kill_line_end()),
+            "edit.kill_line_start" => self.edit_composer(|d, _| d.kill_line_start()),
+            "prompt.newline" => self.edit_composer(|d, _| d.insert_newline()),
+            "prompt.submit" => {
+                let continued = self.edit_composer(|d, _| d.continue_backslash());
+                if !continued {
+                    self.submitted = Some(self.composer().text().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn composer_text_width(&self) -> usize {
+        usize::from(self.screen.columns.saturating_sub(2)).max(1)
+    }
+
+    fn composer_visible_rows(&self) -> usize {
+        composer::row_limit(self.settings.composer.max_rows, self.screen.rows)
+    }
+
+    fn edit_composer<R>(&mut self, edit: impl FnOnce(&mut Draft, usize) -> R) -> R {
+        let width = self.composer_text_width();
+        let visible_rows = self.composer_visible_rows();
+        let draft = self.composer_mut();
+        let result = edit(draft, width);
+        draft.keep_cursor_in_view(width, visible_rows);
+        result
+    }
+
+    fn keep_composer_cursor_in_view(&mut self) {
+        let width = self.composer_text_width();
+        let visible_rows = self.composer_visible_rows();
+        self.composer_mut().keep_cursor_in_view(width, visible_rows);
+    }
+
+    fn composer_mut(&mut self) -> &mut Draft {
+        if let Some(session) = self.sessions.visible_mut() {
+            &mut session.draft
+        } else {
+            &mut self.draft
         }
     }
 
@@ -179,10 +290,10 @@ impl State {
         if self.views.close_focus() {
             return;
         }
-        if self.draft.is_empty() {
+        if self.composer().is_empty() {
             self.quit_armed = Some(now);
         } else {
-            self.draft.clear();
+            self.composer_mut().clear();
         }
     }
 
@@ -234,9 +345,31 @@ impl State {
         self.views.focus()
     }
 
-    /// The draft of the composer.
+    /// The active draft of the composer: the draft of the visible session, or
+    /// the pre-session draft while no session is live.
+    pub fn composer(&self) -> &Draft {
+        match self.visible() {
+            Some(session) => &session.draft,
+            None => &self.draft,
+        }
+    }
+
+    /// The text of the active draft of the composer.
     pub fn draft(&self) -> &str {
-        &self.draft
+        self.composer().text()
+    }
+
+    /// The placeholder text of the composer, or `None` while the draft is not
+    /// empty.
+    pub fn placeholder(&self) -> Option<String> {
+        self.composer()
+            .is_empty()
+            .then(|| composer::placeholder(&self.connection))
+    }
+
+    /// Take the draft passed to `prompt.submit`, if one is pending.
+    pub fn take_submitted(&mut self) -> Option<String> {
+        self.submitted.take()
     }
 
     /// The session that the main screen shows: the first live session.

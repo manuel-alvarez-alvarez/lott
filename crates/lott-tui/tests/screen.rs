@@ -31,7 +31,7 @@ fn the_first_screen_shows_the_name_and_the_version() {
     "                              "
     "                              "
     "┌────────────────────────────┐"
-    "│                            │"
+    "│Connecting                  │"
     "└────────────────────────────┘"
     "                              "
     "#);
@@ -52,7 +52,7 @@ fn a_connected_agent_shows_its_name_and_the_session_start() {
     "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
-    "│                                      │"
+    "│Ask Fake Agent                        │"
     "└──────────────────────────────────────┘"
     "                                        "
     "#);
@@ -73,7 +73,7 @@ fn a_failure_shows_its_cause_and_the_error_output() {
     "line-1                                  "
     "line-2                                  "
     "┌──────────────────────────────────────┐"
-    "│                                      │"
+    "│The agent exited · /restart           │"
     "└──────────────────────────────────────┘"
     "                                        "
     "#);
@@ -97,7 +97,7 @@ fn the_start_view_shows_each_note_below_the_connection() {
     "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
-    "│                                      │"
+    "│Connecting                            │"
     "└──────────────────────────────────────┘"
     "                                        "
     "#);

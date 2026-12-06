@@ -21,7 +21,6 @@ use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
-
 fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();

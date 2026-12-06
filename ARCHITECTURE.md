@@ -67,4 +67,4 @@ A new input becomes a new event.
 `lott-core` holds the state and the events. `lott-tui` holds the view and the terminal loop.
 The keys, the signals and the agent each have a thread that sends events to the loop.
 When a timed part of the state ends, the loop sends a tick event.
-A new terminal size changes no state. The loop only draws again.
+When the terminal size changes, the loop sends a resize event and draws again.

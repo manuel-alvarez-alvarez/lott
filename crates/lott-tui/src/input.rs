@@ -77,6 +77,8 @@ pub(crate) fn start(mut signals: Signals) -> io::Result<(Events, Sender<Message>
         loop {
             let message = event::read().map(|input| match input {
                 event::Event::Key(key) if key.is_press() => key_of(key).map(Event::Key),
+                event::Event::Paste(text) => Some(Event::Paste(text)),
+                event::Event::Resize(columns, rows) => Some(Event::Resize { columns, rows }),
                 _ => None,
             });
             let failed = message.is_err();

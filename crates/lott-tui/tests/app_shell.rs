@@ -87,7 +87,7 @@ fn a_narrow_terminal_shows_the_transcript_the_composer_and_the_footer() {
     "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
-    "│                                      │"
+    "│Connecting                            │"
     "└──────────────────────────────────────┘"
     "Ctrl+C again to quit                    "
     "#);
@@ -192,7 +192,7 @@ fn the_live_area_of_a_busy_session_shows_the_status_row_above_the_composer() {
     "                              "
     "Working                       "
     "┌────────────────────────────┐"
-    "│                            │"
+    "│Connecting                  │"
     "└────────────────────────────┘"
     "                              "
     "#);
@@ -217,7 +217,7 @@ fn the_footer_stays_under_the_transcript_viewer() {
     "│                            │"
     "└────────────────────────────┘"
     "┌────────────────────────────┐"
-    "│                            │"
+    "│Connecting                  │"
     "└────────────────────────────┘"
     "                              "
     "#);

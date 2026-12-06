@@ -72,6 +72,12 @@ impl Sessions {
         self.live.iter().filter_map(|id| self.sessions.get(id))
     }
 
+    /// The first live session, for mutation by [`crate::State`].
+    pub(crate) fn visible_mut(&mut self) -> Option<&mut Session> {
+        let id = self.live.first()?;
+        self.sessions.get_mut(id)
+    }
+
     /// The child sessions of a session, in the order of their announcement.
     pub fn children(&self, id: &SessionId) -> impl Iterator<Item = &Session> {
         let items = self.get(id).map_or(&[][..], |s| s.timeline.items());

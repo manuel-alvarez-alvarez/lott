@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use crate::composer::Draft;
+
 use super::content::{
     CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId, SessionId,
     TerminalId, ToolCallId,
@@ -49,7 +51,7 @@ pub struct Session {
     /// The permission requests and the questions that wait for the user.
     pub requests: Vec<PendingRequest>,
     pub queue: Vec<PromptContent>,
-    pub draft: String,
+    pub draft: Draft,
     pub suggestions: Vec<PromptContent>,
     /// The background work. `None`: the agent did not report it.
     pub background: Option<Vec<BackgroundWork>>,
@@ -93,7 +95,7 @@ impl Session {
             terminals: HashMap::new(),
             requests: Vec::new(),
             queue: Vec::new(),
-            draft: String::new(),
+            draft: Draft::default(),
             suggestions: Vec::new(),
             background: None,
         }

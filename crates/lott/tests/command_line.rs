@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{ENTER_ALTERNATE_SCREEN, Terminal};
+use common::{ENTER_ALTERNATE_SCREEN, QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
 use lott::cli::{self, Action, CommandLine, ResolvedTarget, SessionStart, Target, UnknownAgent};
 use lott_core::AgentCommand;
@@ -24,7 +24,6 @@ use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step};
 use lott_host::{Config, Environment};
 use portable_pty::CommandBuilder;
 
-const CTRL_C: &[u8] = b"\x03";
 const USAGE_LINE: &str =
     "usage: lott [options] [<agent>] | lott [options] -- <program> [<argument>...]";
 
@@ -289,7 +288,7 @@ fn wait_for_text(terminal: &Terminal, text: &str) {
 }
 
 fn quit(terminal: &mut Terminal) -> u32 {
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit().exit_code()
 }
 

@@ -56,10 +56,14 @@ pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io
 
 /// Draw the state and apply the events, until an event ends the run.
 fn drive(terminal: &mut DefaultTerminal, state: &mut State, events: &Events) -> io::Result<Exit> {
+    let size = terminal.size()?;
+    state.update(Event::Resize {
+        columns: size.width,
+        rows: size.height,
+    });
     let mut painter = Painter::default();
     loop {
         painter.draw(terminal, state)?;
-        // A new size gives no event for the state. The next draw uses it.
         match events.next(state.deadline())? {
             Some(Some(event)) => state.update(event),
             Some(None) => {}
