@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use lott_core::model::{ReportedState, SessionEvent, SessionUpdate, StateReport};
-use lott_core::{AgentEvent, Event, Key, Settings, State};
+use lott_core::model::{ReportedState, SessionEvent, SessionUpdate, StateReport, StopReason};
+use lott_core::{Abilities, AgentEvent, Chip, Event, Key, KeyCode, Settings, State, action};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -102,4 +102,227 @@ fn a_running_session_asks_for_a_redraw_each_frame() {
     state.update_at(Event::Key(Key::parse("esc").unwrap()), base);
     // The interrupting row has no spinner, so no frame changes.
     assert_eq!(state.deadline(), None);
+}
+
+fn render(state: &State, columns: u16, rows: u16, now: Instant) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(state, frame, now))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn type_and_enter(state: &mut State, text: &str, at: Instant) {
+    for c in text.chars() {
+        state.update_at(Event::Key(Key::plain(KeyCode::Char(c))), at);
+    }
+    state.update_at(Event::Key(Key::parse("enter").unwrap()), at);
+}
+
+// Scenario: prompt-turn > Queue rows > Two queued prompts
+#[test]
+fn the_live_area_shows_queued_prompts_in_order() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    type_and_enter(&mut state, "a", base);
+    type_and_enter(&mut state, "b", base);
+
+    let rows = render(&state, 60, 12, base);
+
+    let first = rows.iter().position(|r| r == "Queued 1: a");
+    let second = rows.iter().position(|r| r == "Queued 2: b");
+    assert!(
+        first.is_some() && second == first.map(|i| i + 1),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: prompt-turn > Queue rows > Five queued prompts
+#[test]
+fn the_live_area_shows_three_queued_rows_and_a_more_row() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    for text in ["one", "two", "three", "four", "five"] {
+        type_and_enter(&mut state, text, base);
+    }
+
+    let rows = render(&state, 60, 14, base);
+
+    let first = rows.iter().position(|r| r == "Queued 1: one");
+    let second = rows.iter().position(|r| r == "Queued 2: two");
+    let third = rows.iter().position(|r| r == "Queued 3: three");
+    let more = rows.iter().position(|r| r == "+2 more");
+    assert!(
+        first.is_some()
+            && second == first.map(|i| i + 1)
+            && third == first.map(|i| i + 2)
+            && more == first.map(|i| i + 3),
+        "{rows:#?}"
+    );
+    assert!(!rows.iter().any(|r| r.contains("four")), "{rows:#?}");
+}
+
+// Scenario: prompt-turn > Queue rows > Prompt with only an image
+#[test]
+fn the_live_area_shows_no_text_for_an_image_only_prompt_and_cuts_long_rows() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    state.insert_chip(Chip::image("[Image #1]"));
+    state.update_at(Event::Key(Key::parse("enter").unwrap()), base);
+    type_and_enter(
+        &mut state,
+        "a very long queued prompt that must be truncated at the screen width",
+        base,
+    );
+
+    let rows = render(&state, 40, 12, base);
+
+    assert!(rows.iter().any(|r| r == "Queued 1: (no text)"), "{rows:#?}");
+    let second = rows
+        .iter()
+        .find(|r| r.starts_with("Queued 2: "))
+        .expect("second queued row");
+    assert!(second.ends_with('…'), "{second:?}");
+}
+
+// Scenario: prompt-turn > Paused queue > Turn ends with an interrupt
+#[test]
+fn the_live_area_shows_the_paused_row_before_the_queued_rows() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    type_and_enter(&mut state, "a", base);
+    state.take_commands();
+    state.update_at(
+        Event::Agent(AgentEvent::Session(SessionEvent::Update {
+            session: "s1".into(),
+            time: Some(std::time::SystemTime::UNIX_EPOCH),
+            update: SessionUpdate::State(StateReport {
+                state: ReportedState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
+                background: None,
+            }),
+        })),
+        base,
+    );
+
+    assert!(state.take_commands().is_empty());
+    let rows = render(&state, 60, 12, base);
+
+    let paused = rows
+        .iter()
+        .position(|r| r == "Queue paused · Ctrl+X to send");
+    let queued = rows.iter().position(|r| r == "Queued 1: a");
+    assert!(
+        paused.is_some() && queued == paused.map(|i| i + 1),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: prompt-turn > One prompt that waits for the agent > Enter before the answer
+#[test]
+fn the_live_area_shows_sending_as_the_first_queue_row() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    state.update_at(
+        Event::Agent(AgentEvent::Abilities {
+            abilities: Abilities {
+                steering: true,
+                ..Abilities::default()
+            },
+            auth_methods: Vec::new(),
+        }),
+        base,
+    );
+    for c in "use the other file".chars() {
+        state.update_at(Event::Key(Key::plain(KeyCode::Char(c))), base);
+    }
+    state.update_at(Event::Key(Key::parse("ctrl+x").unwrap()), base);
+    type_and_enter(&mut state, "and the tests", base);
+
+    let rows = render(&state, 60, 12, base);
+
+    let sending = rows.iter().position(|r| r == "Sending: use the other file");
+    let queued = rows.iter().position(|r| r == "Queued 1: and the tests");
+    assert!(
+        sending.is_some() && queued == sending.map(|i| i + 1),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: prompt-turn > Queue overlay > Open the queue
+// Scenario: prompt-turn > Queue overlay > Empty queue
+#[test]
+fn the_queue_overlay_draws_its_rows_and_its_empty_message() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    state.update_at(Event::Run(action::action("queue.open").unwrap()), base);
+    let empty_screen = render(&state, 50, 12, base);
+    assert!(
+        empty_screen
+            .iter()
+            .any(|r| r.contains("The queue is empty")),
+        "{empty_screen:#?}"
+    );
+    state.update_at(Event::Key(Key::parse("esc").unwrap()), base);
+
+    for text in ["one", "two", "three", "four", "five"] {
+        type_and_enter(&mut state, text, base);
+    }
+    type_and_enter(&mut state, "/queue", base);
+
+    let screen = render(&state, 50, 14, base);
+    for expected in [
+        "Queued 1: one",
+        "Queued 2: two",
+        "Queued 3: three",
+        "Queued 4: four",
+        "Queued 5: five",
+    ] {
+        assert!(
+            screen.iter().any(|r| r.contains(expected)),
+            "missing {expected} in {screen:#?}"
+        );
+    }
+}
+
+// Scenario: prompt-turn > Send-now hint > Send-now hint table
+#[test]
+fn the_footer_shows_the_send_now_hint_for_v1_with_and_without_steering() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+
+    let without = render(&state, 60, 12, base);
+    assert_eq!(
+        without.last().map(String::as_str),
+        Some("Enter queue · Ctrl+X: interrupt and send")
+    );
+
+    state.update_at(
+        Event::Agent(AgentEvent::Abilities {
+            abilities: Abilities {
+                steering: true,
+                ..Abilities::default()
+            },
+            auth_methods: Vec::new(),
+        }),
+        base,
+    );
+
+    let with = render(&state, 60, 12, base);
+    assert_eq!(
+        with.last().map(String::as_str),
+        Some("Enter queue · Ctrl+X: steer")
+    );
 }

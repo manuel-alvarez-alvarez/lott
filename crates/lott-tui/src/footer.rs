@@ -143,8 +143,7 @@ fn hint_parts(state: &State) -> Vec<String> {
     let parts: Vec<Option<String>> = if busy {
         vec![
             key(state, Context::Composer, "prompt.submit").map(|key| format!("{key} queue")),
-            key(state, Context::Composer, "prompt.send_now")
-                .map(|key| format!("{key}: interrupt and send")),
+            state.send_now_hint(),
         ]
     } else if !state.composer().is_empty() {
         vec![

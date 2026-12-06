@@ -867,6 +867,10 @@ impl Machine {
             Err(error) if error.code == code(ErrorCode::METHOD_NOT_FOUND) => {
                 // The agent has no steering. Interrupt the turn and send the prompt after it.
                 self.abilities.steering = false;
+                self.event(AgentEvent::Abilities {
+                    abilities: self.abilities.clone(),
+                    auth_methods: self.auth_methods.clone(),
+                });
                 self.hold_first(session, prompt, content);
                 if self.busy(session) {
                     self.interrupt(session);
@@ -931,6 +935,7 @@ impl Machine {
         if let Some(known) = self.sessions.get_mut(session) {
             known.prompt = Some(id);
         }
+        self.report_state(session, ReportedState::Running, None);
         self.update(
             session,
             SessionUpdate::PromptSent {
@@ -938,7 +943,6 @@ impl Machine {
                 content: timeline_prompt_content(content),
             },
         );
-        self.report_state(session, ReportedState::Running, None);
     }
 
     // The commands of the model.

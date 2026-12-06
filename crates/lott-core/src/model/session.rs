@@ -54,6 +54,20 @@ pub struct Session {
     /// The permission requests and the questions that wait for the user.
     pub requests: Vec<PendingRequest>,
     pub queue: Vec<PromptContent>,
+    /// The original draft of each queued prompt, so pulling it back keeps its
+    /// attachments. Kept aligned with `queue`.
+    pub(crate) queue_drafts: Vec<Option<Draft>>,
+    /// The queue waits for the user after a turn that did not end normally, or
+    /// after the agent exited.
+    pub queue_paused: bool,
+    /// A prompt sent into a busy turn that waits for the agent to take it.
+    pub(crate) sending: Option<SendingPrompt>,
+    /// Send the first queued prompt at the end of the current turn regardless
+    /// of its stop reason (the interrupt path of `prompt.send_now`).
+    pub(crate) send_on_end: bool,
+    /// A turn end that arrived while a steering request was still pending, to
+    /// drain or pause the queue once the steering reply arrives.
+    pub(crate) deferred_turn_end: Option<DeferredTurnEnd>,
     pub draft: Draft,
     pub suggestions: Vec<PromptContent>,
     /// The background work. `None`: the agent did not report it.
@@ -68,6 +82,22 @@ pub struct Session {
     turn_usage: Option<TokenUse>,
     /// The timeline places of the items that the agent dropped, as ranges.
     dimmed: Vec<std::ops::Range<usize>>,
+}
+
+/// A prompt that `lott` sent into a busy turn and that waits for the agent to
+/// take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendingPrompt {
+    pub prompt: PromptId,
+    pub content: PromptContent,
+    pub draft: Option<Draft>,
+}
+
+/// A turn end whose queue action waited on a pending steering reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredTurnEnd {
+    pub stop_reason: Option<StopReason>,
+    pub send_on_end: bool,
 }
 
 /// The time of one turn on the clock of `lott`. The time that the session
@@ -159,6 +189,11 @@ impl Session {
             terminals: HashMap::new(),
             requests: Vec::new(),
             queue: Vec::new(),
+            queue_drafts: Vec::new(),
+            queue_paused: false,
+            sending: None,
+            send_on_end: false,
+            deferred_turn_end: None,
             draft: Draft::default(),
             suggestions: Vec::new(),
             background: None,
@@ -194,6 +229,73 @@ impl Session {
     /// agent dropped it from its context.
     pub fn is_dimmed(&self, index: usize) -> bool {
         self.dimmed.iter().any(|range| range.contains(&index))
+    }
+
+    /// Whether a prompt sent into a busy turn waits for the agent to take it.
+    pub fn sending_content(&self) -> Option<&[ContentBlock]> {
+        self.sending.as_ref().map(|s| s.content.as_slice())
+    }
+
+    /// Keep `queue_drafts` aligned with `queue` even if `queue` was modified
+    /// directly.
+    fn sync_queue_drafts(&mut self) {
+        self.queue_drafts.resize(self.queue.len(), None);
+    }
+
+    /// Append a prompt to the end of the queue.
+    pub(crate) fn enqueue_back(&mut self, content: PromptContent, draft: Option<Draft>) {
+        self.sync_queue_drafts();
+        self.queue.push(content);
+        self.queue_drafts.push(draft);
+    }
+
+    /// Insert a prompt at the front of the queue.
+    pub(crate) fn enqueue_front(&mut self, content: PromptContent, draft: Option<Draft>) {
+        self.sync_queue_drafts();
+        self.queue.insert(0, content);
+        self.queue_drafts.insert(0, draft);
+    }
+
+    /// Remove and return the prompt at `index`.
+    pub(crate) fn remove_queued(&mut self, index: usize) -> Option<(PromptContent, Option<Draft>)> {
+        if index >= self.queue.len() {
+            return None;
+        }
+        self.sync_queue_drafts();
+        let content = self.queue.remove(index);
+        let draft = self.queue_drafts.remove(index);
+        if self.queue.is_empty() {
+            self.queue_paused = false;
+        }
+        Some((content, draft))
+    }
+
+    /// Swap two queued prompts by index.
+    pub(crate) fn swap_queued(&mut self, a: usize, b: usize) {
+        if a < self.queue.len() && b < self.queue.len() {
+            self.sync_queue_drafts();
+            self.queue.swap(a, b);
+            self.queue_drafts.swap(a, b);
+        }
+    }
+
+    /// Pause the queue when the session becomes disconnected. A prompt that
+    /// waited for the agent goes back to the front of the queue.
+    pub(crate) fn disconnect(&mut self) {
+        self.reported = ReportedState::Idle;
+        self.turn_started = None;
+        self.turn_clock = None;
+        self.turn_usage = None;
+        self.requests.clear();
+        self.interrupting = false;
+        self.send_on_end = false;
+        self.deferred_turn_end = None;
+        if let Some(sending) = self.sending.take() {
+            self.enqueue_front(sending.content, sending.draft);
+        }
+        if !self.queue.is_empty() {
+            self.queue_paused = true;
+        }
     }
 
     /// Interrupt the turn: each tool call of the turn that is not final gets
@@ -288,6 +390,10 @@ impl Session {
                 }
             }
             SessionUpdate::PromptSent { prompt, content } => {
+                if self.sending.as_ref().is_some_and(|s| s.prompt == prompt) {
+                    self.sending = None;
+                }
+                self.queue_paused = false;
                 self.timeline.push(Item::Message(Message {
                     content,
                     prompt: Some(SentPrompt {
@@ -383,7 +489,10 @@ impl Session {
                 let start = self.turn_start();
                 self.dimmed.push(start..self.timeline.items().len());
             }
-            SessionUpdate::PromptReturned(content) => self.queue.insert(0, content),
+            SessionUpdate::PromptReturned(content) => {
+                let draft = self.sending.take().and_then(|s| s.draft);
+                self.enqueue_front(content, draft);
+            }
             // The store of the sessions applies an announcement.
             SessionUpdate::Subagent(_) => {}
         }
@@ -543,6 +652,7 @@ impl Session {
         let is_idle = state == ReportedState::Idle;
         if was_idle && !is_idle {
             self.turn_started = time;
+            self.deferred_turn_end = None;
         } else if !was_idle && is_idle {
             self.turn_started = None;
             self.interrupting = false;

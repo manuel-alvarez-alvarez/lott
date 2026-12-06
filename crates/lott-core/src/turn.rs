@@ -4,7 +4,23 @@
 use std::time::Duration;
 
 use crate::agent::safe_text;
-use crate::model::{NoteKind, StopReason};
+use crate::model::{ContentBlock, NoteKind, StopReason};
+
+/// The first line of the prompt text that is not blank, or `(no text)` when
+/// the prompt has no text.
+pub fn prompt_preview(content: &[ContentBlock]) -> String {
+    let mut text = String::new();
+    for block in content {
+        if let ContentBlock::Text(part) = block {
+            text.push_str(part);
+        }
+    }
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .map(safe_text)
+        .filter(|line| !line.trim().is_empty())
+        .unwrap_or_else(|| "(no text)".to_owned())
+}
 
 /// The elapsed time of a turn: `12s`, `1m 02s` or `1h 01m 02s`.
 pub fn format_elapsed(elapsed: Duration) -> String {

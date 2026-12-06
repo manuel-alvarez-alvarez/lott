@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use common::{QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
-use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result};
+use lott_fake_agent::{
+    SCRIPT_VARIABLE, Script, Step, initialize_result, initialize_result_with_steering,
+};
 use portable_pty::CommandBuilder;
 use serde_json::Value;
 
@@ -40,6 +42,30 @@ fn main() -> ExitCode {
         (
             "a_draft_after_the_agent_exited_shows_the_reason",
             a_draft_after_the_agent_exited_shows_the_reason,
+        ),
+        (
+            "queue_while_starting_sends_when_session_becomes_ready",
+            queue_while_starting_sends_when_session_becomes_ready,
+        ),
+        (
+            "queued_prompt_sends_after_normal_turn_end",
+            queued_prompt_sends_after_normal_turn_end,
+        ),
+        (
+            "send_now_with_steering_shows_sending_and_clears_when_injected",
+            send_now_with_steering_shows_sending_and_clears_when_injected,
+        ),
+        (
+            "send_now_with_refused_steering_returns_prompt_to_queue",
+            send_now_with_refused_steering_returns_prompt_to_queue,
+        ),
+        (
+            "send_now_without_steering_interrupts_and_sends_prompt",
+            send_now_without_steering_interrupts_and_sends_prompt,
+        ),
+        (
+            "agent_exit_pauses_the_queue_and_alt_up_pulls_it_back",
+            agent_exit_pauses_the_queue_and_alt_up_pulls_it_back,
         ),
     ];
     let trials = tests
@@ -90,9 +116,13 @@ impl Fixture {
     }
 
     fn wait_for_lines(&self, name: &str) -> Vec<String> {
+        self.wait_for_n_lines(name, 1)
+    }
+
+    fn wait_for_n_lines(&self, name: &str, count: usize) -> Vec<String> {
         let path = self.path(name);
         let start = Instant::now();
-        while lines(&path).is_empty() {
+        while lines(&path).len() < count {
             assert!(start.elapsed() < Duration::from_secs(10), "timeout: {name}");
             thread::sleep(Duration::from_millis(10));
         }
@@ -125,6 +155,10 @@ fn quit(terminal: &mut Terminal) {
 
 fn agent() -> Value {
     initialize_result(Some("fake"), Some("Fake Agent"))
+}
+
+fn steering_agent() -> Value {
+    initialize_result_with_steering(Some("fake"), Some("Fake Agent"))
 }
 
 /// The session ID and the text of the one text block of a `session/prompt`
@@ -254,5 +288,256 @@ fn a_draft_after_the_agent_exited_shows_the_reason() {
     // The quit key does not quit while the draft holds text.
     terminal.press(b"\x03");
     wait_for_text_gone(&terminal, "hello");
+    quit(&mut terminal);
+}
+
+// Scenario: prompt-turn > Prompt for a session that is not ready > Prompt while the session starts
+// Scenario: prompt-turn > Prompt for a session that is not ready > Session becomes ready
+fn queue_while_starting_sends_when_session_becomes_ready() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .then(Step::Read { save: None })
+            .then(Step::WaitForFile {
+                path: "ready".into(),
+            })
+            .then(Step::Respond {
+                result: serde_json::json!({ "sessionId": "s1" }),
+            })
+            .read_prompt(Some("prompts.jsonl".into()))
+            .end_turn("end_turn"),
+    );
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "Starting session");
+
+    terminal.press(b"hello\r");
+    wait_for_text(&terminal, "Queued 1: hello");
+    assert!(lines(&fixture.path("prompts.jsonl")).is_empty());
+
+    std::fs::write(fixture.path("ready"), "").unwrap();
+    let sent = fixture.wait_for_lines("prompts.jsonl");
+    assert_eq!(prompt_of(&sent[0]), ("s1".to_owned(), "hello".to_owned()));
+    wait_for_text_gone(&terminal, "Queued 1: hello");
+    quit(&mut terminal);
+}
+
+// Scenario: prompt-turn > Queue a prompt > Enter in a busy session
+fn queued_prompt_sends_after_normal_turn_end() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .read_prompt(Some("prompts.jsonl".into()))
+            .then(Step::WaitForFile {
+                path: "gate1".into(),
+            })
+            .end_turn("end_turn")
+            .read_prompt(Some("prompts.jsonl".into()))
+            .then(Step::WaitForFile {
+                path: "gate2".into(),
+            })
+            .end_turn("end_turn"),
+    );
+    let mut terminal = ready(&fixture);
+    terminal.press(b"first\r");
+    wait_for_text(&terminal, "Working");
+    wait_for_text(&terminal, "Ctrl+X: interrupt and send");
+
+    terminal.press(b"then run the tests\r");
+    wait_for_text(&terminal, "Queued 1: then run the tests");
+    wait_for_text(&terminal, "Ask Fake Agent");
+    assert_eq!(lines(&fixture.path("prompts.jsonl")).len(), 1);
+
+    std::fs::write(fixture.path("gate1"), "").unwrap();
+    let sent = fixture.wait_for_n_lines("prompts.jsonl", 2);
+    assert_eq!(
+        prompt_of(&sent[1]),
+        ("s1".to_owned(), "then run the tests".to_owned())
+    );
+    wait_for_text_gone(&terminal, "Queued 1: then run the tests");
+
+    std::fs::write(fixture.path("gate2"), "").unwrap();
+    wait_for_text_gone(&terminal, "Working");
+    quit(&mut terminal);
+}
+
+// Scenario: prompt-turn > Send now > Agent with steering
+fn send_now_with_steering_shows_sending_and_clears_when_injected() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(steering_agent())
+            .new_session("s1", None)
+            .read_prompt(Some("messages.jsonl".into()))
+            .read_steering(Some("messages.jsonl".into()))
+            .then(Step::WaitForFile {
+                path: "steer".into(),
+            })
+            .steer_outcome("injected")
+            .then(Step::WaitForFile {
+                path: "done".into(),
+            })
+            .end_prompt("end_turn")
+            .then(Step::ReadAll {
+                save: Some("messages.jsonl".into()),
+            }),
+    );
+    let mut terminal = ready(&fixture);
+    terminal.press(b"first\r");
+    wait_for_text(&terminal, "Working");
+    wait_for_text(&terminal, "Ctrl+X: steer");
+
+    terminal.press(b"use the other file\x18");
+    let received = fixture.wait_for_n_lines("messages.jsonl", 2);
+    let steering: Value = serde_json::from_str(&received[1]).unwrap();
+    assert_eq!(steering["method"], "_session/steering");
+    assert_eq!(steering["params"]["sessionId"], "s1");
+    assert_eq!(
+        steering["params"]["prompt"][0]["text"],
+        "use the other file"
+    );
+    wait_for_text(&terminal, "Sending: use the other file");
+
+    std::fs::write(fixture.path("steer"), "").unwrap();
+    wait_for_text_gone(&terminal, "Sending: use the other file");
+
+    std::fs::write(fixture.path("done"), "").unwrap();
+    wait_for_text_gone(&terminal, "Working");
+    quit(&mut terminal);
+
+    let all: Vec<Value> = lines(&fixture.path("messages.jsonl"))
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        all.iter().all(|msg| msg["method"] != "session/cancel"),
+        "expected no session/cancel: {all:#?}"
+    );
+}
+
+// Scenario: prompt-turn > Prompt that waits for the agent > Agent refuses the prompt
+fn send_now_with_refused_steering_returns_prompt_to_queue() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(steering_agent())
+            .new_session("s1", None)
+            .read_prompt(None)
+            .read_steering(None)
+            .fail_steering(-32603, "busy")
+            .then(Step::WaitForFile {
+                path: "done".into(),
+            })
+            .end_prompt("cancelled"),
+    );
+    let mut terminal = ready(&fixture);
+    terminal.press(b"first\r");
+    wait_for_text(&terminal, "Working");
+
+    terminal.press(b"use the other file\x18");
+    wait_for_text(&terminal, "Queued 1: use the other file");
+    wait_for_text(&terminal, "The agent did not take the message");
+
+    std::fs::write(fixture.path("done"), "").unwrap();
+    wait_for_text(&terminal, "Queue paused");
+    // Quit confirms because a queued prompt remains; confirm with `y`.
+    terminal.press(QUIT);
+    wait_for_text(&terminal, "Quit? Sessions that still work: 1");
+    terminal.press(b"y");
+    terminal.wait_for_exit();
+}
+
+// Scenario: prompt-turn > Send now with an interrupt > Interrupt and send
+// Scenario: prompt-turn > Send now with an interrupt > Turn ends after the interrupt
+fn send_now_without_steering_interrupts_and_sends_prompt() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .read_prompt(Some("prompts.jsonl".into()))
+            .then(Step::Read {
+                save: Some("cancel.jsonl".into()),
+            })
+            .then(Step::WaitForFile {
+                path: "gate1".into(),
+            })
+            .end_prompt("cancelled")
+            .read_prompt(Some("prompts.jsonl".into()))
+            .then(Step::WaitForFile {
+                path: "gate2".into(),
+            })
+            .end_prompt("end_turn"),
+    );
+    let mut terminal = ready(&fixture);
+    terminal.press(b"first\r");
+    wait_for_text(&terminal, "Working");
+    terminal.press(b"later\r");
+    wait_for_text(&terminal, "Queued 1: later");
+
+    terminal.press(b"stop that\x18");
+    let cancel: Value = serde_json::from_str(&fixture.wait_for_lines("cancel.jsonl")[0]).unwrap();
+    assert_eq!(cancel["method"], "session/cancel");
+    wait_for_text(&terminal, "Queued 1: stop that");
+    wait_for_text(&terminal, "Queued 2: later");
+    let screen = terminal.screen().contents();
+    assert!(
+        screen.find("Queued 1: stop that") < screen.find("Queued 2: later"),
+        "{screen}"
+    );
+
+    std::fs::write(fixture.path("gate1"), "").unwrap();
+    let sent = fixture.wait_for_n_lines("prompts.jsonl", 2);
+    assert_eq!(
+        prompt_of(&sent[1]),
+        ("s1".to_owned(), "stop that".to_owned())
+    );
+    wait_for_text(&terminal, "Queued 1: later");
+    assert!(!terminal.screen().contents().contains("Queue paused"));
+
+    std::fs::write(fixture.path("gate2"), "").unwrap();
+    // `later` runs next on `end_turn`; quit confirms while `later` works.
+    terminal.wait_until("later leaves the queue", |terminal| {
+        !terminal.screen().contents().contains("Queued 1: later")
+    });
+    terminal.press(QUIT);
+    wait_for_text(&terminal, "Quit? Sessions that still work: 1");
+    terminal.press(b"y");
+    terminal.wait_for_exit();
+}
+
+// Scenario: prompt-turn > Queue of each session > Agent exits with a queue
+// Scenario: prompt-turn > Queue of each session > Pull a prompt back after the agent exited
+fn agent_exit_pauses_the_queue_and_alt_up_pulls_it_back() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .read_prompt(Some("prompts.jsonl".into()))
+            .then(Step::WaitForFile {
+                path: "exit".into(),
+            })
+            .then(Step::Exit { status: 1 }),
+    );
+    let mut terminal = ready(&fixture);
+    terminal.press(b"first\r");
+    wait_for_text(&terminal, "Working");
+    terminal.press(b"queued work\r");
+    wait_for_text(&terminal, "Queued 1: queued work");
+
+    std::fs::write(fixture.path("exit"), "").unwrap();
+    wait_for_text(&terminal, "Queue paused · Ctrl+X to send");
+    wait_for_text(&terminal, "Queued 1: queued work");
+    wait_for_text_gone(&terminal, "Working");
+    let screen = terminal.screen().contents();
+    assert!(
+        screen.find("Queue paused · Ctrl+X to send") < screen.find("Queued 1: queued work"),
+        "{screen}"
+    );
+    assert_eq!(lines(&fixture.path("prompts.jsonl")).len(), 1);
+
+    terminal.press(b"\x1b[1;3A");
+    wait_for_text_gone(&terminal, "Queued 1: queued work");
+    wait_for_text(&terminal, "queued work");
+
+    terminal.press(b"\x03");
+    wait_for_text_gone(&terminal, "queued work");
     quit(&mut terminal);
 }

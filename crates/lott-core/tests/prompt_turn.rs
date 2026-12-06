@@ -6,17 +6,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use lott_core::model::{
-    ContentBlock, Item, NoteKind, PendingRequest, ReportedState, RequestKind, Session,
-    SessionEvent, SessionUpdate, StateReport, StopReason, TokenUse, ToolCallUpdate, ToolStatus,
-    TurnError,
+    AdvertisedCommand, ContentBlock, Field, Item, ItemKey, NoteKind, PendingRequest, ReportedState,
+    RequestKind, Session, SessionEvent, SessionMessageUpdate, SessionUpdate, StateReport,
+    StopReason, TokenUse, ToolCallUpdate, ToolStatus, TurnError,
 };
-use lott_core::model::{Field, ItemKey};
 use lott_core::settings::KeyEntries;
-use lott_core::shell::Focus;
+use lott_core::shell::{Focus, Overlay};
 use lott_core::turn::{format_elapsed, format_tokens, stop_note};
 use lott_core::{
-    AgentEvent, AgentFailure, Chip, Connection, Event, FailureKind, Key, KeyCode, ModelCommand,
-    ProcessEnd, Settings, State, action,
+    Abilities, AgentEvent, AgentFailure, Chip, Connection, Event, FailureKind, Key, KeyCode,
+    ModelCommand, ProcessEnd, Settings, State, action,
 };
 
 fn session_event(event: SessionEvent) -> Event {
@@ -734,4 +733,753 @@ fn the_status_row_names_the_last_interrupt_key_or_none() {
         state.update_at(running("s1"), base);
         assert_eq!(row(&state, base).as_deref(), Some(text));
     }
+}
+
+// Scenario: prompt-turn > Queue a prompt > Enter in a busy session
+#[test]
+fn enter_in_a_busy_session_queues_the_draft() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.take_commands();
+    typed(&mut state, "then run the tests");
+
+    state.update(key("enter"));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(state.draft(), "");
+    assert_eq!(state.queue_rows(), ["Queued 1: then run the tests"]);
+    assert_eq!(
+        session(&state, "s1").queue,
+        [vec![ContentBlock::Text("then run the tests".into())]]
+    );
+}
+
+fn steering_abilities() -> Event {
+    Event::Agent(AgentEvent::Abilities {
+        abilities: Abilities {
+            steering: true,
+            ..Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    })
+}
+
+fn queue_texts(state: &State, id: &str) -> Vec<String> {
+    session(state, id)
+        .queue
+        .iter()
+        .map(|content| {
+            content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn connected_starting() -> State {
+    let mut state = State::default();
+    state.set_directory(PathBuf::from("/work"));
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    state.take_commands();
+    state
+}
+
+fn busy_with_queue(items: &[&str]) -> State {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.take_commands();
+    for item in items {
+        typed(&mut state, item);
+        state.update(key("enter"));
+    }
+    state.take_commands();
+    state
+}
+
+// `prompt.send_now` obeys the same rules of `Sessions that take no prompt`.
+#[test]
+fn send_now_for_no_session_or_a_disconnected_one_stays_with_its_reason() {
+    let mut state = State::default();
+    typed(&mut state, "hello");
+    state.update(key("ctrl+x"));
+    assert!(state.take_commands().is_empty());
+    assert_eq!(state.footer_message(), Some("There is no session"));
+    assert_eq!(state.draft(), "hello");
+
+    let mut state = idle_session();
+    state.update(Event::Agent(AgentEvent::Failed(AgentFailure {
+        kind: FailureKind::Exit(ProcessEnd::Status(1)),
+        error_output: Vec::new(),
+    })));
+    typed(&mut state, "hello");
+    state.update(key("ctrl+x"));
+    assert!(state.take_commands().is_empty());
+    assert_eq!(state.footer_message(), Some("The session is disconnected"));
+    assert_eq!(state.draft(), "hello");
+}
+
+// Scenario: prompt-turn > Prompt for a session that is not ready > Prompt while the session starts
+#[test]
+fn enter_while_the_session_starts_queues_the_draft() {
+    let mut state = connected_starting();
+    typed(&mut state, "hello");
+
+    state.update(key("enter"));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(state.draft(), "");
+    assert_eq!(state.queue_rows(), ["Queued 1: hello"]);
+}
+
+// Scenario: prompt-turn > Prompt for a session that is not ready > Session becomes ready
+#[test]
+fn a_queued_prompt_sends_when_the_starting_session_becomes_ready() {
+    let mut state = connected_starting();
+    typed(&mut state, "hello");
+    state.update(key("enter"));
+    assert!(prompts(&mut state).is_empty());
+
+    state.update(opened("s1"));
+
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "hello".to_owned())]);
+    assert!(session(&state, "s1").queue.is_empty());
+}
+
+// Scenario: prompt-turn > Queue a prompt > Enter while the session waits for the user
+#[test]
+fn submit_while_the_session_waits_for_the_user_queues_the_draft() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.update(update("s1", permission("r1")));
+    state.take_commands();
+    typed(&mut state, "next");
+
+    state.update(run("prompt.submit"));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(queue_texts(&state, "s1"), ["next"]);
+}
+
+// Scenario: prompt-turn > Queue rows > Two queued prompts
+#[test]
+fn two_queued_prompts_show_in_order() {
+    let state = busy_with_queue(&["a", "b"]);
+
+    assert_eq!(state.queue_rows(), ["Queued 1: a", "Queued 2: b"]);
+}
+
+// Scenario: prompt-turn > Queue rows > Five queued prompts
+#[test]
+fn five_queued_prompts_show_three_and_a_count_row() {
+    let state = busy_with_queue(&["one", "two", "three", "four", "five"]);
+
+    assert_eq!(
+        state.queue_rows(),
+        [
+            "Queued 1: one",
+            "Queued 2: two",
+            "Queued 3: three",
+            "+2 more"
+        ]
+    );
+}
+
+// Scenario: prompt-turn > Queue rows > Prompt with many lines
+#[test]
+fn a_queued_prompt_with_a_blank_first_line_shows_the_first_non_blank_line() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.update(key("ctrl+j"));
+    typed(&mut state, "fix the bug");
+    state.update(key("ctrl+j"));
+    typed(&mut state, "third line");
+
+    state.update(key("enter"));
+
+    assert_eq!(state.queue_rows(), ["Queued 1: fix the bug"]);
+}
+
+// Scenario: prompt-turn > Queue rows > Prompt with only an image
+#[test]
+fn a_queued_prompt_with_only_an_image_shows_no_text() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.insert_chip(Chip::image("[Image #1]"));
+
+    state.update(key("enter"));
+
+    assert_eq!(state.queue_rows(), ["Queued 1: (no text)"]);
+}
+
+// The full `Turn ends with a queue` scenario (with timeline user message order)
+// is proved in `crates/lott-acp/tests/prompt_turn.rs`.
+#[test]
+fn a_normal_turn_end_sends_the_first_queued_prompt() {
+    let mut state = busy_with_queue(&["a", "b"]);
+
+    state.update(idle("s1", Some(StopReason::EndTurn)));
+
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
+    assert_eq!(state.queue_rows(), ["Queued 1: b"]);
+    assert!(
+        notes(&state)
+            .last()
+            .is_some_and(|(kind, text)| *kind == NoteKind::Summary && text.starts_with("Done in"))
+    );
+}
+
+// Scenario: prompt-turn > Queue after a normal end > Session that is not visible
+#[test]
+fn a_turn_end_in_a_hidden_session_sends_its_queued_prompt() {
+    let mut state = connected_starting();
+    state.update(opened("s1"));
+    state.update(running("s1"));
+    typed(&mut state, "a");
+    state.update(key("enter"));
+    state.update(run("session.new"));
+    state.update(opened("s2"));
+    assert_eq!(state.visible().unwrap().id.0, "s2");
+    state.take_commands();
+
+    state.update(idle("s1", Some(StopReason::EndTurn)));
+
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
+    assert!(session(&state, "s1").queue.is_empty());
+}
+
+// Scenario: prompt-turn > Queue after a normal end > Idle state with no stop reason in v2
+#[test]
+fn an_idle_state_with_no_stop_reason_sends_the_queued_prompt() {
+    let mut state = busy_with_queue(&["a"]);
+
+    state.update(idle("s1", None));
+
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
+    assert!(session(&state, "s1").queue.is_empty());
+}
+
+// Scenario: prompt-turn > Paused queue > Turn ends with an interrupt
+#[test]
+fn a_cancelled_turn_pauses_the_queue() {
+    let mut state = busy_with_queue(&["a"]);
+
+    state.update(idle("s1", Some(StopReason::Cancelled)));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(
+        state.queue_rows(),
+        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+    );
+}
+
+// Scenario: prompt-turn > Paused queue > Turn ends with an error
+#[test]
+fn an_error_turn_pauses_the_queue() {
+    let mut state = busy_with_queue(&["a"]);
+    let error = StopReason::Error(Some(TurnError {
+        code: -32603,
+        message: "boom".into(),
+    }));
+
+    state.update(idle("s1", Some(error)));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(
+        state.queue_rows(),
+        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+    );
+}
+
+// Scenario: prompt-turn > Paused queue > Paused and empty
+#[test]
+fn an_empty_queue_shows_no_paused_row() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+
+    state.update(idle("s1", Some(StopReason::MaxTokens)));
+
+    assert!(state.queue_rows().is_empty());
+}
+
+#[test]
+fn the_paused_row_names_the_last_send_now_key_or_none() {
+    for (keys, expected) in [
+        (vec!["ctrl+enter", "alt+s"], "Queue paused · Alt+S to send"),
+        (vec![], "Queue paused"),
+    ] {
+        let mut settings = Settings::default();
+        let entries: KeyEntries = [(
+            "prompt.send_now".to_owned(),
+            keys.into_iter().map(str::to_owned).collect(),
+        )]
+        .into_iter()
+        .collect();
+        settings.keys = BTreeMap::from([("composer".to_owned(), entries)]);
+        let mut state = State::new(settings, Vec::new());
+        state.update(opened("s1"));
+        state.update(running("s1"));
+        typed(&mut state, "a");
+        state.update(key("enter"));
+
+        state.update(idle("s1", Some(StopReason::Cancelled)));
+
+        assert_eq!(state.queue_rows()[0], expected);
+    }
+}
+
+// Scenario: prompt-turn > Continue a paused queue > Send the first queued prompt
+#[test]
+fn ctrl_x_with_an_empty_draft_sends_the_first_paused_prompt_and_resumes_the_queue() {
+    let mut state = busy_with_queue(&["a", "b"]);
+    state.update(idle("s1", Some(StopReason::Cancelled)));
+    state.take_commands();
+
+    state.update(key("ctrl+x"));
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
+    assert_eq!(state.queue_rows(), ["Queued 1: b"]);
+
+    state.update(idle("s1", Some(StopReason::EndTurn)));
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "b".to_owned())]);
+    assert!(state.queue_rows().is_empty());
+}
+
+// Scenario: prompt-turn > Continue a paused queue > New prompt goes first
+#[test]
+fn enter_with_a_draft_in_an_idle_session_sends_the_draft_and_resumes_the_paused_queue() {
+    let mut state = busy_with_queue(&["a"]);
+    state.update(idle("s1", Some(StopReason::Cancelled)));
+    state.take_commands();
+    typed(&mut state, "first");
+
+    state.update(key("enter"));
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "first".to_owned())]);
+    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+
+    state.update(idle("s1", Some(StopReason::EndTurn)));
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
+}
+
+// Scenario: prompt-turn > Continue a paused queue > Nothing to send
+#[test]
+fn ctrl_x_with_an_empty_draft_and_empty_queue_does_nothing() {
+    let mut state = idle_session();
+    state.take_commands();
+
+    state.update(key("ctrl+x"));
+
+    assert!(state.take_commands().is_empty());
+    assert_eq!(state.footer_message(), None);
+}
+
+// Scenario: prompt-turn > Pull the last queued prompt > Pull into an empty draft
+#[test]
+fn alt_up_moves_the_last_queued_prompt_to_the_draft() {
+    let mut state = busy_with_queue(&["a", "b"]);
+
+    state.update(key("alt+up"));
+
+    assert_eq!(state.draft(), "b");
+    assert_eq!(queue_texts(&state, "s1"), ["a"]);
+}
+
+#[test]
+fn alt_up_keeps_attachments_with_the_pulled_prompt() {
+    let mut state = busy_with_queue(&["a"]);
+    typed(&mut state, "b ");
+    state.insert_chip(Chip::image("[Image #1]"));
+    state.update(key("enter"));
+
+    state.update(key("alt+up"));
+
+    assert_eq!(state.draft(), "b [Image #1]");
+    assert_eq!(state.composer().chips().len(), 1);
+    assert_eq!(queue_texts(&state, "s1"), ["a"]);
+}
+
+// Scenario: prompt-turn > Pull the last queued prompt > Draft has text
+#[test]
+fn alt_up_with_a_non_empty_draft_shows_clear_the_draft_first() {
+    let mut state = busy_with_queue(&["a"]);
+    typed(&mut state, "x");
+
+    state.update(key("alt+up"));
+
+    assert_eq!(state.draft(), "x");
+    assert_eq!(queue_texts(&state, "s1"), ["a"]);
+    assert_eq!(state.footer_message(), Some("Clear the draft first"));
+}
+
+// Scenario: prompt-turn > Pull the last queued prompt > Empty queue
+#[test]
+fn alt_up_with_an_empty_queue_has_no_effect() {
+    let mut state = idle_session();
+    typed(&mut state, "x");
+
+    state.update(key("alt+up"));
+
+    assert_eq!(state.draft(), "x");
+    assert_eq!(state.footer_message(), None);
+}
+
+// Scenario: prompt-turn > Queue overlay > Open the queue
+#[test]
+fn slash_queue_opens_the_queue_overlay_with_every_queued_prompt() {
+    let mut state = busy_with_queue(&["one", "two", "three", "four", "five"]);
+    typed(&mut state, "/queue");
+
+    state.update(key("enter"));
+
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::Queue));
+    let view = state.queue_view().expect("queue overlay is open");
+    let rows: Vec<&str> = view.rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(
+        rows,
+        [
+            "Queued 1: one",
+            "Queued 2: two",
+            "Queued 3: three",
+            "Queued 4: four",
+            "Queued 5: five",
+        ]
+    );
+}
+
+// Scenario: prompt-turn > Queue overlay > Edit a queued prompt
+#[test]
+fn enter_in_the_queue_overlay_moves_the_selected_prompt_to_the_draft_and_closes() {
+    let mut state = busy_with_queue(&["a", "b", "c"]);
+    state.update(run("queue.open"));
+    state.update(key("down"));
+
+    state.update(key("enter"));
+
+    assert_eq!(state.draft(), "b");
+    assert_eq!(queue_texts(&state, "s1"), ["a", "c"]);
+    assert_eq!(state.focus(), Focus::Composer);
+    assert!(state.queue_view().is_none());
+}
+
+#[test]
+fn queue_open_on_an_empty_queue_reports_empty() {
+    let mut state = idle_session();
+
+    state.update(run("queue.open"));
+
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::Queue));
+    let view = state.queue_view().expect("queue overlay is open");
+    assert!(view.empty);
+    assert!(view.rows.is_empty());
+}
+
+#[test]
+fn enter_in_the_queue_overlay_with_a_draft_keeps_the_overlay_open() {
+    let mut state = busy_with_queue(&["a", "b"]);
+    typed(&mut state, "draft");
+    state.update(run("queue.open"));
+
+    state.update(key("enter"));
+
+    assert_eq!(state.draft(), "draft");
+    assert_eq!(queue_texts(&state, "s1"), ["a", "b"]);
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::Queue));
+    assert_eq!(state.footer_message(), Some("Clear the draft first"));
+}
+
+// Scenario: prompt-turn > Remove and move queued prompts > Remove a prompt
+#[test]
+fn delete_in_the_queue_overlay_removes_the_selected_prompt_and_stays_open() {
+    let mut state = busy_with_queue(&["a", "b", "c"]);
+    state.update(run("queue.open"));
+    state.update(key("down"));
+
+    state.update(key("delete"));
+
+    assert_eq!(queue_texts(&state, "s1"), ["a", "c"]);
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::Queue));
+}
+
+// Scenario: prompt-turn > Remove and move queued prompts > Move a prompt up
+#[test]
+fn alt_up_in_the_queue_overlay_moves_the_selected_prompt_up_and_keeps_selection() {
+    let mut state = busy_with_queue(&["a", "b", "c"]);
+    state.update(run("queue.open"));
+    state.update(key("down"));
+    state.update(key("down"));
+
+    state.update(key("alt+up"));
+    state.update(key("alt+up"));
+
+    assert_eq!(queue_texts(&state, "s1"), ["c", "a", "b"]);
+    let view = state.queue_view().expect("queue overlay is open");
+    assert_eq!(view.selected, 0);
+    assert_eq!(view.rows[0].text, "Queued 1: c");
+}
+
+// Scenario: prompt-turn > Remove and move queued prompts > Move past the end
+#[test]
+fn moving_past_the_start_or_end_of_the_queue_has_no_effect() {
+    let mut state = busy_with_queue(&["a", "b"]);
+    state.update(run("queue.open"));
+    state.update(key("alt+up"));
+    assert_eq!(queue_texts(&state, "s1"), ["a", "b"]);
+
+    state.update(key("down"));
+    state.update(key("alt+down"));
+    assert_eq!(queue_texts(&state, "s1"), ["a", "b"]);
+    assert_eq!(state.queue_view().unwrap().selected, 1);
+}
+
+#[test]
+fn ctrl_x_with_steering_sends_send_now_without_cancel() {
+    let mut state = idle_session();
+    state.update(steering_abilities());
+    state.update(running("s1"));
+    state.take_commands();
+    typed(&mut state, "use the other file");
+
+    state.update(key("ctrl+x"));
+
+    assert_eq!(state.draft(), "");
+    let commands = state.take_commands();
+    assert_eq!(commands.len(), 1);
+    assert!(matches!(
+        &commands[0],
+        ModelCommand::SendNow { session, content, .. }
+            if session.0 == "s1" && content == &[ContentBlock::Text("use the other file".into())]
+    ));
+    assert_eq!(state.queue_rows(), ["Sending: use the other file"]);
+}
+
+// Scenario: prompt-turn > Send now > Idle session
+#[test]
+fn ctrl_x_in_an_idle_session_sends_the_prompt_immediately() {
+    let mut state = idle_session();
+    typed(&mut state, "hello");
+
+    state.update(key("ctrl+x"));
+
+    assert_eq!(prompts(&mut state), [("s1".to_owned(), "hello".to_owned())]);
+    assert_eq!(state.draft(), "");
+}
+
+// Scenario: prompt-turn > Send now with an interrupt > Interrupt and send
+#[test]
+fn ctrl_x_without_steering_puts_the_draft_first_and_interrupts() {
+    let mut state = busy_with_queue(&["later"]);
+    typed(&mut state, "stop that");
+
+    state.update(key("ctrl+x"));
+
+    assert_eq!(state.draft(), "");
+    assert_eq!(
+        state.take_commands(),
+        [ModelCommand::Interrupt("s1".into())]
+    );
+    assert_eq!(
+        state.queue_rows(),
+        ["Queued 1: stop that", "Queued 2: later"]
+    );
+}
+
+// Scenario: prompt-turn > Send now with an interrupt > Turn ends after the interrupt
+#[test]
+fn the_turn_end_after_send_now_interrupt_sends_the_prompt_without_pausing() {
+    let mut state = busy_with_queue(&["later"]);
+    typed(&mut state, "stop that");
+    state.update(key("ctrl+x"));
+    state.take_commands();
+
+    state.update(idle("s1", Some(StopReason::Cancelled)));
+
+    assert_eq!(
+        prompts(&mut state),
+        [("s1".to_owned(), "stop that".to_owned())]
+    );
+    assert_eq!(state.queue_rows(), ["Queued 1: later"]);
+}
+
+// Scenario: prompt-turn > Send now with an interrupt > Second send now
+#[test]
+fn a_second_ctrl_x_while_interrupting_keeps_the_draft_and_tells_why() {
+    let mut state = idle_session();
+    state.update(running("s1"));
+    state.update(key("esc"));
+    state.take_commands();
+    typed(&mut state, "and this");
+
+    state.update(key("ctrl+x"));
+
+    assert_eq!(state.draft(), "and this");
+    assert!(state.take_commands().is_empty());
+    assert_eq!(
+        state.footer_message(),
+        Some("Waiting for the agent to stop")
+    );
+}
+
+// Scenario: prompt-turn > One prompt that waits for the agent > Second send now before the answer
+#[test]
+fn a_second_ctrl_x_while_sending_keeps_the_draft_and_shows_the_message() {
+    let mut state = idle_session();
+    state.update(steering_abilities());
+    state.update(running("s1"));
+    typed(&mut state, "use the other file");
+    state.update(key("ctrl+x"));
+    state.take_commands();
+    typed(&mut state, "and the tests");
+
+    state.update(key("ctrl+x"));
+
+    assert!(state.take_commands().is_empty());
+    assert_eq!(state.draft(), "and the tests");
+    assert_eq!(
+        state.footer_message(),
+        Some("The agent has not taken the last prompt")
+    );
+}
+
+// Scenario: prompt-turn > One prompt that waits for the agent > Enter before the answer
+#[test]
+fn enter_while_sending_queues_after_the_sending_row() {
+    let mut state = idle_session();
+    state.update(steering_abilities());
+    state.update(running("s1"));
+    typed(&mut state, "use the other file");
+    state.update(key("ctrl+x"));
+    state.take_commands();
+    typed(&mut state, "and the tests");
+
+    state.update(key("enter"));
+
+    assert!(state.take_commands().is_empty());
+    assert_eq!(
+        state.queue_rows(),
+        ["Sending: use the other file", "Queued 1: and the tests"]
+    );
+}
+
+// Scenario: prompt-turn > Send-now hint > Send-now hint table
+#[test]
+fn the_send_now_hint_names_the_v1_effect_with_and_without_steering() {
+    let mut state = idle_session();
+    assert_eq!(state.send_now_hint(), None);
+    state.update(running("s1"));
+    assert_eq!(
+        state.send_now_hint().as_deref(),
+        Some("Ctrl+X: interrupt and send")
+    );
+
+    state.update(steering_abilities());
+    assert_eq!(state.send_now_hint().as_deref(), Some("Ctrl+X: steer"));
+}
+
+// Scenario: prompt-turn > No prompt without the user > Prompt suggestion arrives
+#[test]
+fn a_prompt_suggestion_sends_no_prompt() {
+    let mut state = idle_session();
+    state.take_commands();
+
+    state.update(update(
+        "s1",
+        SessionUpdate::Suggestions(vec![vec![ContentBlock::Text("Run the tests".into())]]),
+    ));
+
+    assert!(prompts(&mut state).is_empty());
+}
+
+// Scenario: prompt-turn > No prompt without the user > Session message arrives
+#[test]
+fn a_session_message_sends_no_prompt() {
+    let mut state = idle_session();
+    state.take_commands();
+
+    state.update(update(
+        "s1",
+        SessionUpdate::SessionMessage(Box::new(SessionMessageUpdate {
+            id: "sm1".into(),
+            content: Field::Value(vec![ContentBlock::Text("hello".into())]),
+            ..SessionMessageUpdate::default()
+        })),
+    ));
+
+    assert!(prompts(&mut state).is_empty());
+}
+
+// Scenario: prompt-turn > Queue of each session > Change of the visible session
+#[test]
+fn each_session_keeps_its_own_queue_across_visibility_changes() {
+    let mut state = connected_starting();
+    state.update(opened("s1"));
+    state.update(running("s1"));
+    typed(&mut state, "a");
+    state.update(key("enter"));
+    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+
+    state.update(run("session.new"));
+    state.update(opened("s2"));
+    assert!(state.queue_rows().is_empty());
+
+    state.update(session_event(SessionEvent::Closed { id: "s2".into() }));
+    assert_eq!(state.visible().unwrap().id.0, "s1");
+    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+}
+
+// Scenario: prompt-turn > Queue of each session > Agent exits with a queue
+#[test]
+fn an_agent_exit_keeps_and_pauses_the_queue() {
+    let mut state = busy_with_queue(&["a"]);
+
+    state.update(Event::Agent(AgentEvent::Failed(AgentFailure {
+        kind: FailureKind::Exit(ProcessEnd::Status(1)),
+        error_output: Vec::new(),
+    })));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(
+        state.queue_rows(),
+        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+    );
+}
+
+// Scenario: prompt-turn > Queue of each session > Pull a prompt back after the agent exited
+#[test]
+fn alt_up_pulls_a_queued_prompt_after_the_agent_exited() {
+    let mut state = busy_with_queue(&["a"]);
+    state.update(Event::Agent(AgentEvent::Failed(AgentFailure {
+        kind: FailureKind::Exit(ProcessEnd::Status(1)),
+        error_output: Vec::new(),
+    })));
+
+    state.update(key("alt+up"));
+
+    assert_eq!(state.draft(), "a");
+    assert!(state.queue_rows().is_empty());
+}
+
+// Scenario: prompt-turn > Agent command as a prompt > Agent command in a busy session
+#[test]
+fn an_agent_command_in_a_busy_session_is_queued() {
+    let mut state = idle_session();
+    state.update(update(
+        "s1",
+        SessionUpdate::Commands(vec![AdvertisedCommand {
+            name: "compact".into(),
+            description: "Compact context".into(),
+            hint: None,
+        }]),
+    ));
+    state.update(running("s1"));
+    state.take_commands();
+    typed(&mut state, "/compact");
+
+    state.update(key("enter"));
+
+    assert!(prompts(&mut state).is_empty());
+    assert_eq!(state.queue_rows(), ["Queued 1: /compact"]);
 }

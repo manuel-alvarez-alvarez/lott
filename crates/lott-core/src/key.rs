@@ -122,15 +122,19 @@ impl Key {
         Key::new(Modifiers::CTRL, KeyCode::Char(c))
     }
 
-    /// The name of the key for the user: `Esc`, `Ctrl+Q`.
+    /// The name of the key for the user: `Esc`, `Ctrl+Q`, `PageUp`.
     pub fn label(&self) -> String {
         self.to_string()
             .split('+')
-            .map(|part| {
-                let mut chars = part.chars();
-                chars.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().chain(chars).collect()
-                })
+            .map(|part| match part {
+                "pageup" => "PageUp".to_owned(),
+                "pagedown" => "PageDown".to_owned(),
+                _ => {
+                    let mut chars = part.chars();
+                    chars.next().map_or_else(String::new, |first| {
+                        first.to_uppercase().chain(chars).collect()
+                    })
+                }
             })
             .collect::<Vec<_>>()
             .join("+")

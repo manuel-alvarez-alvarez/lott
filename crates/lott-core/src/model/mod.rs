@@ -22,7 +22,6 @@ pub use content::{
     ResourceBody, SessionId, TerminalId, ToolCallId,
 };
 pub use field::Field;
-pub(crate) use session::complete_question;
 pub use session::{
     Activity, AdvertisedCommand, BackgroundWork, ChildState, Choice, CompactionUpdate,
     ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind, FormField, FormSchema,
@@ -31,6 +30,7 @@ pub use session::{
     SessionMessageUpdate, SessionUpdate, Setup, StateReport, StopReason, SubagentUpdate, Terminal,
     TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
+pub(crate) use session::{DeferredTurnEnd, SendingPrompt, complete_question};
 pub use timeline::{
     Compaction, CompactionStatus, Diff, Item, ItemKey, Location, Message, MessageKind, Note,
     NoteKind, Notice, PermissionOutcome, SentPrompt, SessionMessage, Severity, ShellCommand,
@@ -112,6 +112,18 @@ impl Sessions {
     /// The session with this ID, for mutation by [`crate::State`].
     pub(crate) fn get_mut(&mut self, id: &SessionId) -> Option<&mut Session> {
         self.sessions.get_mut(id)
+    }
+
+    /// Pause the queue of each live session when the connection fails.
+    pub(crate) fn disconnect_all(&mut self) {
+        for session in self.sessions.values_mut() {
+            if session.parent.is_none() {
+                session.disconnect();
+            }
+        }
+        for session in self.starting.values_mut() {
+            session.disconnect();
+        }
     }
 
     fn at(&self, place: &Place) -> Option<&Session> {
@@ -272,6 +284,8 @@ impl Sessions {
                 // The response to the setup request names the session.
                 session.draft = starting.draft;
                 session.queue = starting.queue;
+                session.queue_drafts = starting.queue_drafts;
+                session.queue_paused = starting.queue_paused;
                 let old = Place::Starting(local);
                 if known {
                     self.live.retain(|live| *live != old);

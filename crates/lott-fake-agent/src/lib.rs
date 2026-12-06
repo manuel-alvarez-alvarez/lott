@@ -202,6 +202,40 @@ impl Script {
         })
     }
 
+    /// Read one `_session/steering` request and save it to `save` when given.
+    #[must_use]
+    pub fn read_steering(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+    }
+
+    /// Answer the oldest pending `_session/steering` request with `outcome`.
+    #[must_use]
+    pub fn steer_outcome(self, outcome: &str) -> Self {
+        self.then(Step::RespondFor {
+            method: "_session/steering".to_owned(),
+            result: json!({ "outcome": outcome }),
+        })
+    }
+
+    /// Answer the oldest pending `_session/steering` request with an error.
+    #[must_use]
+    pub fn fail_steering(self, code: i64, message: &str) -> Self {
+        self.then(Step::RespondForError {
+            method: "_session/steering".to_owned(),
+            code,
+            message: message.to_owned(),
+        })
+    }
+
+    /// Answer the oldest pending `session/prompt` request with `stop_reason`.
+    #[must_use]
+    pub fn end_prompt(self, stop_reason: &str) -> Self {
+        self.then(Step::RespondFor {
+            method: "session/prompt".to_owned(),
+            result: json!({ "stopReason": stop_reason }),
+        })
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -234,6 +268,13 @@ pub fn initialize_result(name: Option<&str>, title: Option<&str>) -> Value {
 pub fn initialize_result_with(capabilities: Value) -> Value {
     let mut result = initialize_result(Some("fake"), None);
     result["agentCapabilities"] = capabilities;
+    result
+}
+
+/// A valid ACP v1 `initialize` result with the steering extension enabled.
+pub fn initialize_result_with_steering(name: Option<&str>, title: Option<&str>) -> Value {
+    let mut result = initialize_result(name, title);
+    result["_meta"] = json!({ "steering": { "supported": true } });
     result
 }
 

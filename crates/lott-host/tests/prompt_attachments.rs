@@ -5,13 +5,16 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lott_core::attachments::{
     INDEX_LIMIT, MentionResolution, MentionTarget, PastedPathOutcome, build_prompt_content,
 };
 use lott_core::composer::Chip;
-use lott_core::model::{ContentBlock, ResourceBody, SessionEvent};
+use lott_core::model::{
+    ContentBlock, ReportedState, ResourceBody, SessionEvent, SessionId, SessionUpdate, StateReport,
+    StopReason,
+};
 use lott_core::settings::Embed;
 use lott_core::{
     Abilities, AgentEvent, ClipboardImageOutcome, Event, IndexEvent, IndexRequest, Key, KeyCode,
@@ -482,6 +485,90 @@ fn file_is_read_at_submit_time_not_when_accepted() {
             uri: lott_core::attachments::file_uri(&notes, false),
             mime_type: Some("text/markdown".into()),
             body: ResourceBody::Text("new".into()),
+        }]
+    );
+}
+
+// Scenario: prompt-attachments > File content at the submit > File changes while the prompt is in the queue
+#[test]
+fn file_content_is_frozen_when_prompt_enters_queue() {
+    let root = TempDir::new().unwrap();
+    let app = root.path().join("app");
+    let notes = app.join("notes.md");
+    write_file(&notes, b"one");
+    let env = clean_env(root.path());
+
+    let mut state = state_for_dir(
+        &app,
+        Vec::new(),
+        Abilities {
+            embedded_context: true,
+            ..Abilities::default()
+        },
+    );
+    // Start a turn so the next submitted prompt goes into the queue.
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: SessionId("s1".into()),
+        time: Some(SystemTime::now()),
+        update: SessionUpdate::State(StateReport {
+            state: ReportedState::Running,
+            stop_reason: None,
+            background: None,
+        }),
+    })));
+    state.take_commands();
+
+    typed(&mut state, "@notes");
+    pump_index(&mut state, &env);
+    state.update(key("enter"));
+    state.update(key("enter"));
+
+    let pending = state.take_pending_prompt().expect("pending prompt");
+    let resolutions: Vec<_> = pending
+        .targets
+        .iter()
+        .map(|t| {
+            resolve_mention_target(t, pending.embed, pending.embed_max_bytes, pending.can_embed)
+        })
+        .collect();
+    state.update(Event::PromptResolved(Box::new(ResolvedPrompt {
+        session: pending.session,
+        draft: pending.draft,
+        resolutions,
+    })));
+    assert!(
+        state.take_commands().is_empty(),
+        "prompt must stay queued while session is busy"
+    );
+    assert_eq!(state.visible().unwrap().queue.len(), 1);
+
+    // Change the file on disk while the prompt is waiting in the queue.
+    write_file(&notes, b"two");
+
+    // End the turn so the queued prompt is sent.
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: SessionId("s1".into()),
+        time: Some(SystemTime::now()),
+        update: SessionUpdate::State(StateReport {
+            state: ReportedState::Idle,
+            stop_reason: Some(StopReason::EndTurn),
+            background: None,
+        }),
+    })));
+    let blocks = state
+        .take_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            ModelCommand::Prompt { content, .. } => Some(content),
+            _ => None,
+        })
+        .expect("queued prompt command");
+    assert_eq!(
+        blocks,
+        vec![ContentBlock::Resource {
+            uri: lott_core::attachments::file_uri(&notes, false),
+            mime_type: Some("text/markdown".into()),
+            body: ResourceBody::Text("one".into()),
         }]
     );
 }

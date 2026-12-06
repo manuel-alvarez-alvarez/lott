@@ -337,6 +337,15 @@ impl Draft {
         taken
     }
 
+    /// Replace the text and chips with those of `saved`, placing the cursor at
+    /// the end. The stash stays.
+    pub(crate) fn load_draft(&mut self, saved: Draft) {
+        self.text = saved.text;
+        self.cursor = self.text.len();
+        self.chips = saved.chips;
+        self.reset_edits();
+        self.scroll_top = 0;
+    }
     fn reset_edits(&mut self) {
         self.desired_col = None;
         self.undo.clear();

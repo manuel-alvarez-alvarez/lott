@@ -13,8 +13,8 @@ use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
-    HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, SPINNER_FRAME,
-    SelectedAgent, SlashList, State, ValuePickerRow, ValuePickerView,
+    HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, QueueView,
+    SPINNER_FRAME, SelectedAgent, SlashList, State, ValuePickerRow, ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -66,7 +66,13 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
         Paragraph::new(transcript).wrap(Wrap { trim: false }),
         regions.transcript,
     );
-    let rows: Vec<Line> = live.fit(room).into_iter().map(Line::from).collect();
+    let live_width = usize::from(regions.live.width);
+    let live_options = display_options(state);
+    let rows: Vec<Line> = live
+        .fit(room)
+        .into_iter()
+        .map(|row| Line::from(truncate_to_width_ellipsis(row, live_width, live_options)))
+        .collect();
     frame.render_widget(Text::from(rows), regions.live);
 
     let dialog_shown = state.views().overlay().is_none() && state.views().dialog().is_some();
@@ -111,6 +117,8 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
                 draw_config_list(state, &list, inner, frame);
             } else if let Some(picker) = state.value_picker() {
                 draw_value_picker(state, &picker, inner, frame);
+            } else if let Some(queue) = state.queue_view() {
+                draw_queue(state, &queue, inner, frame);
             }
         }
     } else if let Some(dialog) = state.views().dialog() {
@@ -620,6 +628,44 @@ fn truncate_spans_ellipsis(
     out
 }
 
+/// Draw the filter and the rows of the queue overlay.
+fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    if queue.empty {
+        let text = truncate_to_width("The queue is empty", width);
+        frame.render_widget(
+            Line::from(text).dim(),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        return;
+    }
+    let body = if !queue.filter.is_empty() && area.height >= 2 {
+        let query = truncate_to_width(&format!("> {}", queue.filter), width);
+        frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
+        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+    } else {
+        area
+    };
+    if queue.rows.is_empty() {
+        let text = truncate_to_width("No match", width);
+        frame.render_widget(
+            Line::from(text).dim(),
+            Rect::new(body.x, body.y, body.width, 1),
+        );
+        return;
+    }
+    let lines = queue
+        .rows
+        .iter()
+        .map(|row| Line::from(truncate_to_width_ellipsis(&row.text, width, options)))
+        .collect();
+    draw_rows(lines, queue.selected, body, frame);
+}
+
 /// Draw the slash list above the composer.
 fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
     let height = u16::try_from(list.rows.len())
@@ -743,9 +789,7 @@ fn live_area(state: &State, now: Instant) -> LiveArea {
             _ => Vec::new(),
         })
         .collect();
-    let queue = (1..=session.queue.len())
-        .map(|n| format!("Queued {n}"))
-        .collect();
+    let queue = state.queue_rows();
     LiveArea {
         status,
         plan,
@@ -766,6 +810,7 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::AgentPicker => "Agents",
         Overlay::ConfigList => "Config",
         Overlay::ValuePicker => "Options",
+        Overlay::Queue => "Queue",
     }
 }
 

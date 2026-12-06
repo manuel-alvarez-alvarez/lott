@@ -37,6 +37,8 @@ pub enum Overlay {
     ConfigList,
     /// A value picker of `session-config`.
     ValuePicker,
+    /// The queue of `prompt-turn`.
+    Queue,
 }
 
 impl Overlay {
@@ -50,7 +52,8 @@ impl Overlay {
             | Overlay::Help
             | Overlay::AgentPicker
             | Overlay::ConfigList
-            | Overlay::ValuePicker => Context::List,
+            | Overlay::ValuePicker
+            | Overlay::Queue => Context::List,
         }
     }
 }

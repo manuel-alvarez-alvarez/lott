@@ -50,8 +50,9 @@ pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
 use model::{
-    Activity, ContentBlock, LocalId, NoteKind, PendingRequest, PromptContent, PromptId,
-    ReportedState, Session, SessionEvent, SessionId, SessionUpdate, Sessions, Setup, StateReport,
+    Activity, ContentBlock, DeferredTurnEnd, LocalId, NoteKind, PendingRequest, PromptContent,
+    PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
+    Sessions, Setup, StateReport, StopReason,
 };
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
@@ -249,6 +250,9 @@ pub struct State {
     paste_request: Option<PasteRequest>,
     /// A submitted draft with mention chips awaiting host file resolution.
     pending_prompt: Option<Box<PendingPrompt>>,
+    /// How `pending_prompt` should be delivered once mention files resolve.
+    pending_delivery: PendingDelivery,
+    queue_overlay: QueueOverlayState,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -284,6 +288,15 @@ struct AgentPickerState {
     registry_status: RegistryStatus,
 }
 
+/// How a submitted draft awaiting mention file resolution should be delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PendingDelivery {
+    #[default]
+    Submit,
+    Steer,
+    InterruptAndSend,
+}
+
 /// The state of the mention popup and the cached file index.
 #[derive(Debug, Default)]
 struct MentionState {
@@ -312,6 +325,31 @@ struct FileIndexState {
     has_completed: bool,
     at_limit: bool,
     completed_at: Option<Instant>,
+}
+
+/// The filter and the selection of the queue overlay.
+#[derive(Debug, Default)]
+struct QueueOverlayState {
+    filter: String,
+    selected: usize,
+}
+
+/// One row of the queue overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueRow {
+    /// The index of this prompt in the session queue.
+    pub index: usize,
+    pub text: String,
+}
+
+/// The rows and selection of the queue overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueView {
+    pub filter: String,
+    pub rows: Vec<QueueRow>,
+    pub selected: usize,
+    /// Whether the session queue itself has no prompt.
+    pub empty: bool,
 }
 
 /// The filter and the selection of the palette.
@@ -356,6 +394,10 @@ const DISCONNECTED: &str = "The session is disconnected";
 const SUBAGENT_SETTINGS: &str = "A subagent has its own settings";
 /// The footer message of a second interrupt.
 const WAITING_TO_STOP: &str = "Waiting for the agent to stop";
+/// The footer message when pulling a queued prompt into a non-empty draft.
+const CLEAR_DRAFT_FIRST: &str = "Clear the draft first";
+/// The footer message when a second send-now arrives while one prompt waits.
+const WAIT_FOR_LAST_PROMPT: &str = "The agent has not taken the last prompt";
 
 /// The time between two frames of the spinner.
 pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
@@ -502,6 +544,10 @@ impl State {
                             self.value_picker.filter.push(text);
                             self.value_picker.selected = 0;
                         }
+                        Focus::Overlay(Overlay::Queue) => {
+                            self.queue_overlay.filter.push(text);
+                            self.queue_overlay.selected = 0;
+                        }
                         _ => {}
                     }
                 }
@@ -527,6 +573,10 @@ impl State {
                             Focus::Overlay(Overlay::ValuePicker) => {
                                 self.value_picker.filter.pop();
                                 self.value_picker.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::Queue) => {
+                                self.queue_overlay.filter.pop();
+                                self.queue_overlay.selected = 0;
                             }
                             _ => {}
                         }
@@ -591,9 +641,10 @@ impl State {
             Event::ClipboardImage(outcome) => self.apply_clipboard_image(outcome),
             Event::PastedPath(outcome) => self.apply_pasted_path(outcome),
             Event::PromptResolved(resolved) => {
+                let delivery = std::mem::take(&mut self.pending_delivery);
                 let built =
                     attachments::build_prompt_content(&resolved.draft, &resolved.resolutions);
-                self.finish_submit(resolved.session, built);
+                self.finish_submit(resolved.session, resolved.draft, built, delivery);
             }
         }
         self.sync_slash();
@@ -645,6 +696,36 @@ impl State {
                     _ => None,
                 };
                 let had_live = self.visible().is_some();
+                let ready = match &event {
+                    SessionEvent::Opened { id, .. } | SessionEvent::Started { id, .. } => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                };
+                let turn_end = match &event {
+                    SessionEvent::Update {
+                        session,
+                        time: Some(_),
+                        update: SessionUpdate::State(report),
+                    } if report.state == ReportedState::Idle => self
+                        .sessions
+                        .get(session)
+                        .filter(|s| s.parent.is_none() && s.reported != ReportedState::Idle)
+                        .map(|_| (session.clone(), report.stop_reason.clone())),
+                    _ => None,
+                };
+                let steering_reply = match &event {
+                    SessionEvent::Update {
+                        session,
+                        update: SessionUpdate::PromptSent { .. } | SessionUpdate::PromptReturned(_),
+                        ..
+                    } => self
+                        .sessions
+                        .get(session)
+                        .filter(|s| s.sending.is_some())
+                        .map(|_| session.clone()),
+                    _ => None,
+                };
                 self.sessions.apply(event, self.clock());
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
@@ -654,6 +735,15 @@ impl State {
                 }
                 if let Some(id) = started_id {
                     self.start_session_defaults(&id);
+                }
+                if let Some(id) = ready {
+                    self.drain_ready_queue(id);
+                }
+                if let Some((id, stop_reason)) = turn_end {
+                    self.after_turn_end(id, stop_reason);
+                }
+                if let Some(id) = steering_reply {
+                    self.after_steering_reply(id);
                 }
             }
             AgentEvent::Handshake(info) => {
@@ -676,7 +766,10 @@ impl State {
             AgentEvent::QuestionComplete(id) => model::complete_question(&mut self.requests, &id),
             AgentEvent::LoginNeeded => self.login_needed = true,
             AgentEvent::Error(text) => self.error = Some(text),
-            AgentEvent::Message(text) => self.message = Some(text),
+            AgentEvent::Message(text) => {
+                self.say(text.clone());
+                self.message = Some(text);
+            }
             AgentEvent::SessionList { sessions, .. } => self.stored_sessions = sessions,
             AgentEvent::LogEntry(entry) => {
                 let ascii = self.settings.ui.ascii;
@@ -688,6 +781,7 @@ impl State {
                 self.pending_options.clear();
                 self.pending_defaults.clear();
                 self.note_failure(&failure.kind);
+                self.sessions.disconnect_all();
                 self.connection.update(AgentEvent::Failed(failure));
             }
             event @ AgentEvent::Connected { .. } => {
@@ -1738,6 +1832,10 @@ impl State {
                 };
                 self.views.open_overlay(Overlay::Help);
             }
+            "queue.open" => {
+                self.queue_overlay = QueueOverlayState::default();
+                self.views.open_overlay(Overlay::Queue);
+            }
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
                 self.close_overlay();
             }
@@ -1771,6 +1869,7 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::ValuePicker) => {
                 self.run_value_picker(id);
             }
+            id if self.focus() == Focus::Overlay(Overlay::Queue) => self.run_queue_overlay(id),
             id if self.mention_open()
                 && (id.starts_with("list.")
                     || id == "popup.submit"
@@ -1849,6 +1948,8 @@ impl State {
                     self.submit(now);
                 }
             }
+            "prompt.send_now" => self.send_now(now),
+            "queue.pull_last" => self.pull_last(),
             "prompt.stash" => {
                 if self.edit_composer(|d, _| d.stash()) == StashOutcome::Full {
                     self.say(STASH_FULL.to_owned());
@@ -1879,9 +1980,9 @@ impl State {
         }
     }
 
-    /// `prompt.submit`: send the draft as a prompt in an idle session. A
-    /// client command runs its action instead. A draft that no session can
-    /// take stays in the composer.
+    /// `prompt.submit`: send the draft as a prompt in an idle session, or add
+    /// it to the queue of a busy or starting session. A client command runs its
+    /// action instead. A draft that no session can take stays in the composer.
     fn submit(&mut self, now: Instant) {
         self.composer_mut().vim_reset();
         self.mention.active = None;
@@ -1899,45 +2000,118 @@ impl State {
             return;
         }
         let Some(session) = self.visible() else {
-            self.footer_message = Some(NO_SESSION.to_owned());
+            self.say(NO_SESSION.to_owned());
             return;
         };
         if matches!(self.connection, Connection::Failed(_)) {
-            self.footer_message = Some(DISCONNECTED.to_owned());
+            self.say(DISCONNECTED.to_owned());
             return;
         }
-        // While session defaults are still applying, hold the prompt and send
-        // it right after the last default response arrives.
-        if session.setup == Setup::ApplyingDefaults {
-            let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
-            if removed > 0 {
-                let noun = if removed == 1 {
-                    "character"
-                } else {
-                    "characters"
-                };
-                self.say(format!("Removed {removed} invisible {noun}"));
+        let id = session.id.clone();
+        self.begin_submit(id, PendingDelivery::Submit);
+    }
+
+    /// `prompt.send_now`: send the draft (or the first queued prompt when the
+    /// draft is empty) into the session.
+    fn send_now(&mut self, now: Instant) {
+        self.composer_mut().vim_reset();
+        self.mention.active = None;
+        let blank = self.draft_is_blank();
+        let has_queued = self.visible().is_some_and(|s| !s.queue.is_empty());
+        if blank && !has_queued {
+            return;
+        }
+        let Some(session) = self.visible() else {
+            self.say(NO_SESSION.to_owned());
+            return;
+        };
+        if matches!(self.connection, Connection::Failed(_)) {
+            self.say(DISCONNECTED.to_owned());
+            return;
+        }
+        if session.is_starting() {
+            if !blank {
+                self.submit(now);
+            } else if let Some(visible) = self.sessions.visible_mut() {
+                visible.queue_paused = false;
             }
-            self.add_history(&text);
+            return;
+        }
+        if session.activity() == Activity::Idle {
+            if !blank {
+                self.submit(now);
+            } else {
+                let id = session.id.clone();
+                if let Some((content, draft)) =
+                    self.sessions.visible_mut().and_then(|s| s.remove_queued(0))
+                {
+                    let text = submitted_text(&content, draft.as_ref());
+                    self.send_prompt(id, content, text);
+                }
+            }
+            return;
+        }
+        if self.abilities.steering {
+            if session.sending.is_some() {
+                self.say(WAIT_FOR_LAST_PROMPT.to_owned());
+                return;
+            }
+            let id = session.id.clone();
+            if !blank {
+                self.begin_submit(id, PendingDelivery::Steer);
+                return;
+            }
+            let Some((content, draft)) =
+                self.sessions.visible_mut().and_then(|s| s.remove_queued(0))
+            else {
+                return;
+            };
+            self.prompt_ids += 1;
+            let prompt = PromptId(self.prompt_ids);
             if let Some(visible) = self.sessions.visible_mut() {
-                visible.suggestions.clear();
-                visible.queue.push(vec![ContentBlock::Text(text)]);
+                visible.queue_paused = false;
+                visible.sending = Some(SendingPrompt {
+                    prompt,
+                    content: content.clone(),
+                    draft,
+                });
             }
-            return;
+            self.commands.push(ModelCommand::SendNow {
+                session: id,
+                prompt,
+                content,
+            });
+        } else {
+            if session.interrupting {
+                self.say(WAITING_TO_STOP.to_owned());
+                return;
+            }
+            let id = session.id.clone();
+            if !blank {
+                self.begin_submit(id, PendingDelivery::InterruptAndSend);
+                return;
+            }
+            if let Some(visible) = self.sessions.visible_mut() {
+                let id = visible.id.clone();
+                visible.queue_paused = false;
+                visible.send_on_end = true;
+                visible.interrupt();
+                self.commands.push(ModelCommand::Interrupt(id));
+            }
         }
-        // The queue of the capability `prompt-turn` takes a draft for a
-        // session that is busy or not ready. Until then, the draft stays.
-        if session.is_starting() || session.activity() != Activity::Idle {
-            return;
-        }
-        let session = session.id.clone();
+    }
+
+    /// Take the active draft, resolve any mention chips via the host, and
+    /// finish delivery according to `delivery`.
+    fn begin_submit(&mut self, session: SessionId, delivery: PendingDelivery) {
         let run_dir = self.effective_run_dir();
         let taken = self.composer_mut().take_draft();
         let targets = attachments::mention_targets(&taken, &run_dir);
         if targets.is_empty() {
             let built = attachments::build_prompt_content(&taken, &[]);
-            self.finish_submit(session, built);
+            self.finish_submit(session, taken, built, delivery);
         } else {
+            self.pending_delivery = delivery;
             self.pending_prompt = Some(Box::new(PendingPrompt {
                 session,
                 draft: taken,
@@ -1949,9 +2123,23 @@ impl State {
         }
     }
 
-    fn finish_submit(&mut self, session: SessionId, built: attachments::BuiltPrompt) {
+    fn submit_target_mut(&mut self, session: &SessionId) -> Option<&mut Session> {
+        if session.0.is_empty() {
+            self.sessions.visible_mut()
+        } else {
+            self.sessions.get_mut(session)
+        }
+    }
+
+    fn finish_submit(
+        &mut self,
+        session: SessionId,
+        draft: Draft,
+        built: attachments::BuiltPrompt,
+        delivery: PendingDelivery,
+    ) {
         if let Some(message) = attachments::missing_files_message(&built.missing_files) {
-            self.footer_message = Some(message);
+            self.say(message);
         } else if built.invisible_removed > 0 {
             let noun = if built.invisible_removed == 1 {
                 "character"
@@ -1967,7 +2155,83 @@ impl State {
         if let Some(visible) = self.sessions.visible_mut() {
             visible.suggestions.clear();
         }
-        self.send_prompt(session, built.blocks, built.history_text);
+        let disconnected = matches!(self.connection, Connection::Failed(_));
+        let Some((id, starting, idle, sending_busy)) =
+            self.submit_target_mut(&session).map(|target| {
+                (
+                    target.id.clone(),
+                    target.is_starting(),
+                    target.activity() == Activity::Idle,
+                    target.sending.is_some(),
+                )
+            })
+        else {
+            return;
+        };
+        match delivery {
+            PendingDelivery::Submit => {
+                if starting || !idle || disconnected {
+                    if let Some(target) = self.submit_target_mut(&session) {
+                        target.enqueue_back(built.blocks, Some(draft));
+                        if disconnected {
+                            target.queue_paused = true;
+                        }
+                    }
+                } else {
+                    self.send_prompt(id, built.blocks, built.history_text);
+                }
+            }
+            PendingDelivery::Steer => {
+                if starting || disconnected {
+                    if let Some(target) = self.submit_target_mut(&session) {
+                        target.enqueue_back(built.blocks, Some(draft));
+                        if disconnected {
+                            target.queue_paused = true;
+                        }
+                    }
+                } else if idle {
+                    self.send_prompt(id, built.blocks, built.history_text);
+                } else if sending_busy || !self.abilities.steering {
+                    if let Some(target) = self.submit_target_mut(&session) {
+                        target.enqueue_front(built.blocks, Some(draft));
+                    }
+                } else {
+                    self.prompt_ids += 1;
+                    let prompt = PromptId(self.prompt_ids);
+                    if let Some(target) = self.submit_target_mut(&session) {
+                        target.queue_paused = false;
+                        target.sending = Some(SendingPrompt {
+                            prompt,
+                            content: built.blocks.clone(),
+                            draft: Some(draft),
+                        });
+                    }
+                    self.commands.push(ModelCommand::SendNow {
+                        session: id,
+                        prompt,
+                        content: built.blocks,
+                    });
+                }
+            }
+            PendingDelivery::InterruptAndSend => {
+                if starting || disconnected {
+                    if let Some(target) = self.submit_target_mut(&session) {
+                        target.enqueue_back(built.blocks, Some(draft));
+                        if disconnected {
+                            target.queue_paused = true;
+                        }
+                    }
+                } else if idle {
+                    self.send_prompt(id, built.blocks, built.history_text);
+                } else if let Some(target) = self.submit_target_mut(&session) {
+                    target.enqueue_front(built.blocks, Some(draft));
+                    target.queue_paused = false;
+                    target.send_on_end = true;
+                    target.interrupt();
+                    self.commands.push(ModelCommand::Interrupt(id));
+                }
+            }
+        }
     }
 
     /// Whether the draft has only white space and no attachment.
@@ -1984,6 +2248,9 @@ impl State {
     /// at once, so that a second prompt waits.
     fn send_prompt(&mut self, session: SessionId, content: PromptContent, submitted_text: String) {
         self.prompt_ids += 1;
+        if let Some(target) = self.sessions.get_mut(&session) {
+            target.queue_paused = false;
+        }
         self.commands.push(ModelCommand::Prompt {
             session: session.clone(),
             prompt: PromptId(self.prompt_ids),
@@ -2004,6 +2271,301 @@ impl State {
         self.submitted = Some(submitted_text);
     }
 
+    /// Send the first queued prompt of a session that just became ready and is
+    /// idle, unless its queue is paused.
+    fn drain_ready_queue(&mut self, id: SessionId) {
+        if matches!(self.connection, Connection::Failed(_)) {
+            return;
+        }
+        let next = self.sessions.get_mut(&id).and_then(|session| {
+            if session.is_starting()
+                || session.activity() != Activity::Idle
+                || session.queue_paused
+                || session.sending.is_some()
+            {
+                return None;
+            }
+            session.remove_queued(0)
+        });
+        if let Some((content, draft)) = next {
+            let text = submitted_text(&content, draft.as_ref());
+            self.send_prompt(id, content, text);
+        }
+    }
+
+    /// After a live turn ends: send the next queued prompt on a normal end or
+    /// after a send-now interrupt, and pause a non-empty queue on each other end.
+    /// If a steering reply is still pending, defer this decision until it arrives.
+    fn after_turn_end(&mut self, id: SessionId, stop_reason: Option<StopReason>) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let send_on_end = std::mem::take(&mut session.send_on_end);
+        if session.sending.is_some() {
+            session.deferred_turn_end = Some(DeferredTurnEnd {
+                stop_reason,
+                send_on_end,
+            });
+            return;
+        }
+        self.finish_turn_end(id, stop_reason, send_on_end);
+    }
+
+    /// After a pending steering reply resolves while the session is already
+    /// idle, apply any deferred turn-end queue action.
+    fn after_steering_reply(&mut self, id: SessionId) {
+        let deferred = self.sessions.get_mut(&id).and_then(|session| {
+            if session.sending.is_some() || session.reported != ReportedState::Idle {
+                return None;
+            }
+            session.deferred_turn_end.take()
+        });
+        if let Some(deferred) = deferred {
+            self.finish_turn_end(id, deferred.stop_reason, deferred.send_on_end);
+        }
+    }
+
+    fn finish_turn_end(
+        &mut self,
+        id: SessionId,
+        stop_reason: Option<StopReason>,
+        send_on_end: bool,
+    ) {
+        let disconnected = matches!(self.connection, Connection::Failed(_));
+        let next = self.sessions.get_mut(&id).and_then(|session| {
+            let normal = matches!(stop_reason, None | Some(StopReason::EndTurn));
+            if send_on_end || (normal && !session.queue_paused) {
+                if disconnected {
+                    return None;
+                }
+                session.remove_queued(0)
+            } else {
+                if !normal && !session.queue.is_empty() {
+                    session.queue_paused = true;
+                }
+                None
+            }
+        });
+        if let Some((content, draft)) = next {
+            let text = submitted_text(&content, draft.as_ref());
+            self.send_prompt(id, content, text);
+        }
+    }
+
+    /// `queue.pull_last`: move the last queued prompt of the visible session to
+    /// the draft when the draft is empty.
+    fn pull_last(&mut self) {
+        let Some(last) = self
+            .visible()
+            .and_then(|session| session.queue.len().checked_sub(1))
+        else {
+            return;
+        };
+        self.pull_queued(last);
+    }
+
+    /// Move the queued prompt at `index` of the visible session to the draft.
+    /// Return `true` when the prompt moved.
+    fn pull_queued(&mut self, index: usize) -> bool {
+        let Some(len) = self.visible().map(|session| session.queue.len()) else {
+            return false;
+        };
+        if index >= len {
+            return false;
+        }
+        if !self.composer().is_empty() {
+            self.say(CLEAR_DRAFT_FIRST.to_owned());
+            return false;
+        }
+        let Some((content, saved)) = self
+            .sessions
+            .visible_mut()
+            .and_then(|session| session.remove_queued(index))
+        else {
+            return false;
+        };
+        if let Some(draft) = saved {
+            self.edit_composer(|current, _| current.load_draft(draft));
+        } else {
+            let text: String = content
+                .into_iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect();
+            self.edit_composer(|current, _| current.replace_text(&text));
+        }
+        true
+    }
+
+    /// The rows of the queue in the live area of the visible session.
+    pub fn queue_rows(&self) -> Vec<String> {
+        let Some(session) = self.visible() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if let Some(sending) = session.sending_content() {
+            rows.push(format!("Sending: {}", turn::prompt_preview(sending)));
+        }
+        if session.queue_paused && !session.queue.is_empty() {
+            let text = match self
+                .keymap
+                .keys(Context::Composer, "prompt.send_now")
+                .last()
+            {
+                Some(key) => {
+                    let dot = if self.settings.ui.ascii { "-" } else { "·" };
+                    format!("Queue paused {dot} {} to send", key.label())
+                }
+                None => "Queue paused".to_owned(),
+            };
+            rows.push(text);
+        }
+        for (index, prompt) in session.queue.iter().take(3).enumerate() {
+            rows.push(format!(
+                "Queued {}: {}",
+                index + 1,
+                turn::prompt_preview(prompt)
+            ));
+        }
+        if session.queue.len() > 3 {
+            rows.push(format!("+{} more", session.queue.len() - 3));
+        }
+        rows
+    }
+
+    /// The footer hint of `prompt.send_now` while the visible session is busy.
+    pub fn send_now_hint(&self) -> Option<String> {
+        let session = self.visible().filter(|session| !session.is_starting())?;
+        if session.activity() == Activity::Idle {
+            return None;
+        }
+        let key = self
+            .keymap
+            .keys(Context::Composer, "prompt.send_now")
+            .last()?;
+        let effect = if self.abilities.steering {
+            "steer"
+        } else {
+            "interrupt and send"
+        };
+        Some(format!("{}: {effect}", key.label()))
+    }
+
+    /// The rows of the queue overlay for the current filter.
+    fn queue_overlay_rows(&self) -> Vec<QueueRow> {
+        let Some(session) = self.visible() else {
+            return Vec::new();
+        };
+        let filter = self.queue_overlay.filter.to_lowercase();
+        session
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, content)| QueueRow {
+                index,
+                text: format!("Queued {}: {}", index + 1, turn::prompt_preview(content)),
+            })
+            .filter(|row| filter.is_empty() || row.text.to_lowercase().contains(&filter))
+            .collect()
+    }
+
+    /// The queue overlay, while it is open.
+    pub fn queue_view(&self) -> Option<QueueView> {
+        (self.views.overlay() == Some(Overlay::Queue)).then(|| {
+            let rows = self.queue_overlay_rows();
+            let empty = self
+                .visible()
+                .is_none_or(|session| session.queue.is_empty());
+            QueueView {
+                filter: self.queue_overlay.filter.clone(),
+                selected: self
+                    .queue_overlay
+                    .selected
+                    .min(rows.len().saturating_sub(1)),
+                rows,
+                empty,
+            }
+        })
+    }
+
+    fn run_queue_overlay(&mut self, id: &str) {
+        let rows = self.queue_overlay_rows();
+        let last = rows.len().saturating_sub(1);
+        let selected = self.queue_overlay.selected.min(last);
+        match id {
+            "list.up" => self.queue_overlay.selected = selected.saturating_sub(1),
+            "list.down" => self.queue_overlay.selected = (selected + 1).min(last),
+            "list.page_up" => {
+                self.queue_overlay.selected = selected.saturating_sub(commands::PAGE);
+            }
+            "list.page_down" => {
+                self.queue_overlay.selected = (selected + commands::PAGE).min(last);
+            }
+            "list.first" => self.queue_overlay.selected = 0,
+            "list.last" => self.queue_overlay.selected = last,
+            "list.cancel" => {
+                self.views.close_focus();
+            }
+            "list.accept" => {
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                if self.pull_queued(row.index) {
+                    self.views.close_focus();
+                }
+            }
+            "queue.remove" => {
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                let target = row.index;
+                if let Some(visible) = self.sessions.visible_mut() {
+                    visible.remove_queued(target);
+                }
+                let remaining = self.queue_overlay_rows().len();
+                self.queue_overlay.selected = selected.min(remaining.saturating_sub(1));
+            }
+            "queue.move_up" => {
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                let target = row.index;
+                if target == 0 {
+                    return;
+                }
+                let moved = target - 1;
+                if let Some(visible) = self.sessions.visible_mut() {
+                    visible.swap_queued(target, moved);
+                }
+                let updated = self.queue_overlay_rows();
+                if let Some(pos) = updated.iter().position(|r| r.index == moved) {
+                    self.queue_overlay.selected = pos;
+                }
+            }
+            "queue.move_down" => {
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                let target = row.index;
+                let len = self.visible().map_or(0, |s| s.queue.len());
+                if target + 1 >= len {
+                    return;
+                }
+                let moved = target + 1;
+                if let Some(visible) = self.sessions.visible_mut() {
+                    visible.swap_queued(target, moved);
+                }
+                let updated = self.queue_overlay_rows();
+                if let Some(pos) = updated.iter().position(|r| r.index == moved) {
+                    self.queue_overlay.selected = pos;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `app.interrupt`: do the first step of the interrupt table that
     /// applies. The steps of the child view, the shell mode and the `!`
     /// command belong to later tasks.
@@ -2018,7 +2580,7 @@ impl State {
             return;
         }
         if session.interrupting {
-            self.footer_message = Some(WAITING_TO_STOP.to_owned());
+            self.say(WAITING_TO_STOP.to_owned());
             return;
         }
         let id = session.id.clone();
@@ -2982,28 +3544,13 @@ impl State {
                 .and_then(VecDeque::pop_front);
             let Some((category, value_text)) = next else {
                 self.pending_defaults.remove(session_id);
-                let queued = if let Some(session) = self.sessions.get_mut(session_id) {
-                    if session.setup == Setup::ApplyingDefaults {
-                        session.setup = Setup::Ready;
-                    }
-                    if session.activity() == Activity::Idle && !session.queue.is_empty() {
-                        Some(session.queue.remove(0))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some(content) = queued {
-                    let text = content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text(t) => Some(t.as_str()),
-                            _ => None,
-                        })
-                        .collect::<String>();
-                    self.send_prompt(session_id.clone(), content, text);
+                if let Some(session) = self.sessions.get_mut(session_id)
+                    && session.setup == Setup::ApplyingDefaults
+                {
+                    session.setup = Setup::Ready;
                 }
+                // The queue of the session now drains, as the capability `prompt-turn` states.
+                self.drain_ready_queue(session_id.clone());
                 return;
             };
             let Some(session) = self.sessions.get(session_id) else {
@@ -3369,4 +3916,19 @@ fn usable_suggestion(suggestion: &PromptContent) -> Option<String> {
         }
     }
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// The submitted-text summary of a queued prompt when it is sent later.
+fn submitted_text(content: &[ContentBlock], draft: Option<&Draft>) -> String {
+    if let Some(draft) = draft {
+        composer::remove_invisible(&draft.entry_text()).0
+    } else {
+        content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
 }
