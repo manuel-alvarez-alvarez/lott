@@ -7,7 +7,9 @@ use std::sync::Arc;
 use lott::cli::{self, Action, ResolvedTarget, UnknownAgent};
 use lott_core::catalog::{SelectedAgent, named_agent_command};
 use lott_core::settings::Clipboard;
-use lott_core::{EditorOutcome, HistoryEntry, HostPort, Note, Settings, State, WireTap};
+use lott_core::{
+    EditorOutcome, HistoryEntry, HostPort, Note, Settings, State, StatusContext, WireTap,
+};
 use lott_host::{
     Config, Environment, Host, NativeCopy, SharedLogFile, has_ssh, in_tmux, program_identity,
     write_native_clipboard,
@@ -159,6 +161,13 @@ fn main() -> ExitCode {
         Some(selected) => state.set_selected_agent(selected),
         None => state.open_agent_picker(),
     }
+    state.set_status_context(StatusContext {
+        config: loaded
+            .config
+            .file()
+            .map(|file| (file.path.clone(), file.path.exists())),
+        ..StatusContext::default()
+    });
 
     // 6. Take the terminal and run the UI.
     let host = Host::new(&env);

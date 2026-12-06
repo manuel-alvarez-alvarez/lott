@@ -81,6 +81,15 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
             frame.render_widget(block, area);
             if let Some(search) = state.history_search() {
                 draw_history_search(state, &search, inner, frame);
+            } else if overlay == Overlay::Status {
+                state.set_status_area(inner.width, inner.height);
+                let rows: Vec<Line> = state
+                    .status_rows()
+                    .into_iter()
+                    .skip(state.status_scroll())
+                    .map(Line::from)
+                    .collect();
+                frame.render_widget(Text::from(rows), inner);
             } else if let Some(palette) = state.palette() {
                 draw_palette(state, &palette, inner, frame);
             } else if let Some(help) = state.help() {
@@ -507,6 +516,7 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::TranscriptViewer => "Transcript",
         Overlay::HistorySearch => "History",
         Overlay::ProtocolLog => "Protocol log",
+        Overlay::Status => "Status",
         Overlay::Palette => "Commands",
         Overlay::Help => "Help",
         Overlay::AgentPicker => "Agents",

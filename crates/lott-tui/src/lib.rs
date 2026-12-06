@@ -16,11 +16,11 @@ use std::io;
 use std::sync::mpsc::Sender;
 
 use input::{Events, InputControl};
-use lott_core::EditorOutcome;
 use lott_core::settings::Clipboard;
 use lott_core::{
     AgentCommand, AgentLink, AgentPort, Event, Exit, HostPort, ModelCommand, Note, Settings, State,
 };
+use lott_core::{EditorOutcome, StatusContext};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 
@@ -84,6 +84,7 @@ pub fn run(
     let result = with_terminal(|terminal| {
         let (probes, early, decoder) = input::probe(program_status)?;
         terminal::enable_modes(&probes)?;
+        state.set_status_context(status_context(&state, &command, &probes));
         let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent, and starts none when the
         // agent picker opens first.
@@ -329,4 +330,24 @@ pub(crate) fn clear_for_redraw<B: Backend>(terminal: &mut Terminal<B>) -> Result
     terminal.backend_mut().clear_region(ClearType::All)?;
     terminal.swap_buffers();
     Ok(())
+}
+
+/// The facts of the status view that the terminal layer knows.
+fn status_context(
+    state: &State,
+    command: &Option<AgentCommand>,
+    probes: &ProbeResults,
+) -> StatusContext {
+    let mut context = state.status_context().clone();
+    context.command = command.clone();
+    context.terminal = [
+        (probes.extended_keyboard, "extended keyboard"),
+        (probes.synchronized_output, "synchronized output"),
+        (probes.program_status, "program status"),
+    ]
+    .into_iter()
+    .filter(|(found, _)| *found)
+    .map(|(_, name)| name.to_owned())
+    .collect();
+    context
 }

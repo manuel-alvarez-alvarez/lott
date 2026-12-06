@@ -482,6 +482,10 @@ fn shift_and_enter_with_the_protocol() {
         composer_lines(t) == vec!["a", "b"]
     });
 
+    // The agent saves its input after it read the request, so wait for its answer.
+    terminal.wait_until("the agent connects", |t| {
+        t.screen().contents().contains("Connected: Echo")
+    });
     terminal.press(CTRL_C);
     terminal.press(QUIT);
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);
@@ -586,6 +590,10 @@ fn paste_with_a_line_break() {
     terminal.press(b"\x1b[200~\x03\x03\x1b[201~");
     assert!(terminal.is_running());
 
+    // The agent saves its input after it read the request, so wait for its answer.
+    terminal.wait_until("the agent connects", |t| {
+        t.screen().contents().contains("Connected: PasteAgent")
+    });
     terminal.press(CTRL_C);
     terminal.press(QUIT);
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);

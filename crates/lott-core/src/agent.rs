@@ -208,6 +208,8 @@ pub enum AgentEvent {
     Failed(AgentFailure),
     /// A change of the sessions.
     Session(SessionEvent),
+    /// What the agent reported about itself. It comes before `Connected`.
+    Handshake(crate::status::HandshakeInfo),
     /// What the agent can do and how to log in. It comes before `Connected`.
     Abilities {
         abilities: Abilities,

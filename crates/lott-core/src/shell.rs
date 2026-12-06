@@ -25,6 +25,8 @@ pub enum Overlay {
     HistorySearch,
     /// The protocol log of `diagnostics`.
     ProtocolLog,
+    /// The status view of `diagnostics`.
+    Status,
     /// The command palette of `commands`.
     Palette,
     /// The help of `commands`.
@@ -38,7 +40,7 @@ impl Overlay {
     pub fn context(self) -> Context {
         match self {
             Overlay::SessionList => Context::Sessions,
-            Overlay::TranscriptViewer | Overlay::ProtocolLog => Context::Viewer,
+            Overlay::TranscriptViewer | Overlay::ProtocolLog | Overlay::Status => Context::Viewer,
             Overlay::HistorySearch | Overlay::Palette | Overlay::Help | Overlay::AgentPicker => {
                 Context::List
             }

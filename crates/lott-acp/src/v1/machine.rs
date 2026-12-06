@@ -16,7 +16,8 @@ use lott_core::model::{
     ToolContent, TurnError,
 };
 use lott_core::{
-    Abilities, AgentEvent, AuthKind, AuthMethod, ModelCommand, OptionValue, StoredSession,
+    Abilities, AgentEvent, AuthKind, AuthMethod, HandshakeInfo, ModelCommand, OptionValue,
+    StoredSession,
 };
 use serde_json::{Value, json};
 
@@ -581,6 +582,12 @@ impl Machine {
         let name = info
             .and_then(|info| string(info, "title").or_else(|| string(info, "name")))
             .unwrap_or_else(|| self.program.clone());
+        self.event(AgentEvent::Handshake(HandshakeInfo {
+            protocol: 1,
+            name: info.and_then(|info| string(info, "name")),
+            title: info.and_then(|info| string(info, "title")),
+            version: info.and_then(|info| string(info, "version")),
+        }));
         self.event(AgentEvent::Abilities {
             abilities: self.abilities.clone(),
             auth_methods: self.auth_methods.clone(),

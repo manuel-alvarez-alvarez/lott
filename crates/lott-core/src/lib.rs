@@ -16,6 +16,7 @@ pub mod model;
 pub mod safety;
 pub mod settings;
 pub mod shell;
+mod status;
 pub mod turn;
 mod vim_keys;
 
@@ -45,6 +46,7 @@ use model::{
 };
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
+pub use status::{HandshakeInfo, StatusContext};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
@@ -192,6 +194,12 @@ pub struct State {
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
     protocol_log: ProtocolLog,
+    status_context: StatusContext,
+    /// The first line of the status view that shows.
+    status_scroll: usize,
+    /// The columns and rows that the last draw gave to the status lines.
+    status_area: std::cell::Cell<(u16, u16)>,
+    handshake: Option<HandshakeInfo>,
     pending_copy: Option<CopyRequest>,
     reload_requested: bool,
     /// Session notes emitted before the first live session opened.
@@ -465,6 +473,14 @@ impl State {
                         session.timeline.push(model::Item::Note(note));
                     }
                 }
+            }
+            AgentEvent::Handshake(info) => {
+                self.handshake = Some(HandshakeInfo {
+                    name: info.name.as_deref().map(safe_text),
+                    title: info.title.as_deref().map(safe_text),
+                    version: info.version.as_deref().map(safe_text),
+                    ..info
+                });
             }
             AgentEvent::Abilities {
                 abilities,
@@ -1001,6 +1017,7 @@ impl State {
         }
         // The new agent tells these again in its handshake.
         self.abilities = Abilities::default();
+        self.handshake = None;
         self.auth_methods.clear();
         self.requests.clear();
         self.login_needed = false;
@@ -1051,6 +1068,10 @@ impl State {
                     self.views.open_overlay(Overlay::ProtocolLog);
                 }
             }
+            "app.status" => {
+                self.status_scroll = 0;
+                self.views.open_overlay(Overlay::Status);
+            }
             "config.reload" => {
                 self.reload_requested = true;
             }
@@ -1071,6 +1092,16 @@ impl State {
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
                 self.close_overlay();
             }
+            "view.close" if self.focus() == Focus::Overlay(Overlay::Status) => {
+                self.views.close_focus();
+            }
+            "view.copy_item" if self.focus() == Focus::Overlay(Overlay::Status) => {
+                self.pending_copy = Some(CopyRequest {
+                    text: self.status_lines().join("\n"),
+                    label: "Copied the status".to_owned(),
+                });
+            }
+            id if self.focus() == Focus::Overlay(Overlay::Status) => self.run_status(id),
             id if self.focus() == Focus::Overlay(Overlay::ProtocolLog) => {
                 self.run_protocol_log(id);
             }
@@ -1765,6 +1796,39 @@ impl State {
         &self.stored_sessions
     }
 
+    /// Give the facts of the status view that the host layer knows.
+    pub fn set_status_context(&mut self, context: StatusContext) {
+        self.status_context = context;
+    }
+
+    /// The facts of the status view that the host layer gave.
+    pub fn status_context(&self) -> &StatusContext {
+        &self.status_context
+    }
+
+    /// The lines of the status view for the state now.
+    pub fn status_lines(&self) -> Vec<String> {
+        let visible = self.sessions.visible();
+        let id = visible
+            .filter(|session| !session.is_starting())
+            .map(|s| &s.id);
+        let directory = id
+            .and_then(|id| self.sessions.working_directory(id))
+            .unwrap_or(&self.directory);
+        let additional = id.map_or(&[][..], |id| self.sessions.additional_directories(id));
+        status::lines(&status::StatusInput {
+            context: &self.status_context,
+            handshake: self.handshake.as_ref(),
+            abilities: &self.abilities,
+            auth_methods: self.auth_methods.iter().map(|m| m.name.as_str()).collect(),
+            session: id.map(|id| id.0.as_str()),
+            directory,
+            additional_directories: additional,
+            live_sessions: self.sessions.live().count(),
+            ascii: self.settings.ui.ascii,
+        })
+    }
+
     /// The protocol log and its view state.
     pub fn protocol_log(&self) -> &ProtocolLog {
         &self.protocol_log
@@ -1835,6 +1899,57 @@ impl State {
     fn protocol_log_viewport_rows(&self) -> usize {
         // Reserve composer (3), footer (1), and protocol log header (1) row.
         usize::from(self.screen.rows.saturating_sub(5)).max(1)
+    }
+
+    /// A key of the status view. Only the scroll actions have an effect.
+    fn run_status(&mut self, id: &str) {
+        let (_, viewport) = self.status_area();
+        let viewport = usize::from(viewport);
+        let last = self.status_rows().len().saturating_sub(viewport);
+        let half = (viewport / 2).max(1);
+        let scroll = self.status_scroll.min(last);
+        self.status_scroll = match id {
+            "view.up" => scroll.saturating_sub(1),
+            "view.down" => (scroll + 1).min(last),
+            "view.half_up" => scroll.saturating_sub(half),
+            "view.half_down" => (scroll + half).min(last),
+            "view.top" => 0,
+            "view.bottom" => last,
+            _ => scroll,
+        };
+    }
+
+    /// The columns and rows of the status lines at the last draw. Before a
+    /// draw, the screen size less the border, the composer and the footer.
+    fn status_area(&self) -> (u16, u16) {
+        match self.status_area.get() {
+            (0, _) | (_, 0) => (
+                self.screen.columns.saturating_sub(2).max(1),
+                self.screen.rows.saturating_sub(6).max(1),
+            ),
+            area => area,
+        }
+    }
+
+    /// The rows that the draw gives to the status lines: the lines, wrapped.
+    pub fn status_rows(&self) -> Vec<String> {
+        let (columns, _) = self.status_area();
+        self.status_lines()
+            .iter()
+            .flat_map(|line| safety::wrap_to_width(line, usize::from(columns)))
+            .collect()
+    }
+
+    /// The draw tells the size of the area of the status lines.
+    pub fn set_status_area(&self, columns: u16, rows: u16) {
+        self.status_area.set((columns, rows));
+    }
+
+    /// The first row of the status view that shows, kept in the range.
+    pub fn status_scroll(&self) -> usize {
+        let (_, rows) = self.status_area();
+        let last = self.status_rows().len().saturating_sub(usize::from(rows));
+        self.status_scroll.min(last)
     }
 
     fn run_protocol_log(&mut self, id: &str) {

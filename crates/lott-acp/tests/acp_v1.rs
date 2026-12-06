@@ -62,6 +62,9 @@ fn main() -> ExitCode {
         no_session_load_without_the_capability,
         session_fork_with_the_capability,
         a_capability_of_the_wrong_type_is_absent,
+        the_status_has_not_reported_without_agent_information,
+        the_status_has_no_capability_without_agent_capabilities,
+        the_status_shows_session_load_from_the_initialize_result,
         an_empty_object_is_a_present_capability,
         no_resource_block_without_embedded_context,
         new_session_params_have_cwd_and_mcp_servers,
@@ -675,6 +678,41 @@ fn session_fork_with_the_capability() {
         harness.last("session/fork")["params"],
         json!({ "sessionId": "s1", "cwd": CWD, "mcpServers": [] })
     );
+}
+
+// Status view of the `initialize` result
+
+// Scenario: diagnostics > Status values that are not known > Agent without agent information
+fn the_status_has_not_reported_without_agent_information() {
+    let harness = Harness::with_result(json!({ "protocolVersion": 1 }));
+    let lines = harness.state.status_lines();
+    for line in [
+        "Agent: not reported",
+        "Agent version: not reported",
+        "Auth methods: none",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{line}: {lines:?}");
+    }
+}
+
+// Scenario: diagnostics > Capability lines of the status view > Agent with the base of the protocol
+fn the_status_has_no_capability_without_agent_capabilities() {
+    let harness = Harness::with_result(json!({ "protocolVersion": 1 }));
+    let lines = harness.state.status_lines();
+    let at = lines.iter().position(|l| l == "Capabilities").unwrap();
+    assert_eq!(lines.len() - at - 1, 13, "{lines:?}");
+    assert!(
+        lines[at + 1..].iter().all(|l| l.ends_with(": no")),
+        "{lines:?}"
+    );
+}
+
+// Scenario: diagnostics > Capability lines of the status view > Agent that can load sessions
+fn the_status_shows_session_load_from_the_initialize_result() {
+    let harness = Harness::agent(json!({ "loadSession": true }));
+    let lines = harness.state.status_lines();
+    assert!(lines.iter().any(|l| l == "session/load: yes"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "session/resume: no"), "{lines:?}");
 }
 
 // Tolerant capability values
