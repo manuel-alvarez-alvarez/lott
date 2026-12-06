@@ -88,6 +88,7 @@ It ignores merge commits. It fails a `fixup!` or `squash!` commit.
 The workflow `.github/workflows/check.yml` runs `just check` on Linux and macOS.
 It runs on each pull request and on each push to `main`.
 It installs the tools that `mise.toml` names, and the Rust toolchain that `rust-toolchain.toml` pins.
+Checkout initializes Git with SHA-256 to match the remote repository.
 Each outside action in the workflow is pinned to one commit.
 
 Each pull request uses `.github/pull_request_template.md`.

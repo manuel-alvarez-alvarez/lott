@@ -2,7 +2,7 @@
 // The vulnerability check has no test here, because it needs the advisory database.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
@@ -255,4 +255,22 @@ describe("cargo checks", () => {
   test("test fails on a failed test", () => {
     fails(crate("#[test]\nfn broken() {\n    panic!();\n}\n"), "test", /broken/);
   });
+});
+
+// Scenario: ci-checkout > Compatible checkout object format > Fetch SHA-256 history
+test("CI checkout fetches SHA-256 history", () => {
+  const workflow = readFileSync(join(repository, ".github/workflows/check.yml"), "utf8");
+  const checkout = workflow.split("- name: Check out the repository")[1].split("- name:")[0];
+  const format = checkout.match(/GIT_DEFAULT_HASH: (\w+)/)?.[1] ?? "sha1";
+  const remote = fixture();
+  succeed(remote, "git", "init", "--quiet", "--object-format=sha256", "--initial-branch=main");
+  succeed(remote, "git", "commit", "--quiet", "--allow-empty", "-m", "test: add history");
+  const client = fixture();
+  const initialized = spawnSync("git", ["init", "--quiet"], {
+    cwd: client, env: { ...env, GIT_DEFAULT_HASH: format }, encoding: "utf8",
+  });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  succeed(client, "git", "fetch", remote, "main");
+  assert.equal(run(client, "git", "rev-parse", "FETCH_HEAD").output,
+    run(remote, "git", "rev-parse", "HEAD").output);
 });
