@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 agent-client-protocol = "5.6.1"
 futures = "0.3.31"
+jiff = "1.1"
 lott-core.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
 
@@ -19,6 +20,11 @@ tempfile = "3"
 # This test has its own `main`, because its binary is also the fake agent.
 [[test]]
 name = "acp_v1"
+harness = false
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "diagnostics"
 harness = false
 
 [lints]

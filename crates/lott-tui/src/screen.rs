@@ -1,8 +1,11 @@
 //! The view. It reads the state and does not change it.
 
 use lott_core::composer;
+use lott_core::diagnostics::LogSection;
 use lott_core::model::{Activity, Plan, Session};
-use lott_core::safety::{DisplayOptions, truncate_to_width, truncate_to_width_ellipsis};
+use lott_core::safety::{
+    DisplayOptions, display_width, truncate_to_width, truncate_to_width_ellipsis,
+};
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{AgentFailure, Connection, HistorySearchView, Note, NoteLevel, State};
@@ -60,11 +63,15 @@ pub fn view(state: &State, frame: &mut Frame) {
     if let Some(overlay) = state.views().overlay() {
         let area = regions.overlay();
         frame.render_widget(Clear, area);
-        let block = Block::bordered().title(overlay_title(overlay));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if let Some(search) = state.history_search() {
-            draw_history_search(state, &search, inner, frame);
+        if overlay == Overlay::ProtocolLog {
+            draw_protocol_log(state, area, frame);
+        } else {
+            let block = Block::bordered().title(overlay_title(overlay));
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            if let Some(search) = state.history_search() {
+                draw_history_search(state, &search, inner, frame);
+            }
         }
     } else if let Some(dialog) = state.views().dialog() {
         // A dialog waits under an open overlay.
@@ -83,7 +90,8 @@ pub fn view(state: &State, frame: &mut Frame) {
     if state.quit_hint() {
         frame.render_widget(Line::from(QUIT_HINT), regions.footer);
     } else if let Some(message) = state.footer_message() {
-        frame.render_widget(Line::from(message), regions.footer);
+        let text = truncate_to_width(message, usize::from(regions.footer.width));
+        frame.render_widget(Line::from(text), regions.footer);
     }
 }
 
@@ -227,6 +235,73 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::SessionList => "Sessions",
         Overlay::TranscriptViewer => "Transcript",
         Overlay::HistorySearch => "History",
+        Overlay::ProtocolLog => "Protocol log",
+    }
+}
+
+/// Draw the protocol log overlay across the full overlay width (so narrow 40-col
+/// rows keep all 40 columns without side borders).
+fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let log = state.protocol_log();
+    let ascii = state.settings().ui.ascii;
+    let sep = if ascii { "-" } else { "·" };
+    let header = truncate_to_width(
+        &format!("Protocol log {sep} {}", log.section().title()),
+        usize::from(area.width),
+    );
+    frame.render_widget(
+        Line::from(header).bold(),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+
+    let searching = log.is_searching() && area.height >= 2;
+    let search_rows = u16::from(searching);
+    let body_height = area.height.saturating_sub(1 + search_rows);
+
+    if body_height > 0 {
+        let body_area = Rect::new(area.x, area.y + 1, area.width, body_height);
+        let visible = log.visible_rows(area.width, usize::from(body_height), ascii);
+        if visible.is_empty() {
+            let empty = match log.section() {
+                LogSection::Messages => "No messages",
+                LogSection::ErrorOutput => "No error output",
+            };
+            frame.render_widget(
+                Line::from(truncate_to_width(empty, usize::from(area.width))).dim(),
+                Rect::new(body_area.x, body_area.y, body_area.width, 1),
+            );
+        } else {
+            let lines: Vec<Line> = visible
+                .into_iter()
+                .map(|row| {
+                    let line = Line::from(row.text);
+                    if row.selected {
+                        line.reversed()
+                    } else if row.is_detail {
+                        line.dim()
+                    } else {
+                        line
+                    }
+                })
+                .collect();
+            frame.render_widget(Text::from(lines), body_area);
+        }
+    }
+
+    if searching {
+        let search_y = area.y + area.height - 1;
+        let prompt = format!("/{}", log.search_input());
+        let shown = truncate_to_width(&prompt, usize::from(area.width));
+        frame.render_widget(
+            Line::from(shown.clone()),
+            Rect::new(area.x, search_y, area.width, 1),
+        );
+        let col = display_width(&shown).min(usize::from(area.width.saturating_sub(1)));
+        let x = area.x + u16::try_from(col).unwrap_or(0);
+        frame.set_cursor_position(Position::new(x, search_y));
     }
 }
 
@@ -258,10 +333,16 @@ fn start_view(state: &State) -> Text<'_> {
     if let Connection::Connected { .. } = state.connection() {
         text.lines.push(Line::from("Starting session"));
     }
-    if !state.notes().is_empty() {
+    if !state.notes().is_empty() || !state.pending_session_notes().is_empty() {
         text.lines.push(Line::default());
     }
     text.lines.extend(state.notes().iter().map(note));
+    text.lines.extend(
+        state
+            .pending_session_notes()
+            .iter()
+            .map(|n| Line::from(format!("Warning: {}", n.text)).yellow()),
+    );
     text
 }
 

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use agent_client_protocol::ErrorCode;
+use lott_core::diagnostics::{Direction, EntryKind, IgnoreReason, ResponseOutcome, WireItem};
 use lott_core::model::{
     ChildState, CompactionStatus, CompactionUpdate, ConfigOption, ConfigValue, ContentBlock,
     ContextUse, Cost, Field, MessageKind, Notice, PendingRequest, Plan, PromptContent, PromptId,
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 
 use super::read::{self, Object, has_object, is_true, keep, list, object, patch, string, text};
 use super::write::{self, code};
+use crate::local_clock;
 
 /// The footer message after the agent did not take a send-now prompt.
 const NOT_TAKEN: &str = "The agent did not take the message";
@@ -47,8 +49,8 @@ pub struct Machine {
     program: String,
     next_id: u64,
     connected: bool,
-    /// The requests of `lott` that wait for a response, by ID.
-    pending: HashMap<u64, Pending>,
+    /// The requests of `lott` that wait for a response, by ID, with their method name.
+    pending: HashMap<u64, (String, Pending)>,
     /// The pending requests that `lott` cancelled with `$/cancel_request`.
     cancelled: HashSet<u64>,
     abilities: Abilities,
@@ -58,6 +60,8 @@ pub struct Machine {
     /// The requests of the agent that wait for the user, in their order.
     waiting: Vec<Waiting>,
     out: Vec<Output>,
+    /// The wire items recorded since the last [`Machine::take_wire`] call.
+    wire: Vec<WireItem>,
     /// The message in work lost a part.
     flawed: bool,
 }
@@ -149,6 +153,7 @@ struct Waiting {
     /// The `id` of the request, as the agent wrote it.
     raw: Value,
     id: RequestId,
+    method: String,
     session: Option<SessionId>,
     kind: WaitingKind,
 }
@@ -174,8 +179,14 @@ impl Machine {
             sessions: HashMap::new(),
             waiting: Vec::new(),
             out: Vec::new(),
+            wire: Vec::new(),
             flawed: false,
         }
+    }
+
+    /// Take the wire items recorded since the previous call, in chronological order.
+    pub fn take_wire(&mut self) -> Vec<WireItem> {
+        std::mem::take(&mut self.wire)
     }
 
     /// Start the handshake: the `initialize` request.
@@ -187,9 +198,28 @@ impl Machine {
     /// Apply one line of the agent output.
     pub fn receive(&mut self, line: &str) -> Vec<Output> {
         self.flawed = false;
-        if !self.message(line) || self.flawed {
+        let wire_pos = self.wire.len();
+        let time = SystemTime::now();
+        let received = self.message(line);
+        let ignored = received
+            .ignored
+            .or_else(|| self.flawed.then_some(IgnoreReason::ItemDropped));
+        if ignored.is_some() {
             self.out.push(Output::Ignored(line.to_owned()));
         }
+        let item = WireItem::Message {
+            time,
+            local_time: local_clock(time),
+            direction: Direction::Receive,
+            kind: received.kind,
+            method: received.method,
+            session_update: received.session_update,
+            request_id: received.request_id,
+            size: line.len(),
+            text: received.text,
+            ignored,
+        };
+        self.wire.insert(wire_pos, item);
         self.take()
     }
 
@@ -206,13 +236,24 @@ impl Machine {
         std::mem::take(&mut self.out)
     }
 
-    /// Apply one message. Return `false` when `lott` ignores it.
-    fn message(&mut self, line: &str) -> bool {
-        let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
-            return false;
+    /// Apply one message and return its parsed wire metadata and ignore reason.
+    fn message(&mut self, line: &str) -> Received {
+        let invalid = || Received {
+            kind: EntryKind::InvalidLine,
+            method: None,
+            session_update: None,
+            request_id: None,
+            text: line.to_owned(),
+            ignored: Some(IgnoreReason::InvalidLine),
+        };
+        let Ok(mut root) = serde_json::from_str::<Value>(line) else {
+            return invalid();
+        };
+        let Some(message) = root.as_object() else {
+            return invalid();
         };
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return false;
+            return invalid();
         }
         let params = match message.get("params") {
             None | Some(Value::Null) => None,
@@ -220,50 +261,151 @@ impl Machine {
         };
         match (message.get("method"), message.get("id")) {
             (Some(Value::String(method)), Some(id @ (Value::Number(_) | Value::String(_)))) => {
+                let method_name = method.clone();
+                let req_id = id_text(id);
                 self.agent_request(id.clone(), method, params);
-                true
+                Received {
+                    kind: EntryKind::Request,
+                    method: Some(method_name),
+                    session_update: None,
+                    request_id: req_id,
+                    text: line.to_owned(),
+                    ignored: None,
+                }
             }
-            (Some(Value::String(method)), None) => self.notification(method, params),
+            (Some(Value::String(method)), None) => {
+                let method_name = method.clone();
+                let session_update = (method == "session/update").then(|| {
+                    params
+                        .and_then(Value::as_object)
+                        .and_then(|p| object(p, "update"))
+                        .and_then(|u| string(u, "sessionUpdate"))
+                });
+                let ignored = self.notification(method, params);
+                Received {
+                    kind: EntryKind::Notification,
+                    method: Some(method_name),
+                    session_update: session_update.flatten(),
+                    request_id: None,
+                    text: line.to_owned(),
+                    ignored,
+                }
+            }
             (None, Some(id)) if message.contains_key("result") || message.contains_key("error") => {
+                let req_id = id_text(id);
                 let outcome = match message.get("error") {
                     Some(error) => Err(read::error(error)),
                     None => Ok(message.get("result").unwrap_or(&Value::Null)),
                 };
-                self.response(id, outcome)
+                let kind = EntryKind::Response(match &outcome {
+                    Ok(_) => ResponseOutcome::Ok,
+                    Err(error) => ResponseOutcome::Error(error.code),
+                });
+                let is_ok = outcome.is_ok();
+                let (method, ignored) = self.response(id, outcome);
+                let text = if method.as_deref() == Some("initialize")
+                    && is_ok
+                    && redact_initialize_response(&mut root)
+                {
+                    root.to_string()
+                } else {
+                    line.to_owned()
+                };
+                Received {
+                    kind,
+                    method,
+                    session_update: None,
+                    request_id: req_id,
+                    text,
+                    ignored,
+                }
             }
-            _ => false,
+            _ => invalid(),
         }
     }
 
     // The messages that `lott` sends.
 
+    fn record_sent(
+        &mut self,
+        kind: EntryKind,
+        method: Option<String>,
+        request_id: Option<String>,
+        line: &str,
+    ) {
+        let time = SystemTime::now();
+        self.wire.push(WireItem::Message {
+            time,
+            local_time: local_clock(time),
+            direction: Direction::Send,
+            kind,
+            method,
+            session_update: None,
+            request_id,
+            size: line.len(),
+            text: line.to_owned(),
+            ignored: None,
+        });
+    }
+
     fn request(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.out.push(Output::Line(line.to_string()));
-        self.pending.insert(id, pending);
+        let line =
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        self.record_sent(
+            EntryKind::Request,
+            Some(method.to_owned()),
+            Some(id.to_string()),
+            &line,
+        );
+        self.out.push(Output::Line(line));
+        self.pending.insert(id, (method.to_owned(), pending));
         id
     }
 
     fn notify(&mut self, method: &str, params: Value) {
-        let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        self.out.push(Output::Line(line.to_string()));
+        let line = json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string();
+        self.record_sent(
+            EntryKind::Notification,
+            Some(method.to_owned()),
+            None,
+            &line,
+        );
+        self.out.push(Output::Line(line));
     }
 
-    fn respond(&mut self, id: &Value, result: Value) {
-        let line = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        self.out.push(Output::Line(line.to_string()));
+    fn respond(&mut self, id: &Value, method: Option<&str>, result: Value) {
+        let line = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+        self.record_sent(
+            EntryKind::Response(ResponseOutcome::Ok),
+            method.map(str::to_owned),
+            id_text(id),
+            &line,
+        );
+        self.out.push(Output::Line(line));
     }
 
-    fn respond_error(&mut self, id: &Value, error: ErrorCode, data: Option<Value>) {
+    fn respond_error(
+        &mut self,
+        id: &Value,
+        method: Option<&str>,
+        error: ErrorCode,
+        data: Option<Value>,
+    ) {
         let code = code(error);
         let mut error = json!({ "code": code, "message": write::error_name(code) });
         if let Some(data) = data {
             error["data"] = data;
         }
-        let line = json!({ "jsonrpc": "2.0", "id": id, "error": error });
-        self.out.push(Output::Line(line.to_string()));
+        let line = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
+        self.record_sent(
+            EntryKind::Response(ResponseOutcome::Error(code)),
+            method.map(str::to_owned),
+            id_text(id),
+            &line,
+        );
+        self.out.push(Output::Line(line));
     }
 
     fn event(&mut self, event: AgentEvent) {
@@ -303,9 +445,15 @@ impl Machine {
 
     // The responses to the requests of `lott`.
 
-    fn response(&mut self, id: &Value, outcome: Result<&Value, TurnError>) -> bool {
-        let Some((id, pending)) = id.as_u64().and_then(|id| self.pending.remove_entry(&id)) else {
-            return false;
+    fn response(
+        &mut self,
+        id: &Value,
+        outcome: Result<&Value, TurnError>,
+    ) -> (Option<String>, Option<IgnoreReason>) {
+        let Some((id, (method, pending))) =
+            id.as_u64().and_then(|id| self.pending.remove_entry(&id))
+        else {
+            return (None, Some(IgnoreReason::UnknownResponse));
         };
         let cancelled = self.cancelled.remove(&id);
         // A response for a session that is no longer live changes no state.
@@ -313,57 +461,74 @@ impl Machine {
             .owner()
             .is_some_and(|session| !self.sessions.contains_key(session))
         {
-            return false;
+            return (Some(method), Some(IgnoreReason::UnknownResponse));
         }
         // The error -32800 to a request that `lott` cancelled is no error.
         if cancelled
             && matches!(&outcome, Err(error) if error.code == code(ErrorCode::REQUEST_CANCELLED))
         {
-            return true;
+            return (Some(method), None);
         }
-        match pending {
-            Pending::Initialize => self.handshake(outcome),
-            Pending::Setup { cwd, additional } => self.setup(outcome, cwd, additional),
-            Pending::Open(session) => return self.opened(&session, outcome),
-            Pending::Prompt(session) => return self.turn_end(&session, outcome),
+        let applied = match pending {
+            Pending::Initialize => {
+                self.handshake(outcome);
+                true
+            }
+            Pending::Setup { cwd, additional } => {
+                self.setup(outcome, cwd, additional);
+                true
+            }
+            Pending::Open(session) => self.opened(&session, outcome),
+            Pending::Prompt(session) => self.turn_end(&session, outcome),
             Pending::Steering {
                 session,
                 prompt,
                 content,
-            } => return self.steering(&session, prompt, content, outcome),
-            Pending::SetOption(session) => match outcome {
-                Ok(result) => {
-                    if let Some(options) = result.get("configOptions") {
-                        let options = self.options(options).unwrap_or_default();
-                        self.replace_options(&session, options);
+            } => self.steering(&session, prompt, content, outcome),
+            Pending::SetOption(session) => {
+                match outcome {
+                    Ok(result) => {
+                        if let Some(options) = result.get("configOptions") {
+                            let options = self.options(options).unwrap_or_default();
+                            self.replace_options(&session, options);
+                        }
                     }
+                    Err(error) => self.failed(&error),
                 }
-                Err(error) => self.failed(&error),
-            },
-            Pending::SetMode { session, mode } => match outcome {
-                Ok(_) => {
-                    if let Some(modes) = self
-                        .sessions
-                        .get_mut(&session)
-                        .and_then(|known| known.modes.as_mut())
-                    {
-                        modes.current = mode;
+                true
+            }
+            Pending::SetMode { session, mode } => {
+                match outcome {
+                    Ok(_) => {
+                        if let Some(modes) = self
+                            .sessions
+                            .get_mut(&session)
+                            .and_then(|known| known.modes.as_mut())
+                        {
+                            modes.current = mode;
+                        }
+                        self.mode_option(&session);
                     }
-                    self.mode_option(&session);
+                    Err(error) => self.failed(&error),
                 }
-                Err(error) => self.failed(&error),
-            },
-            Pending::List => match outcome {
-                Ok(result) => self.list(result),
-                Err(error) => self.failed(&error),
-            },
+                true
+            }
+            Pending::List => {
+                match outcome {
+                    Ok(result) => self.list(result),
+                    Err(error) => self.failed(&error),
+                }
+                true
+            }
             Pending::Authenticate | Pending::OfSession(_) | Pending::Other => {
                 if let Err(error) = outcome {
                     self.failed(&error);
                 }
+                true
             }
-        }
-        true
+        };
+        let reason = (!applied).then_some(IgnoreReason::UnknownResponse);
+        (Some(method), reason)
     }
 
     /// Show the error of a request.
@@ -784,7 +949,7 @@ impl Machine {
                 let ids: Vec<u64> = self
                     .pending
                     .iter()
-                    .filter(|(_, pending)| matches!(pending, Pending::Authenticate))
+                    .filter(|(_, (_, pending))| matches!(pending, Pending::Authenticate))
                     .map(|(id, _)| *id)
                     .collect();
                 for id in ids {
@@ -968,7 +1133,7 @@ impl Machine {
     /// Answer the waiting request at `index` and remove it.
     fn answer(&mut self, index: usize, result: Value) {
         let waiting = self.waiting.remove(index);
-        self.respond(&waiting.raw, result);
+        self.respond(&waiting.raw, Some(&waiting.method), result);
         match waiting.session {
             Some(session) => self.update(&session, SessionUpdate::RequestEnded(waiting.id)),
             None => self.event(AgentEvent::RequestEnded(waiting.id)),
@@ -985,14 +1150,19 @@ impl Machine {
             _ => Err(ErrorCode::METHOD_NOT_FOUND),
         };
         if let Err(error) = done {
-            self.respond_error(&id, error, None);
+            self.respond_error(&id, Some(method), error, None);
         }
     }
 
     /// The error for a session that `lott` does not know.
-    fn unknown_session(&mut self, id: &Value, session: &str) -> Result<(), ErrorCode> {
+    fn unknown_session(
+        &mut self,
+        id: &Value,
+        method: &str,
+        session: &str,
+    ) -> Result<(), ErrorCode> {
         let data = json!({ "sessionId": session });
-        self.respond_error(id, ErrorCode::RESOURCE_NOT_FOUND, Some(data));
+        self.respond_error(id, Some(method), ErrorCode::RESOURCE_NOT_FOUND, Some(data));
         Ok(())
     }
 
@@ -1008,7 +1178,7 @@ impl Machine {
             .ok_or(invalid)?;
         let session = SessionId::from(session);
         if !self.sessions.contains_key(&session) {
-            return self.unknown_session(id, &session.0);
+            return self.unknown_session(id, "session/request_permission", &session.0);
         }
         let mut flawed = false;
         let options =
@@ -1019,6 +1189,7 @@ impl Machine {
         self.waiting.push(Waiting {
             raw: id.clone(),
             id: request.clone(),
+            method: "session/request_permission".to_owned(),
             session: Some(session.clone()),
             kind: WaitingKind::Permission {
                 options: options.iter().map(|o| o.id.clone()).collect(),
@@ -1067,12 +1238,13 @@ impl Machine {
         if let Some(session) = &session
             && !self.sessions.contains_key(session)
         {
-            return self.unknown_session(id, &session.0);
+            return self.unknown_session(id, "elicitation/create", &session.0);
         }
         let request = RequestId(id.to_string());
         self.waiting.push(Waiting {
             raw: id.clone(),
             id: request.clone(),
+            method: "elicitation/create".to_owned(),
             session: session.clone(),
             kind: WaitingKind::Question { elicitation },
         });
@@ -1094,54 +1266,57 @@ impl Machine {
 
     // The notifications of the agent.
 
-    /// Apply a notification. Return `false` when `lott` ignores it.
-    fn notification(&mut self, method: &str, params: Option<&Value>) -> bool {
+    /// Apply a notification. Return `Some(reason)` when `lott` ignores it.
+    fn notification(&mut self, method: &str, params: Option<&Value>) -> Option<IgnoreReason> {
         let params = params.and_then(Value::as_object);
         match method {
-            "session/update" => params.is_some_and(|params| self.session_update(params)),
+            "session/update" => match params {
+                Some(params) => self.session_update(params),
+                None => Some(IgnoreReason::Malformed),
+            },
             "elicitation/complete" => {
                 let Some(elicitation) = params.and_then(|p| string(p, "elicitationId")) else {
-                    return false;
+                    return Some(IgnoreReason::Malformed);
                 };
                 let Some(waiting) = self.waiting.iter().find(|w| {
                     matches!(&w.kind, WaitingKind::Question { elicitation: Some(e) } if *e == elicitation)
                 }) else {
-                    return false;
+                    return Some(IgnoreReason::UnknownRequest);
                 };
                 let (id, session) = (waiting.id.clone(), waiting.session.clone());
                 match session {
                     Some(session) => self.update(&session, SessionUpdate::QuestionComplete(id)),
                     None => self.event(AgentEvent::QuestionComplete(id)),
                 }
-                true
+                None
             }
             "$/cancel_request" => {
                 let Some(request) = params.and_then(|p| p.get("requestId")) else {
-                    return false;
+                    return Some(IgnoreReason::Malformed);
                 };
                 if !self.waiting.iter().any(|w| w.raw == *request) {
-                    return false;
+                    return Some(IgnoreReason::UnknownRequest);
                 }
                 let request = request.clone();
                 self.cancel_waiting(|waiting| waiting.raw == request);
-                true
+                None
             }
-            _ => false,
+            _ => Some(IgnoreReason::UnknownNotification),
         }
     }
 
-    /// Apply a `session/update`. Return `false` when `lott` ignores it.
-    fn session_update(&mut self, params: &Object) -> bool {
+    /// Apply a `session/update`. Return `Some(reason)` when `lott` ignores it.
+    fn session_update(&mut self, params: &Object) -> Option<IgnoreReason> {
         let (Some(session), Some(update)) = (string(params, "sessionId"), object(params, "update"))
         else {
-            return false;
+            return Some(IgnoreReason::Malformed);
         };
         let session = SessionId::from(session);
         if !self.sessions.contains_key(&session) {
-            return false;
+            return Some(IgnoreReason::UnknownSession);
         }
         let Some(kind) = string(update, "sessionUpdate") else {
-            return false;
+            return Some(IgnoreReason::Malformed);
         };
         let mut flawed = false;
         let block = |flawed: &mut bool| {
@@ -1165,7 +1340,7 @@ impl Machine {
                 })
             }
             "tool_call" | "tool_call_update" => {
-                return self.tool_call(&session, update);
+                return (!self.tool_call(&session, update)).then_some(IgnoreReason::Malformed);
             }
             "plan" => update
                 .get("entries")
@@ -1202,7 +1377,7 @@ impl Machine {
                 .map(SessionUpdate::Commands),
             "current_mode_update" => {
                 let Some(mode) = string(update, "currentModeId") else {
-                    return false;
+                    return Some(IgnoreReason::Malformed);
                 };
                 if let Some(modes) = self
                     .sessions
@@ -1212,15 +1387,15 @@ impl Machine {
                     modes.current = mode;
                 }
                 self.mode_option(&session);
-                return true;
+                return None;
             }
             "config_option_update" => {
                 let Some(options) = update.get("configOptions").and_then(|o| self.options(o))
                 else {
-                    return false;
+                    return Some(IgnoreReason::Malformed);
                 };
                 self.replace_options(&session, options);
-                return true;
+                return None;
             }
             "session_info_update" => Some(SessionUpdate::Info {
                 title: patch(update, "title", text),
@@ -1262,7 +1437,9 @@ impl Machine {
                     }
                 })
             }
-            "subagent_update" => return self.subagent(&session, update),
+            "subagent_update" => {
+                return (!self.subagent(&session, update)).then_some(IgnoreReason::Malformed);
+            }
             "session_message" => string(update, "messageId").map(|id| {
                 let session_id = |v: &Value| text(v).map(SessionId::from);
                 let message_id = |v: &Value| text(v).map(Into::into);
@@ -1295,15 +1472,15 @@ impl Machine {
                         )
                     })
             }
-            _ => None,
+            _ => return Some(IgnoreReason::UnknownUpdate),
         };
         self.flawed |= flawed;
         match effect {
             Some(effect) => {
                 self.update(&session, effect);
-                true
+                None
             }
-            None => false,
+            None => Some(IgnoreReason::Malformed),
         }
     }
 
@@ -1596,4 +1773,60 @@ fn suggestion(value: &Value) -> Option<PromptContent> {
         .iter()
         .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::ResourceLink { .. }));
     (sendable && !content.is_empty()).then_some(content)
+}
+
+/// Wire metadata extracted from one received line.
+struct Received {
+    kind: EntryKind,
+    method: Option<String>,
+    session_update: Option<String>,
+    request_id: Option<String>,
+    text: String,
+    ignored: Option<IgnoreReason>,
+}
+
+/// Format a JSON-RPC `id` value as display text (`7`, `req-1`).
+fn id_text(id: &Value) -> Option<String> {
+    match id {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Replace each `env` value of every auth method in an `initialize` response with `"***"`.
+/// Returns `true` if any value was replaced.
+fn redact_initialize_response(root: &mut Value) -> bool {
+    let Some(methods) = root
+        .get_mut("result")
+        .and_then(|r| r.get_mut("authMethods"))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for method in methods {
+        if let Some(obj) = method.as_object_mut() {
+            if let Some(env) = obj.get_mut("env").and_then(Value::as_object_mut) {
+                for val in env.values_mut() {
+                    *val = Value::String("***".to_owned());
+                    changed = true;
+                }
+            }
+            if let Some(env) = obj
+                .get_mut("_meta")
+                .and_then(Value::as_object_mut)
+                .and_then(|m| m.get_mut("terminal-auth"))
+                .and_then(Value::as_object_mut)
+                .and_then(|t| t.get_mut("env"))
+                .and_then(Value::as_object_mut)
+            {
+                for val in env.values_mut() {
+                    *val = Value::String("***".to_owned());
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }

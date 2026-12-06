@@ -43,5 +43,10 @@ harness = false
 name = "terminal_integration"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "diagnostics"
+harness = false
+
 [lints]
 workspace = true

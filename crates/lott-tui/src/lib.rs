@@ -16,7 +16,10 @@ use std::sync::mpsc::Sender;
 
 use input::{Events, InputControl};
 use lott_core::EditorOutcome;
-use lott_core::{AgentCommand, AgentLink, AgentPort, Event, Exit, HostPort, ModelCommand, State};
+use lott_core::settings::Clipboard;
+use lott_core::{
+    AgentCommand, AgentLink, AgentPort, Event, Exit, HostPort, ModelCommand, Note, Settings, State,
+};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 
@@ -26,6 +29,37 @@ pub use layout::{LIVE_ROWS, LiveArea, Regions};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
 pub use screen::{QUIT_HINT, regions, view};
 pub use terminal::{enable_modes, require_terminal, with_terminal};
+
+/// Result of a host clipboard write attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyOutcome {
+    /// Text was written to the named native clipboard program.
+    Native(&'static str),
+    /// Use the terminal OSC 52 clipboard sequence.
+    UseOsc52,
+    /// Clipboard write failed; show this footer message instead of `Copied ...`.
+    Error(String),
+}
+
+/// The host work of the terminal loop: the external editor and the history
+/// file of [`HostPort`], and the reload of the configuration file.
+pub trait Host: HostPort {
+    /// Reload the configuration file and update the host resources, such as
+    /// the log file. Return `None` when the host cannot reload.
+    fn reload_config(&mut self) -> Option<(Settings, Vec<Note>, Option<String>)> {
+        None
+    }
+
+    /// Write `text` to the clipboard according to `mode`, or ask the terminal loop to emit OSC 52.
+    fn copy_to_clipboard(&mut self, _mode: Clipboard, _text: &str) -> CopyOutcome {
+        CopyOutcome::UseOsc52
+    }
+
+    /// Whether `lott` is running inside tmux (for OSC 52 passthrough).
+    fn in_tmux(&self) -> bool {
+        false
+    }
+}
 
 /// Take the terminal, probe its features, connect to the agent and run the
 /// user interface until an event ends it. Stop the agent before the return.
@@ -38,7 +72,7 @@ pub fn run(
     mut state: State,
     agent: &dyn AgentPort,
     command: AgentCommand,
-    host: &dyn HostPort,
+    host: &mut dyn Host,
 ) -> io::Result<Exit> {
     // Without a terminal, no agent starts.
     terminal::require_terminal()?;
@@ -129,7 +163,7 @@ fn drive(
     events: &Events,
     control: &InputControl,
     probes: &ProbeResults,
-    host: &dyn HostPort,
+    host: &mut dyn Host,
     connection: &mut AgentConnection<'_>,
 ) -> io::Result<Exit> {
     let size = terminal.size()?;
@@ -144,6 +178,32 @@ fn drive(
             Some(Some(event)) => state.update(event),
             Some(None) => {}
             None => state.update(Event::Tick),
+        }
+        if state.take_reload()
+            && let Some((settings, notes, log_fault)) = host.reload_config()
+        {
+            state.apply_reload(settings, notes, log_fault);
+        }
+        if let Some(copy) = state.take_copy() {
+            let mode = state.settings().terminal.clipboard;
+            let message = match host.copy_to_clipboard(mode, &copy.text) {
+                CopyOutcome::Native(program) => format!("{} ({program})", copy.label),
+                CopyOutcome::UseOsc52 => {
+                    match terminal::write_osc52(
+                        &mut io::stdout().lock(),
+                        &copy.text,
+                        host.in_tmux(),
+                    ) {
+                        Ok(()) => format!("{} (osc52)", copy.label),
+                        Err(terminal::Osc52Error::TooLarge) => {
+                            "Too large for the terminal clipboard · use /export".to_owned()
+                        }
+                        Err(terminal::Osc52Error::Io) => "Could not copy: osc52 failed".to_owned(),
+                    }
+                }
+                CopyOutcome::Error(err) => err,
+            };
+            state.set_footer_message(message);
         }
         if state.take_suspend() {
             terminal::suspend(terminal, probes, || control.pause(), || control.resume())?;

@@ -20,6 +20,8 @@ pub enum Overlay {
     TranscriptViewer,
     /// The history search of `composer`.
     HistorySearch,
+    /// The protocol log of `diagnostics`.
+    ProtocolLog,
 }
 
 impl Overlay {
@@ -27,7 +29,7 @@ impl Overlay {
     pub fn context(self) -> Context {
         match self {
             Overlay::SessionList => Context::Sessions,
-            Overlay::TranscriptViewer => Context::Viewer,
+            Overlay::TranscriptViewer | Overlay::ProtocolLog => Context::Viewer,
             Overlay::HistorySearch => Context::List,
         }
     }

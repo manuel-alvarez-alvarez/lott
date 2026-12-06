@@ -3251,7 +3251,7 @@ impl FakeAgent {
             program: std::env::current_exe().unwrap().into_os_string(),
             args: vec![FAKE_AGENT.into(), path.into_os_string()],
         };
-        let link = Acp.connect(
+        let link = Acp::new().connect(
             command,
             Box::new(move |event| sink.lock().unwrap().push(event)),
         );

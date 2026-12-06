@@ -193,3 +193,53 @@ fn restore_on_panic() {
         }));
     });
 }
+
+/// Maximum payload bytes accepted by the terminal OSC 52 clipboard.
+pub(crate) const OSC52_MAX_BYTES: usize = 100_000;
+
+/// Failure writing text via the OSC 52 terminal clipboard sequence.
+pub(crate) enum Osc52Error {
+    TooLarge,
+    Io,
+}
+
+/// Write `text` to the terminal clipboard using `OSC 52 ; c ; <base64> ST`,
+/// wrapped for tmux passthrough when `tmux` is `true`.
+pub(crate) fn write_osc52(out: &mut impl Write, text: &str, tmux: bool) -> Result<(), Osc52Error> {
+    if text.len() > OSC52_MAX_BYTES {
+        return Err(Osc52Error::TooLarge);
+    }
+    let encoded = encode_base64(text.as_bytes());
+    let written = if tmux {
+        write!(out, "\x1bPtmux;\x1b\x1b]52;c;{encoded}\x1b\x1b\\\x1b\\")
+    } else {
+        write!(out, "\x1b]52;c;{encoded}\x1b\\")
+    };
+    written
+        .and_then(|()| out.flush())
+        .map_err(|_| Osc52Error::Io)
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}

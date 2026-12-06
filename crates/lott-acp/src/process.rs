@@ -20,12 +20,17 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc as async_mpsc;
+use lott_core::diagnostics::{
+    Direction, EntryKind, IgnoreReason, LogEntry, MAX_ERROR_LINE_CHARS, WireItem, WireTap,
+};
 use lott_core::{
     AgentCommand, AgentEvent, AgentFailure, AgentLink, FailureKind, ModelCommand, ProcessEnd,
 };
+
+use crate::local_clock;
 
 /// The number of lines of error output that a failure shows.
 const ERROR_LINES: usize = 10;
@@ -62,6 +67,7 @@ pub(crate) trait Protocol: Sync {
         incoming: Incoming,
         commands: Commands,
         program: String,
+        tap: Option<Arc<dyn WireTap>>,
         report: Box<dyn Fn(Report) + Send>,
     );
 }
@@ -118,6 +124,7 @@ pub(crate) fn start(
     command: &AgentCommand,
     events: Box<dyn Fn(AgentEvent) + Send>,
     protocol: &'static dyn Protocol,
+    tap: Option<Arc<dyn WireTap>>,
 ) -> Box<dyn AgentLink> {
     let spawned = Command::new(&command.program)
         .args(&command.args)
@@ -147,8 +154,8 @@ pub(crate) fn start(
     let tail = Arc::new(Mutex::new(VecDeque::new()));
 
     let writer = start_writer(input);
-    start_error_reader(error, Arc::clone(&tail), notices.clone());
-    let incoming = start_reader(output, protocol, notices.clone());
+    start_error_reader(error, Arc::clone(&tail), notices.clone(), tap.clone());
+    let incoming = start_reader(output, protocol, notices.clone(), tap.clone());
     let outgoing = outgoing_sink(writer.clone());
     let program = program_file_name(&command.program);
     let report = Mutex::new(notices.clone());
@@ -159,6 +166,7 @@ pub(crate) fn start(
             incoming,
             orders,
             program,
+            tap,
             Box::new(move |report_item| {
                 let notice = match report_item {
                     Report::Handshake(handshake) => Notice::Handshake(handshake),
@@ -229,6 +237,7 @@ fn start_reader(
     output: impl Read + Send + 'static,
     protocol: &'static dyn Protocol,
     notices: Sender<Notice>,
+    tap: Option<Arc<dyn WireTap>>,
 ) -> Incoming {
     let (lines, incoming) = async_mpsc::unbounded();
     thread::spawn(move || {
@@ -237,6 +246,27 @@ fn start_reader(
         while let Some(line) = read_line(&mut output) {
             match protocol.classify(&line) {
                 Line::Invalid if handshake => {
+                    let time = SystemTime::now();
+                    let item = WireItem::Message {
+                        time,
+                        local_time: local_clock(time),
+                        direction: Direction::Receive,
+                        kind: EntryKind::InvalidLine,
+                        method: None,
+                        session_update: None,
+                        request_id: None,
+                        size: line.len(),
+                        text: line,
+                        ignored: Some(IgnoreReason::InvalidLine),
+                    };
+                    if let Some(tap) = &tap
+                        && let Some(fault) = tap.record(&item)
+                    {
+                        let _ = notices.send(Notice::Event(AgentEvent::LogFileFault(fault)));
+                    }
+                    if let Some(entry) = LogEntry::from_wire_item(&item) {
+                        let _ = notices.send(Notice::Event(AgentEvent::LogEntry(Box::new(entry))));
+                    }
                     let _ = notices.send(Notice::InvalidMessage);
                     return;
                 }
@@ -258,10 +288,23 @@ fn start_error_reader(
     error: impl Read + Send + 'static,
     tail: Arc<Mutex<VecDeque<String>>>,
     notices: Sender<Notice>,
+    tap: Option<Arc<dyn WireTap>>,
 ) {
     thread::spawn(move || {
         let mut error = BufReader::new(error);
         while let Some(line) = read_line(&mut error) {
+            let time = SystemTime::now();
+            if let Some(tap) = &tap {
+                let item = WireItem::Stderr {
+                    time,
+                    line: line.clone(),
+                };
+                if let Some(fault) = tap.record(&item) {
+                    let _ = notices.send(Notice::Event(AgentEvent::LogFileFault(fault)));
+                }
+            }
+            let kept: String = line.chars().take(MAX_ERROR_LINE_CHARS).collect();
+            let _ = notices.send(Notice::Event(AgentEvent::ErrorLine(kept)));
             let mut tail = tail.lock().expect("the tail is whole");
             if tail.len() == ERROR_LINES {
                 tail.pop_front();

@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use crate::diagnostics::LogEntry;
 use crate::model::{
     FormValue, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
 };
@@ -222,6 +223,12 @@ pub enum AgentEvent {
         sessions: Vec<StoredSession>,
         next_cursor: Option<String>,
     },
+    /// One bounded protocol log entry for the in-memory log.
+    LogEntry(Box<LogEntry>),
+    /// One line of standard error from the agent.
+    ErrorLine(String),
+    /// A fault opening or writing the log file.
+    LogFileFault(String),
 }
 
 /// A failure of the connection.

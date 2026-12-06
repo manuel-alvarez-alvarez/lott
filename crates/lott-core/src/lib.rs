@@ -6,6 +6,7 @@
 pub mod action;
 mod agent;
 pub mod composer;
+pub mod diagnostics;
 mod editor;
 mod key;
 mod keymap;
@@ -23,6 +24,7 @@ pub use agent::{
 pub use composer::Draft;
 pub use composer::{Chip, ChipKind, History, HistoryEntry};
 use composer::{Fragment, KillRing, StashOutcome};
+pub use diagnostics::{CopyRequest, ProtocolLog, WireItem, WireTap};
 pub use editor::{EditorOutcome, HostPort};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
@@ -167,6 +169,11 @@ pub struct State {
     footer_message: Option<String>,
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
+    protocol_log: ProtocolLog,
+    pending_copy: Option<CopyRequest>,
+    reload_requested: bool,
+    /// Session notes emitted before the first live session opened.
+    pending_session_notes: Vec<model::Note>,
 }
 
 /// The text and the selection of the history search.
@@ -251,6 +258,12 @@ impl State {
             self.footer_message = None;
         }
         match event {
+            Event::Key(key)
+                if self.focus() == Focus::Overlay(Overlay::ProtocolLog)
+                    && self.protocol_log.is_searching() =>
+            {
+                self.protocol_log_search_key(key, now);
+            }
             Event::Key(key) => match self.keymap.dispatch(self.focus().context(), key) {
                 Dispatch::Action(action) => self.run(action, now),
                 Dispatch::Text(text) => {
@@ -279,7 +292,13 @@ impl State {
                 }
             },
             Event::Paste(text) => {
-                if self.focus() == Focus::Composer {
+                if self.focus() == Focus::Overlay(Overlay::ProtocolLog)
+                    && self.protocol_log.is_searching()
+                {
+                    for ch in text.chars().filter(|c| !matches!(c, '\n' | '\r')) {
+                        self.protocol_log.search_push(ch);
+                    }
+                } else if self.focus() == Focus::Composer {
                     self.quit_armed = None;
                     let lines = self.settings.composer.paste_chip_lines;
                     let chars = self.settings.composer.paste_chip_chars;
@@ -316,6 +335,9 @@ impl State {
                 self.sessions.apply(event);
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
+                    for note in self.pending_session_notes.drain(..) {
+                        session.timeline.push(model::Item::Note(note));
+                    }
                 }
             }
             AgentEvent::Abilities {
@@ -332,6 +354,12 @@ impl State {
             AgentEvent::Error(text) => self.error = Some(text),
             AgentEvent::Message(text) => self.message = Some(text),
             AgentEvent::SessionList { sessions, .. } => self.stored_sessions = sessions,
+            AgentEvent::LogEntry(entry) => {
+                let ascii = self.settings.ui.ascii;
+                self.protocol_log.push_entry(*entry, ascii);
+            }
+            AgentEvent::ErrorLine(line) => self.protocol_log.push_error(line),
+            AgentEvent::LogFileFault(note) => self.note_log_file_fault(note),
             AgentEvent::Failed(failure) => {
                 self.note_failure(&failure.kind);
                 self.connection.update(AgentEvent::Failed(failure));
@@ -409,8 +437,23 @@ impl State {
             }
             "session.list" => self.views.open_overlay(Overlay::SessionList),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
+            "app.protocol_log" => {
+                if self.views.overlay() == Some(Overlay::ProtocolLog) {
+                    self.protocol_log.cancel_search();
+                    self.views.close_overlay();
+                } else {
+                    self.protocol_log.open();
+                    self.views.open_overlay(Overlay::ProtocolLog);
+                }
+            }
+            "config.reload" => {
+                self.reload_requested = true;
+            }
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
                 self.views.close_focus();
+            }
+            id if self.focus() == Focus::Overlay(Overlay::ProtocolLog) => {
+                self.run_protocol_log(id);
             }
             "list.cancel" if matches!(self.focus(), Focus::Overlay(Overlay::SessionList)) => {
                 self.views.close_focus();
@@ -933,6 +976,11 @@ impl State {
         &self.notes
     }
 
+    /// Session notes waiting for the first live session to open.
+    pub fn pending_session_notes(&self) -> &[model::Note] {
+        &self.pending_session_notes
+    }
+
     /// What the agent can do.
     pub fn abilities(&self) -> &Abilities {
         &self.abilities
@@ -966,6 +1014,146 @@ impl State {
     /// The stored sessions that the agent listed last.
     pub fn stored_sessions(&self) -> &[StoredSession] {
         &self.stored_sessions
+    }
+
+    /// The protocol log and its view state.
+    pub fn protocol_log(&self) -> &ProtocolLog {
+        &self.protocol_log
+    }
+
+    /// Set the transient footer message.
+    pub fn set_footer_message(&mut self, message: impl Into<String>) {
+        self.footer_message = Some(safe_text(&message.into()));
+    }
+
+    /// Take a pending clipboard copy request, if any.
+    pub fn take_copy(&mut self) -> Option<CopyRequest> {
+        self.pending_copy.take()
+    }
+
+    /// Take and clear a pending `config.reload` request.
+    pub fn take_reload(&mut self) -> bool {
+        std::mem::take(&mut self.reload_requested)
+    }
+
+    /// Apply reloaded settings and any notes produced during reload.
+    pub fn apply_reload(
+        &mut self,
+        settings: Settings,
+        notes: Vec<Note>,
+        log_fault: Option<String>,
+    ) {
+        let (keymap, key_notes) = Keymap::new(&settings.keys);
+        self.settings = settings;
+        self.keymap = keymap;
+        self.notes
+            .extend(notes.into_iter().chain(key_notes).map(|note| Note {
+                text: safe_text(&note.text),
+                ..note
+            }));
+        if let Some(fault) = log_fault {
+            self.note_log_file_fault(fault);
+        }
+    }
+
+    /// Record a log file fault note in the visible session, or queue it for
+    /// the first session that opens.
+    pub fn note_log_file_fault(&mut self, text: impl Into<String>) {
+        let note = model::Note {
+            kind: model::NoteKind::Warning,
+            text: safe_text(&text.into()),
+        };
+        if let Some(session) = self.sessions.visible_mut() {
+            session.timeline.push(model::Item::Note(note));
+        } else {
+            self.pending_session_notes.push(note);
+        }
+    }
+
+    fn protocol_log_viewport_rows(&self) -> usize {
+        // Reserve composer (3), footer (1), and protocol log header (1) row.
+        usize::from(self.screen.rows.saturating_sub(5)).max(1)
+    }
+
+    fn run_protocol_log(&mut self, id: &str) {
+        let viewport = self.protocol_log_viewport_rows();
+        let half = (viewport / 2).max(1);
+        let ascii = self.settings.ui.ascii;
+        match id {
+            "view.close" => {
+                self.protocol_log.cancel_search();
+                self.views.close_focus();
+            }
+            "view.up" => self.protocol_log.move_up(1, viewport, ascii),
+            "view.down" => self.protocol_log.move_down(1, viewport, ascii),
+            "view.half_up" => self.protocol_log.move_up(half, viewport, ascii),
+            "view.half_down" => self.protocol_log.move_down(half, viewport, ascii),
+            "view.top" => self.protocol_log.move_top(viewport, ascii),
+            "view.bottom" => self.protocol_log.move_bottom(viewport, ascii),
+            "view.toggle_item" => self.protocol_log.toggle_item(viewport, ascii),
+            "view.next_section" => self.protocol_log.next_section(),
+            "view.search" => self.protocol_log.start_search(),
+            "view.search_next" => {
+                if let Some(matched) = self.protocol_log.search_step(true, viewport, ascii) {
+                    if matched {
+                        if self.footer_message.as_deref() == Some("No match") {
+                            self.footer_message = None;
+                        }
+                    } else {
+                        self.footer_message = Some("No match".to_owned());
+                    }
+                }
+            }
+            "view.search_previous" => {
+                if let Some(matched) = self.protocol_log.search_step(false, viewport, ascii) {
+                    if matched {
+                        if self.footer_message.as_deref() == Some("No match") {
+                            self.footer_message = None;
+                        }
+                    } else {
+                        self.footer_message = Some("No match".to_owned());
+                    }
+                }
+            }
+            "view.copy_item" => {
+                if let Some(copy) = self.protocol_log.copy_item(ascii) {
+                    self.pending_copy = Some(copy);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn protocol_log_search_key(&mut self, key: Key, now: Instant) {
+        if key == Key::ctrl('c') {
+            self.protocol_log.cancel_search();
+            let armed = self.quit_armed.take();
+            self.cancel_or_quit(armed, now);
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.protocol_log.cancel_search(),
+            KeyCode::Backspace => self.protocol_log.search_backspace(),
+            KeyCode::Enter => {
+                let viewport = self.protocol_log_viewport_rows();
+                let ascii = self.settings.ui.ascii;
+                match self.protocol_log.confirm_search(viewport, ascii) {
+                    Ok(true) => {
+                        if self.footer_message.as_deref() == Some("No match") {
+                            self.footer_message = None;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(()) => {
+                        self.footer_message = Some("No match".to_owned());
+                    }
+                }
+            }
+            KeyCode::Char(ch) if !key.modifiers.ctrl && !key.modifiers.alt => {
+                self.protocol_log.search_push(ch);
+            }
+            _ => {}
+        }
     }
 }
 

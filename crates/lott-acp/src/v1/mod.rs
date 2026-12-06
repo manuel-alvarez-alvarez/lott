@@ -13,8 +13,10 @@ mod read;
 mod write;
 
 use std::pin::pin;
+use std::sync::Arc;
 
 use futures::{SinkExt, StreamExt, stream};
+use lott_core::diagnostics::{LogEntry, WireItem, WireTap};
 use lott_core::{AgentEvent, ModelCommand};
 use serde_json::Value;
 
@@ -42,6 +44,7 @@ impl Protocol for V1 {
         incoming: Incoming,
         commands: Commands,
         program: String,
+        tap: Option<Arc<dyn WireTap>>,
         report: Box<dyn Fn(Report) + Send>,
     ) {
         let lines = incoming
@@ -53,6 +56,7 @@ impl Protocol for V1 {
             let mut machine = Machine::new(&program);
             let mut settled = false;
             let mut outputs = machine.start();
+            emit_wire(machine.take_wire(), tap.as_ref(), report.as_ref());
             loop {
                 for output in outputs {
                     match output {
@@ -65,7 +69,7 @@ impl Protocol for V1 {
                             report(Report::Handshake(Handshake::Connected { name }));
                         }
                         Output::Event(event) => report(Report::Event(event)),
-                        // The protocol log of the capability `diagnostics` takes these lines.
+                        // The wire items emitted by `take_wire` carry the ignored mark and reason.
                         Output::Ignored(_) => {}
                         Output::HandshakeFailed(cause) => {
                             report(Report::Handshake(Handshake::Failed { cause }));
@@ -78,11 +82,29 @@ impl Protocol for V1 {
                     Some(Input::Command(command)) => machine.command(command),
                     Some(Input::End) | None => break,
                 };
+                emit_wire(machine.take_wire(), tap.as_ref(), report.as_ref());
             }
             if !settled {
                 report(Report::Handshake(Handshake::Ended));
             }
         });
+    }
+}
+
+fn emit_wire(
+    items: Vec<WireItem>,
+    tap: Option<&Arc<dyn WireTap>>,
+    report: &(dyn Fn(Report) + Send),
+) {
+    for item in items {
+        if let Some(tap) = tap
+            && let Some(fault) = tap.record(&item)
+        {
+            report(Report::Event(AgentEvent::LogFileFault(fault)));
+        }
+        if let Some(entry) = LogEntry::from_wire_item(&item) {
+            report(Report::Event(AgentEvent::LogEntry(Box::new(entry))));
+        }
     }
 }
 

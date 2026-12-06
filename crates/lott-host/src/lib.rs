@@ -3,13 +3,16 @@
 //!
 //! It depends on `lott-core` only.
 
+mod clipboard;
 mod config;
 mod editor;
 mod environment;
 mod files;
 mod history;
+mod log;
 mod parse;
 
+pub use clipboard::{NativeCopy, has_ssh, in_tmux, write_native_clipboard};
 pub use config::{Config, ConfigError, ConfigFile, FAULT_STATUS, Loaded};
 pub use editor::ProcessEditor;
 pub use environment::Environment;
@@ -59,3 +62,4 @@ impl HostPort for Host {
         }
     }
 }
+pub use log::{LogFile, SharedLogFile, resolve_log_path};
