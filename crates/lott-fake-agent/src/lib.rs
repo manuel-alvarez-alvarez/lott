@@ -296,6 +296,56 @@ pub fn session_update(session: &str, update: Value) -> String {
     )
 }
 
+/// One entry of a plan, as JSON.
+pub fn plan_entry(content: &str, priority: &str, status: &str) -> Value {
+    json!({ "content": content, "priority": priority, "status": status })
+}
+
+/// A legacy `plan` update for `session`, as one line. It has no plan ID.
+pub fn legacy_plan(session: &str, entries: Vec<Value>) -> String {
+    session_update(
+        session,
+        json!({ "sessionUpdate": "plan", "entries": entries }),
+    )
+}
+
+/// A `plan_update` of the type `items` for `session`, as one line.
+pub fn items_plan(session: &str, plan_id: &str, entries: Vec<Value>) -> String {
+    plan_update(
+        session,
+        json!({ "planId": plan_id, "type": "items", "entries": entries }),
+    )
+}
+
+/// A `plan_update` of the type `markdown` for `session`, as one line.
+pub fn markdown_plan(session: &str, plan_id: &str, content: &str, path: Option<&str>) -> String {
+    let mut plan = json!({ "planId": plan_id, "type": "markdown", "content": content });
+    if let Some(path) = path {
+        plan["path"] = json!(path);
+    }
+    plan_update(session, plan)
+}
+
+/// A `plan_update` of a plan type that `lott` does not know, as one line.
+pub fn other_plan(session: &str, plan_id: &str, plan_type: &str) -> String {
+    plan_update(session, json!({ "planId": plan_id, "type": plan_type }))
+}
+
+/// A `plan_removed` update for `session`, as one line.
+pub fn plan_removed(session: &str, plan_id: &str) -> String {
+    session_update(
+        session,
+        json!({ "sessionUpdate": "plan_removed", "planId": plan_id }),
+    )
+}
+
+fn plan_update(session: &str, plan: Value) -> String {
+    session_update(
+        session,
+        json!({ "sessionUpdate": "plan_update", "plan": plan }),
+    )
+}
+
 /// A `config_option_update` notification for `session`, as one line.
 pub fn config_option_update(session: &str, options: Value) -> String {
     session_update(

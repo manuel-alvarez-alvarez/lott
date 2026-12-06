@@ -39,6 +39,8 @@ pub enum Overlay {
     ValuePicker,
     /// The queue of `prompt-turn`.
     Queue,
+    /// The plan view of `plans`.
+    PlanView,
 }
 
 impl Overlay {
@@ -46,7 +48,10 @@ impl Overlay {
     pub fn context(self) -> Context {
         match self {
             Overlay::SessionList => Context::Sessions,
-            Overlay::TranscriptViewer | Overlay::ProtocolLog | Overlay::Status => Context::Viewer,
+            Overlay::TranscriptViewer
+            | Overlay::ProtocolLog
+            | Overlay::Status
+            | Overlay::PlanView => Context::Viewer,
             Overlay::HistorySearch
             | Overlay::Palette
             | Overlay::Help

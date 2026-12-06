@@ -15,6 +15,7 @@ mod editor;
 mod key;
 mod keymap;
 pub mod model;
+pub mod plans;
 pub mod safety;
 pub mod settings;
 pub mod shell;
@@ -227,6 +228,8 @@ pub struct State {
     status_context: StatusContext,
     /// The first line of the status view that shows.
     status_scroll: usize,
+    /// The cursor and the scroll of the plan view.
+    plan_view: plans::PlanViewState,
     /// The columns and rows that the last draw gave to the status lines.
     status_area: std::cell::Cell<(u16, u16)>,
     handshake: Option<HandshakeInfo>,
@@ -489,6 +492,11 @@ impl State {
 
     /// Change the state as `event` tells, at the time `now`.
     pub fn update_at(&mut self, event: Event, now: Instant) {
+        self.update_event(event, now);
+        self.sync_plan_view();
+    }
+
+    fn update_event(&mut self, event: Event, now: Instant) {
         self.now = Some(now);
         if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Run(_)) {
             self.previous_yank = self.yank.take();
@@ -1833,6 +1841,8 @@ impl State {
             "session.new" => self.start_session(),
             "session.list" => self.views.open_overlay(Overlay::SessionList),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
+            "plan.toggle" => self.toggle_plan(),
+            "plan.view" => self.open_plan_view(),
             "transcript.thoughts_toggle" => self.toggle_thoughts(),
             "transcript.detail_toggle" => self.toggle_detail(),
             "transcript.scroll_up" => self.scroll_transcript_up(),
@@ -1876,6 +1886,10 @@ impl State {
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
                 self.close_overlay();
             }
+            "view.close" if self.focus() == Focus::Overlay(Overlay::PlanView) => {
+                self.close_overlay();
+            }
+            id if self.focus() == Focus::Overlay(Overlay::PlanView) => self.run_plan_view(id),
             "view.close" if self.focus() == Focus::Overlay(Overlay::Status) => {
                 self.views.close_focus();
             }
@@ -3844,14 +3858,7 @@ impl State {
 
         let live_rows = if let Some(session) = self.visible() {
             let status = usize::from(self.status_row(self.clock()).is_some());
-            let mut plan: usize = session
-                .plans
-                .iter()
-                .map(|(_, p)| match p {
-                    model::Plan::Items(entries) => entries.len(),
-                    _ => 0,
-                })
-                .sum();
+            let mut plan: usize = self.plan_rows(self.screen.columns).len();
             let mut queue = session.queue.len();
             let room_usize = usize::from(room);
             if status + plan + queue > room_usize {

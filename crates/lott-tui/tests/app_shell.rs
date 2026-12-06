@@ -117,6 +117,7 @@ fn rows_go_in_the_order_of_the_removal_until_they_fit() {
         subagents: Some("subagents".into()),
         background: Some("background".into()),
         plan: vec!["plan 1".into(), "plan 2".into()],
+        plan_styled: Vec::new(),
         queue: vec!["queue 1".into(), "queue 2".into()],
     };
 

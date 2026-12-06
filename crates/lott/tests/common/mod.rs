@@ -161,6 +161,7 @@ impl Terminal {
         let start = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().expect("the state is readable") {
+                self.wait_for_output_to_settle();
                 return status;
             }
             assert!(
@@ -169,6 +170,19 @@ impl Terminal {
                 self.output()
             );
             thread::sleep(POLL);
+        }
+    }
+
+    /// The reader thread can still hold the last output of a process that
+    /// exited. Wait until the output stops growing.
+    fn wait_for_output_to_settle(&self) {
+        let mut length = self.output.lock().unwrap().len();
+        let mut steady = 0;
+        while steady < 3 {
+            thread::sleep(POLL);
+            let now = self.output.lock().unwrap().len();
+            steady = if now == length { steady + 1 } else { 0 };
+            length = now;
         }
     }
 

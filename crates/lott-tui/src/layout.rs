@@ -17,6 +17,9 @@ pub struct LiveArea {
     pub subagents: Option<String>,
     pub background: Option<String>,
     pub plan: Vec<String>,
+    /// The styled rows of `plan`. A row of `plan` shows as a styled row when
+    /// it has a styled row at the same index.
+    pub plan_styled: Vec<lott_core::transcript::TranscriptRow>,
     pub queue: Vec<String>,
 }
 
@@ -24,6 +27,14 @@ impl LiveArea {
     /// The rows in their order, after the removal of rows until they fit in
     /// `room` rows.
     pub fn fit(&self, room: u16) -> Vec<&str> {
+        self.fit_rows(room)
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    /// The rows of [`LiveArea::fit`], each with the index in `plan` of a plan row.
+    pub fn fit_rows(&self, room: u16) -> Vec<(&str, Option<usize>)> {
         let room = usize::from(room.min(LIVE_ROWS));
         let mut plan = self.plan.len();
         let mut queue = self.queue.len();
@@ -55,11 +66,32 @@ impl LiveArea {
         let rows = self
             .status
             .iter()
-            .chain(self.subagents.iter().filter(|_| subagents))
-            .chain(self.background.iter().filter(|_| background))
-            .chain(self.plan.iter().take(plan))
-            .chain(self.queue.iter().take(queue))
-            .map(String::as_str);
+            .map(|row| (row.as_str(), None))
+            .chain(
+                self.subagents
+                    .iter()
+                    .filter(|_| subagents)
+                    .map(|row| (row.as_str(), None)),
+            )
+            .chain(
+                self.background
+                    .iter()
+                    .filter(|_| background)
+                    .map(|row| (row.as_str(), None)),
+            )
+            .chain(
+                self.plan
+                    .iter()
+                    .enumerate()
+                    .take(plan)
+                    .map(|(index, row)| (row.as_str(), Some(index))),
+            )
+            .chain(
+                self.queue
+                    .iter()
+                    .take(queue)
+                    .map(|row| (row.as_str(), None)),
+            );
         rows.take(room).collect()
     }
 }

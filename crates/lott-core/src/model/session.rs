@@ -45,6 +45,14 @@ pub struct Session {
     pub timeline: Timeline,
     /// The plans, in the order of their first update.
     pub plans: Vec<(PlanId, Plan)>,
+    /// The IDs of the plans, from the plan that changed first to the plan that
+    /// changed last.
+    pub(crate) plan_recent: Vec<PlanId>,
+    /// The plans whose row left the live area. The next update of a plan
+    /// brings its row back.
+    pub(crate) plan_gone: Vec<PlanId>,
+    /// The plan row shows in its open form. The state belongs to the session view.
+    pub plan_open: bool,
     /// The config options, as one ordered list.
     pub config_options: Vec<ConfigOption>,
     pub commands: Vec<AdvertisedCommand>,
@@ -213,6 +221,9 @@ impl Session {
             turn_started: None,
             timeline: Timeline::default(),
             plans: Vec::new(),
+            plan_recent: Vec::new(),
+            plan_gone: Vec::new(),
+            plan_open: false,
             config_options: Vec::new(),
             commands: Vec::new(),
             context: None,
@@ -381,8 +392,33 @@ impl Session {
     /// Apply each update that changes only this session.
     pub(crate) fn apply(&mut self, update: SessionUpdate, time: Option<SystemTime>, now: Instant) {
         let before = self.activity();
+        let updated_plan = match &update {
+            SessionUpdate::Plan { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         self.apply_update(update, time, now);
         self.track_turn(before, now);
+        self.track_plans(before, updated_plan);
+    }
+
+    /// Take the row of a plan away when the session is `idle` and the plan has
+    /// no work left. The check runs when the session becomes `idle` and when
+    /// a plan changes in an `idle` session. The check covers each plan.
+    fn track_plans(&mut self, before: Activity, updated: Option<PlanId>) {
+        if self.activity() != Activity::Idle {
+            return;
+        }
+        let done: Vec<PlanId> = self
+            .plans
+            .iter()
+            .filter(|(_, plan)| (before != Activity::Idle || updated.is_some()) && plan.is_done())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in done {
+            if !self.plan_gone.contains(&id) {
+                self.plan_gone.push(id);
+            }
+        }
     }
 
     /// Start the clock of a turn that leaves `idle`, and stop it while the
@@ -462,11 +498,21 @@ impl Session {
             SessionUpdate::TerminalOutput { id, data } => {
                 self.terminal_mut(id).output.extend(data);
             }
-            SessionUpdate::Plan { id, plan } => match self.plans.iter_mut().find(|p| p.0 == id) {
-                Some(entry) => entry.1 = plan,
-                None => self.plans.push((id, plan)),
-            },
-            SessionUpdate::PlanRemoved { id } => self.plans.retain(|(plan_id, _)| *plan_id != id),
+            SessionUpdate::Plan { id, plan } => {
+                self.plan_recent.retain(|plan_id| *plan_id != id);
+                self.plan_recent.push(id.clone());
+                // Each plan update brings the rows back.
+                self.plan_gone.clear();
+                match self.plans.iter_mut().find(|p| p.0 == id) {
+                    Some(entry) => entry.1 = plan,
+                    None => self.plans.push((id, plan)),
+                }
+            }
+            SessionUpdate::PlanRemoved { id } => {
+                self.plans.retain(|(plan_id, _)| *plan_id != id);
+                self.plan_recent.retain(|plan_id| *plan_id != id);
+                self.plan_gone.retain(|plan_id| *plan_id != id);
+            }
             SessionUpdate::ConfigOptions(options) => self.config_options = options,
             SessionUpdate::OptionSet {
                 outcome: Ok(Some(options)),
@@ -886,6 +932,19 @@ pub enum Plan {
     Unknown {
         type_name: String,
     },
+}
+
+impl Plan {
+    /// The plan has no work left for a row of the live area: an items plan
+    /// with no pending entry and no entry in progress, or a Markdown plan.
+    pub fn is_done(&self) -> bool {
+        match self {
+            Plan::Items(entries) => entries
+                .iter()
+                .all(|e| matches!(e.status, EntryStatus::Completed | EntryStatus::Cancelled)),
+            Plan::Markdown { .. } | Plan::Unknown { .. } => true,
+        }
+    }
 }
 
 /// One entry of an items plan.

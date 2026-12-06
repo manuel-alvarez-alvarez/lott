@@ -45,6 +45,22 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame) {
     }
 }
 
+/// The lines of `rows`, styled as the transcript styles its rows.
+pub(crate) fn styled_lines(state: &State, rows: Vec<TranscriptRow>) -> Vec<Line<'static>> {
+    let colors_enabled = state.settings().ui.colors != Colors::None;
+    let theme = ThemePalette::from_settings(state.settings());
+    rows.into_iter()
+        .map(|row| {
+            let row_bg = if colors_enabled {
+                theme.row_bg(row.bg)
+            } else {
+                None
+            };
+            to_ratatui_line(row, row_bg, colors_enabled, &theme)
+        })
+        .collect()
+}
+
 fn to_ratatui_line(
     row: TranscriptRow,
     row_bg: Option<Color>,

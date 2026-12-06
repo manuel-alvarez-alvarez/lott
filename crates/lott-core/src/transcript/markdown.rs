@@ -817,7 +817,11 @@ fn strip_hard_break_backslash(line: &str) -> Option<&str> {
 
 /// Parse inline Markdown constructs (bold, italic, strike, inline code, links,
 /// images, autolinks, raw HTML, escapes), closing open constructs at EOF.
-fn parse_inline(text: &str, base: SpanStyle, display: DisplayOptions) -> Vec<TranscriptSpan> {
+pub(crate) fn parse_inline(
+    text: &str,
+    base: SpanStyle,
+    display: DisplayOptions,
+) -> Vec<TranscriptSpan> {
     let mut out = Vec::new();
     let mut cur_text = String::new();
     let mut style = base;

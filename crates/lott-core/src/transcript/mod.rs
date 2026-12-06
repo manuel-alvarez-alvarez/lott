@@ -2,11 +2,11 @@
 //! thoughts, notes, follow, scroll and resize anchoring.
 
 mod blocks;
-mod markdown;
+pub(crate) mod markdown;
 pub(crate) mod style;
 mod syntax;
 mod table;
-mod wrap;
+pub(crate) mod wrap;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -4,7 +4,6 @@ use lott_core::attachments;
 use lott_core::composer;
 use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
-use lott_core::model::Plan;
 use lott_core::safety::{
     DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
     truncate_to_width_ellipsis,
@@ -25,7 +24,7 @@ use std::time::Instant;
 
 use crate::footer;
 use crate::layout::{LiveArea, Regions};
-use crate::transcript::draw_transcript;
+use crate::transcript::{draw_transcript, styled_lines};
 
 /// The version of `lott`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,7 +34,7 @@ pub const QUIT_HINT: &str = "Ctrl+C again to quit";
 
 /// The regions of the main screen of `state` on `area`.
 pub fn regions(state: &State, area: Rect) -> Regions {
-    layout(state, &live_area(state, Instant::now()), area)
+    layout(state, &live_area(state, Instant::now(), area.width), area)
 }
 
 /// The regions for the rows of `live` that fit.
@@ -54,7 +53,7 @@ pub fn view(state: &State, frame: &mut Frame) {
 
 /// Draw `state` on the full frame, as it looks at `now`.
 pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
-    let live = live_area(state, now);
+    let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
 
@@ -71,10 +70,19 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
     }
     let live_width = usize::from(regions.live.width);
     let live_options = display_options(state);
-    let rows: Vec<Line> = live
-        .fit(room)
+    let mut plan_lines: Vec<Option<Line>> = styled_lines(state, live.plan_styled.clone())
         .into_iter()
-        .map(|row| Line::from(truncate_to_width_ellipsis(row, live_width, live_options)))
+        .map(Some)
+        .collect();
+    let rows: Vec<Line> = live
+        .fit_rows(room)
+        .into_iter()
+        .map(|(row, plan)| {
+            plan.and_then(|index| plan_lines.get_mut(index).and_then(Option::take))
+                .unwrap_or_else(|| {
+                    Line::from(truncate_to_width_ellipsis(row, live_width, live_options))
+                })
+        })
         .collect();
     frame.render_widget(Text::from(rows), regions.live);
 
@@ -88,6 +96,9 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
         frame.render_widget(Clear, area);
         if overlay == Overlay::ProtocolLog {
             draw_protocol_log(state, area, frame);
+        } else if overlay == Overlay::PlanView {
+            // The plan view takes the whole area, so that a small screen shows more rows.
+            draw_plan_view(state, area, frame);
         } else {
             let title = if overlay == Overlay::ValuePicker {
                 state
@@ -796,26 +807,47 @@ fn status_text(state: &State, now: Instant) -> Option<String> {
 
 /// The rows of the live area of the visible session. The task of each
 /// capability gives the final text of its rows.
-fn live_area(state: &State, now: Instant) -> LiveArea {
-    let Some(session) = state.visible() else {
+fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
+    if state.visible().is_none() {
         return LiveArea::default();
-    };
+    }
     let status = status_text(state, now);
-    let plan = session
-        .plans
-        .iter()
-        .flat_map(|(_, plan)| match plan {
-            Plan::Items(entries) => entries.iter().map(|e| e.content.clone()).collect(),
-            _ => Vec::new(),
-        })
-        .collect();
+    let plan_styled = state.plan_rows(width);
+    let plan = plan_styled.iter().map(|row| row.plain_text()).collect();
     let queue = state.queue_rows();
     LiveArea {
         status,
         plan,
+        plan_styled,
         queue,
         ..LiveArea::default()
     }
+}
+
+/// Draw the plans of the plan view, with the head row of the plan of the
+/// item cursor reversed.
+fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let view = state.plan_view(area.width, area.height);
+    if let Some(message) = view.message {
+        frame.render_widget(Line::from(message), area);
+        return;
+    }
+    let head = view.cursor.map(|rows| rows.start);
+    let lines: Vec<Line> = styled_lines(state, view.rows)
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            if Some(index) == head {
+                line.reversed()
+            } else {
+                line
+            }
+        })
+        .collect();
+    frame.render_widget(Text::from(lines), area);
 }
 
 fn overlay_title(overlay: Overlay) -> &'static str {
@@ -831,6 +863,7 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::ConfigList => "Config",
         Overlay::ValuePicker => "Options",
         Overlay::Queue => "Queue",
+        Overlay::PlanView => "Plan",
     }
 }
 
