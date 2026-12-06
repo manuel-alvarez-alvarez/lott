@@ -1,3 +1,8 @@
 # Outside tools that `just check` needs. `rust-toolchain.toml` pins Rust.
 [tools]
+cargo-deny = "0.22.3"
+committed = "1.1.12"
 just = "1.59.0"
+lychee = "0.24.2"
+node = "24.21.0"
+"npm:@fission-ai/openspec" = "2.3.0"

@@ -1,14 +1,55 @@
-# Run each local check.
-check: fmt-check lint test
+# OpenSpec sends usage data by default.
+export OPENSPEC_TELEMETRY := "0"
+
+guard := "scripts/guard.sh"
+
+# Run each local check. `docs/guardrails.md` describes them.
+check: fmt-check lint test spec layers deps links commits
 
 # Check the format.
 fmt-check:
-    cargo fmt --all --check
+    @{{guard}} "Rust code has the rustfmt format." "Run 'cargo fmt --all'." \
+        cargo fmt --all --check
 
 # Run Clippy. A warning is an error.
 lint:
-    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    @{{guard}} "Clippy gives no warning." "Correct the code at each location that Clippy shows." \
+        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-# Run the tests.
+# Run the tests of the crates and of the guardrails.
 test:
-    cargo test --workspace --all-features --locked
+    @{{guard}} "Each test passes." "Correct the code or the test that failed." \
+        cargo test --workspace --all-features --locked
+    @{{guard}} "Each guardrail test passes." "Correct the guardrail or the test that failed." \
+        node --test scripts/guardrails.test.mjs
+
+# Validate the OpenSpec tree in strict mode.
+spec:
+    @{{guard}} "Each OpenSpec change and spec is valid in strict mode." "Correct each item that the validator shows. See docs/spec-workflow.md." \
+        openspec validate --all --strict --no-interactive
+
+# Check the layer rules between the crates.
+layers:
+    @node scripts/check-layers.mjs
+
+# Check the dependencies.
+deps: advisories licences
+
+# Check the dependencies for known vulnerabilities.
+advisories:
+    @{{guard}} "No dependency has a security advisory." "Update the dependency with 'cargo update', or replace it." \
+        cargo deny --locked --all-features check advisories
+
+# Check the licences of the dependencies.
+licences:
+    @{{guard}} "Each dependency has a licence in the allow-list of deny.toml." "Replace the dependency. Add a licence to the list only if Apache-2.0 distribution permits it." \
+        cargo deny --locked --all-features check licenses
+
+# Check the relative links in the Markdown pages.
+links:
+    @{{guard}} "Each relative link in a Markdown page points to a file and heading that exist." "Correct the path or the heading of each link in the list." \
+        lychee --offline --include-fragments=anchor-only --hidden --extensions md --root-dir "$PWD" --no-progress .
+
+# Check the commit messages of the branch.
+commits:
+    @scripts/check-commits.sh

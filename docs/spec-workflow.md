@@ -9,6 +9,8 @@ The tree is in `openspec/`.
 The setup of `openspec/` used OpenSpec CLI version **2.3.0**.
 The CLI needs Node.js 22.20.0 or later.
 The CLI sends usage data by default. Set `OPENSPEC_TELEMETRY=0` to stop it.
+`mise.toml` pins the same version, and `just check` runs the strict validation.
+See [Guardrails](guardrails.md).
 Run that version from the repository root:
 
 ```sh
