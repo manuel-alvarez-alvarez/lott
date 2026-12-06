@@ -5,6 +5,7 @@
 
 mod agent;
 pub mod model;
+pub mod safety;
 pub mod settings;
 
 pub use agent::{

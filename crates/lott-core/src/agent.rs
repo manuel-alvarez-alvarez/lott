@@ -143,9 +143,7 @@ impl Connection {
 
 /// Replace each control character, so that agent text cannot control the terminal.
 pub fn safe_text(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .collect()
+    crate::safety::clean_single_line(text, crate::safety::TextPlace::Plain)
 }
 
 fn safe_failure(failure: AgentFailure) -> AgentFailure {

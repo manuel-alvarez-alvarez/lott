@@ -572,6 +572,15 @@ impl Terminal {
     pub fn output_text(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }
+
+    /// The safe styled lines of the output.
+    pub fn safe_output(&self) -> crate::safety::TerminalOutput {
+        if self.exit.is_some() {
+            crate::safety::TerminalOutput::from_bytes(&self.output)
+        } else {
+            crate::safety::TerminalOutput::from_streaming(&self.output)
+        }
+    }
 }
 
 /// The size of a display terminal.
