@@ -1,0 +1,54 @@
+# Architecture
+
+`lott` is a set of layered Rust crates.
+The [architecture decision](docs/decisions/0006-layered-architecture.md) gives the reasons.
+
+## Crate map
+
+| Crate | Role |
+| --- | --- |
+| `lott-core` | Base layer. All other layers of the program build on it. |
+| `lott-acp` | Agent connection. It holds the [protocol seam](#protocol-seam). |
+| `lott-tui` | Terminal user interface. |
+| `lott` | The binary. It joins the other layers. |
+| `lott-fake-agent` | Test support: a fake agent. |
+
+```text
+            lott (binary)
+          /       |       \
+   lott-acp       |      lott-tui
+          \       |       /
+              lott-core
+```
+
+Each line shows a dependency that points down.
+
+## Layer rules
+
+| Crate | Workspace dependencies | External limits |
+| --- | --- | --- |
+| `lott-core` | None. | No ACP SDK, Ratatui or Crossterm. |
+| `lott-acp` | Depends on `lott-core`. | Can depend on the ACP SDK. |
+| `lott-tui` | Depends on `lott-core`. | Can depend on Ratatui and Crossterm. |
+| `lott` | Can depend on `lott-core`, `lott-acp` and `lott-tui`. | See the rules below. |
+| `lott-fake-agent` | No rule. | Can depend on the ACP SDK. |
+
+- Only `lott-acp` and `lott-fake-agent` can depend on the ACP SDK.
+- Only `lott-tui` can depend on Ratatui or Crossterm.
+- Another crate can depend on `lott-fake-agent` for tests only.
+
+## Protocol seam
+
+`lott-acp` is the version-neutral seam between the program and the protocol.
+Keep each type and rule of one protocol version inside `lott-acp`.
+The [protocol decision](docs/decisions/0002-acp-v1-behind-a-seam.md) names the version.
+
+## UI data flow
+
+The UI data flows in one direction:
+
+1. An event changes the state.
+2. The view draws the state.
+
+The view does not change the state.
+A new input becomes a new event.
