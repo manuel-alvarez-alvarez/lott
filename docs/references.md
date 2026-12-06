@@ -9,6 +9,9 @@ These outside pages are the sources of truth. When a page here disagrees with on
 - [Rust SDK, crate `agent-client-protocol`](https://agentclientprotocol.com/libraries/rust.md)
 - [v2 Preview announcement](https://agentclientprotocol.com/announcements/acp-v2-preview.md)
 - [Migration from v1 to v2](https://agentclientprotocol.com/protocol/v2/migration.md)
+- [Protocol v2](https://agentclientprotocol.com/protocol/v2/overview)
+- [Agent registry](https://github.com/agentclientprotocol/registry)
+- [Registry index](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 
 ## Ratatui
 

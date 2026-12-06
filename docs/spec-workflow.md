@@ -53,6 +53,11 @@ openspec/changes/add-quit-key/
 `app-shell` is the name of a capability.
 These files show the format. They are an example, not a spec of `lott`.
 
+A change can also have these files:
+
+- `design.md` gives the terms and the reasons that the delta specs share.
+- `tasks.md` cuts the work into code tasks.
+
 `proposal.md` says why the change is necessary and what it changes:
 
 ```markdown
@@ -91,6 +96,9 @@ The application SHALL exit when the user presses `q`.
 - Put each delta under `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements` or `## RENAMED Requirements`.
 - In a `MODIFIED` delta, write the full new requirement with all its scenarios.
 - Add `## Purpose` to the delta of a new capability. Without it, the archive writes a `TBD` placeholder.
+- Keep the text of a requirement at 500 characters or fewer. The text is all lines before the first scenario.
+- Put a table inside a scenario, after its `**THEN**` items. The scenario then checks each row.
+- In a `MODIFIED` delta, keep the name of each scenario that the current spec has.
 
 ### Validate the change
 
@@ -102,6 +110,8 @@ openspec validate add-quit-key --strict
 | --- | --- | --- |
 | `ADDED "<name>" must include at least one scenario` | A requirement has no scenario. | Add a `#### Scenario:` block. |
 | `Purpose section is still a placeholder` | A spec in `openspec/specs/` has the `TBD` purpose. | Write the purpose in that spec. |
+| `Requirement text is very long (>500 characters)` | The text before the first scenario is too long. | Split the requirement, or move a table into a scenario. |
+| `MODIFIED "<name>" omits scenario(s) the current spec still has` | A modified requirement dropped a scenario name. | Add a scenario with that name to the delta. |
 
 ## Cite a scenario in a test
 

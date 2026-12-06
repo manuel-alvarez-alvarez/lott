@@ -1,6 +1,6 @@
 # 0002: The protocol is ACP v1 behind a version-neutral seam
 
-- Status: accepted
+- Status: replaced by [0007](0007-acp-v1-default-v2-opt-in.md)
 - Date: 2026-12-06
 
 ## Decision

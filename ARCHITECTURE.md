@@ -41,7 +41,7 @@ Each line shows a dependency that points down.
 
 `lott-acp` is the version-neutral seam between the program and the protocol.
 Keep each type and rule of one protocol version inside `lott-acp`.
-The [protocol decision](docs/decisions/0002-acp-v1-behind-a-seam.md) names the version.
+The [protocol decision](docs/decisions/0007-acp-v1-default-v2-opt-in.md) names the versions.
 
 `lott-core` defines the port to an agent: `AgentPort`, `AgentLink` and `AgentEvent`.
 The port holds no protocol type.
