@@ -206,7 +206,8 @@ fn enter_sends_the_prompt_and_the_row_shows_working() {
         ("s1".to_owned(), "fix the test".to_owned())
     );
     wait_for_text(&terminal, "Working");
-    wait_for_text_gone(&terminal, "fix the test");
+    wait_for_text(&terminal, "> fix the test");
+    wait_for_text(&terminal, "│Ask Fake Agent");
     std::fs::write(fixture.path("gate"), "").unwrap();
     wait_for_text_gone(&terminal, "Working");
     quit(&mut terminal);

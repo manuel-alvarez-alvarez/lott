@@ -20,6 +20,7 @@ pub mod settings;
 pub mod shell;
 mod start;
 mod status;
+pub mod transcript;
 pub mod turn;
 mod vim_keys;
 
@@ -624,6 +625,7 @@ impl State {
             Event::Resize { columns, rows } => {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
+                self.reanchor_transcripts();
             }
             Event::Focus(focused) => self.unfocused = !focused,
             Event::Run(action) => self.run(action, now),
@@ -682,8 +684,11 @@ impl State {
                 if self.child_view.as_ref() == Some(&id) {
                     self.child_view = None;
                 }
-                self.sessions
-                    .apply(SessionEvent::Closed { id }, self.clock());
+                self.sessions.apply(
+                    SessionEvent::Closed { id },
+                    self.clock(),
+                    &self.settings.transcript,
+                );
             }
             AgentEvent::Session(SessionEvent::Update {
                 session,
@@ -711,9 +716,9 @@ impl State {
                 };
                 let had_live = self.visible().is_some();
                 let ready = match &event {
-                    SessionEvent::Opened { id, .. } | SessionEvent::Started { id, .. } => {
-                        Some(id.clone())
-                    }
+                    SessionEvent::Opened { id, .. }
+                    | SessionEvent::Started { id, .. }
+                    | SessionEvent::Loaded { id } => Some(id.clone()),
                     _ => None,
                 };
                 let turn_end = match &event {
@@ -740,7 +745,8 @@ impl State {
                         .map(|_| session.clone()),
                     _ => None,
                 };
-                self.sessions.apply(event, self.clock());
+                self.sessions
+                    .apply(event, self.clock(), &self.settings.transcript);
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
                     for note in self.pending_session_notes.drain(..) {
@@ -817,7 +823,11 @@ impl State {
         }
         // The draft of no session moves into the first session.
         let first = self.sessions.live().next().is_none();
-        let local = self.sessions.start(self.directory.clone(), Vec::new());
+        let local = self.sessions.start(
+            self.directory.clone(),
+            Vec::new(),
+            &self.settings.transcript,
+        );
         if first && let Some(session) = self.sessions.visible_mut() {
             session.draft = std::mem::take(&mut self.draft);
         }
@@ -887,6 +897,7 @@ impl State {
                     }),
                 },
                 self.clock(),
+                &self.settings.transcript,
             );
         }
     }
@@ -1822,6 +1833,12 @@ impl State {
             "session.new" => self.start_session(),
             "session.list" => self.views.open_overlay(Overlay::SessionList),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
+            "transcript.thoughts_toggle" => self.toggle_thoughts(),
+            "transcript.detail_toggle" => self.toggle_detail(),
+            "transcript.scroll_up" => self.scroll_transcript_up(),
+            "transcript.scroll_down" => self.scroll_transcript_down(),
+            "transcript.top" => self.scroll_transcript_top(),
+            "transcript.bottom" => self.scroll_transcript_bottom(),
             "app.protocol_log" => {
                 if self.views.overlay() == Some(Overlay::ProtocolLog) {
                     self.protocol_log.cancel_search();
@@ -2192,7 +2209,7 @@ impl State {
             self.submit_target_mut(&session).map(|target| {
                 (
                     target.id.clone(),
-                    target.is_starting(),
+                    target.is_starting() || target.is_loading(),
                     target.activity() == Activity::Idle,
                     target.sending.is_some(),
                 )
@@ -2283,11 +2300,27 @@ impl State {
         if let Some(target) = self.sessions.get_mut(&session) {
             target.queue_paused = false;
         }
+        let prompt = PromptId(self.prompt_ids);
+        // The timeline keeps the chips of the prompt, not the file text or the image bytes.
+        let echo = model::timeline_prompt_content(content.clone());
         self.commands.push(ModelCommand::Prompt {
             session: session.clone(),
-            prompt: PromptId(self.prompt_ids),
+            prompt,
             content,
         });
+        let clock = self.clock();
+        self.sessions.apply(
+            SessionEvent::Update {
+                session: session.clone(),
+                time: Some(SystemTime::now()),
+                update: SessionUpdate::PromptSent {
+                    prompt,
+                    content: echo,
+                },
+            },
+            clock,
+            &self.settings.transcript,
+        );
         self.sessions.apply(
             SessionEvent::Update {
                 session,
@@ -2298,7 +2331,8 @@ impl State {
                     background: None,
                 }),
             },
-            self.clock(),
+            clock,
+            &self.settings.transcript,
         );
         self.submitted = Some(submitted_text);
     }
@@ -2311,6 +2345,7 @@ impl State {
         }
         let next = self.sessions.get_mut(&id).and_then(|session| {
             if session.is_starting()
+                || session.is_loading()
                 || session.activity() != Activity::Idle
                 || session.queue_paused
                 || session.sending.is_some()
@@ -3448,6 +3483,7 @@ impl State {
                 update: SessionUpdate::ConfigOptions(options),
             },
             self.clock(),
+            &self.settings.transcript,
         );
 
         let user_asked = self
@@ -3532,6 +3568,7 @@ impl State {
                         },
                     },
                     self.clock(),
+                    &self.settings.transcript,
                 );
             }
             Err(text) => {
@@ -3784,6 +3821,154 @@ impl State {
             session.timeline.push(model::Item::Note(note));
         } else {
             self.pending_session_notes.push(note);
+        }
+    }
+
+    /// The height of the transcript region on the current screen.
+    pub fn transcript_height(&self) -> u16 {
+        let total = self.screen.rows;
+        let footer = 1.min(total);
+        let limit = composer::row_limit(self.settings.composer.max_rows, total);
+        let text_rows = if self.composer().is_empty() {
+            1
+        } else {
+            let width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+            self.composer().layout(width).rows.len().clamp(1, limit)
+        };
+        let composer_box = u16::try_from(text_rows)
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+            .min(total.saturating_sub(footer + 1));
+        let left = total.saturating_sub(footer + composer_box);
+        let room = left.saturating_sub(1).min(8);
+
+        let live_rows = if let Some(session) = self.visible() {
+            let status = usize::from(self.status_row(self.clock()).is_some());
+            let mut plan: usize = session
+                .plans
+                .iter()
+                .map(|(_, p)| match p {
+                    model::Plan::Items(entries) => entries.len(),
+                    _ => 0,
+                })
+                .sum();
+            let mut queue = session.queue.len();
+            let room_usize = usize::from(room);
+            if status + plan + queue > room_usize {
+                plan = plan.min(1);
+            }
+            if status + plan + queue > room_usize {
+                queue = queue.min(1);
+            }
+            if status + plan + queue > room_usize {
+                plan = 0;
+            }
+            if status + plan + queue > room_usize {
+                queue = 0;
+            }
+            u16::try_from((status + plan + queue).min(room_usize)).unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut transcript_h = left.saturating_sub(live_rows).max(1.min(total));
+        if self.views.overlay().is_none() && self.views.dialog().is_some() {
+            // Confirm dialogs have 2 text rows + 2 border rows = 4 rows.
+            let dialog_rows = 4u16.max(composer_box);
+            let bottom = total.saturating_sub(footer);
+            let top = 1.min(transcript_h);
+            let used_by_dialog = dialog_rows.min(bottom.saturating_sub(top));
+            transcript_h = bottom.saturating_sub(used_by_dialog).max(1.min(total));
+        }
+        transcript_h
+    }
+
+    fn transcript_render_options(&self, width: u16) -> transcript::style::RenderOptions {
+        transcript::style::RenderOptions {
+            width: transcript::effective_text_width(width, self.settings.ui.max_width),
+            ascii: self.settings.ui.ascii,
+            syntax_highlight: self.settings.transcript.syntax_highlight,
+        }
+    }
+
+    fn toggle_thoughts(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        let Some(session) = self.sessions.visible_mut() else {
+            return;
+        };
+        let (next, msg) = match session.transcript.thoughts {
+            settings::Thoughts::Folded | settings::Thoughts::Hidden => {
+                (settings::Thoughts::Shown, "Thoughts shown")
+            }
+            settings::Thoughts::Shown => (settings::Thoughts::Folded, "Thoughts folded"),
+        };
+        session.transcript.thoughts = next;
+        transcript::reanchor_on_resize(session, viewport, opts);
+        self.footer_message = Some(msg.to_owned());
+    }
+
+    fn toggle_detail(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        let Some(session) = self.sessions.visible_mut() else {
+            return;
+        };
+        let (next, msg) = match session.transcript.detail {
+            settings::Detail::Compact => (settings::Detail::Full, "Full detail"),
+            settings::Detail::Full => (settings::Detail::Compact, "Compact detail"),
+        };
+        session.transcript.detail = next;
+        session.transcript.item_detail.clear();
+        transcript::reanchor_on_resize(session, viewport, opts);
+        self.footer_message = Some(msg.to_owned());
+    }
+
+    fn scroll_transcript_up(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        if let Some(session) = self.sessions.visible_mut() {
+            transcript::scroll_up(session, viewport, opts);
+        }
+    }
+
+    fn scroll_transcript_down(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        if let Some(session) = self.sessions.visible_mut() {
+            transcript::scroll_down(session, viewport, opts);
+        }
+    }
+
+    fn scroll_transcript_top(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        if let Some(session) = self.sessions.visible_mut() {
+            transcript::scroll_top(session, viewport, opts);
+        }
+    }
+
+    fn scroll_transcript_bottom(&mut self) {
+        if let Some(session) = self.sessions.visible_mut() {
+            transcript::scroll_bottom(session);
+        }
+    }
+
+    fn reanchor_transcripts(&mut self) {
+        let viewport = usize::from(self.transcript_height());
+        let opts = self.transcript_render_options(self.screen.columns);
+        for session in self.sessions.live_mut() {
+            transcript::reanchor_on_resize(session, viewport, opts);
+        }
+    }
+
+    /// Render the visible transcript frame of the visible session for `(width, height)`.
+    pub fn transcript_frame(&self, width: u16, height: u16) -> transcript::TranscriptFrame {
+        match self.visible().filter(|session| !session.is_starting()) {
+            Some(session) => {
+                transcript::render_session_frame(session, &self.settings, width, height)
+            }
+            None => transcript::TranscriptFrame::default(),
         }
     }
 

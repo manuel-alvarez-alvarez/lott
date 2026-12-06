@@ -11,17 +11,36 @@ use super::content::{
 ///
 /// The first update of an item fixes its place. A later update changes the
 /// item in place and does not move it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Timeline {
     items: Vec<Item>,
+    /// Monotonic revision per item slot, bumped whenever that item changes.
+    revisions: Vec<u64>,
+    next_revision: u64,
     /// The place of each item that has a key.
     places: HashMap<ItemKey, usize>,
+}
+
+impl PartialEq for Timeline {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
 }
 
 impl Timeline {
     /// The items, in the order of their first update.
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// The revision counter of the item at `place`.
+    pub(crate) fn revision_of(&self, place: usize) -> u64 {
+        self.revisions.get(place).copied().unwrap_or(0)
+    }
+
+    fn bump(&mut self) -> u64 {
+        self.next_revision += 1;
+        self.next_revision
     }
 
     /// The item with this key.
@@ -31,31 +50,46 @@ impl Timeline {
 
     /// The items, to change in place. A change keeps each key.
     pub(crate) fn items_mut(&mut self) -> &mut [Item] {
+        self.next_revision += 1;
+        self.revisions.fill(self.next_revision);
         &mut self.items
     }
 
     pub(crate) fn last_mut(&mut self) -> Option<&mut Item> {
+        if let Some(last_rev) = self.revisions.last_mut() {
+            self.next_revision += 1;
+            *last_rev = self.next_revision;
+        }
         self.items.last_mut()
     }
 
-    /// Add an item at the end.
-    pub(crate) fn push(&mut self, item: Item) {
+    /// Add an item at the end and return its index.
+    pub(crate) fn push(&mut self, item: Item) -> usize {
+        let place = self.items.len();
         if let Some(key) = item.key() {
-            self.places.insert(key, self.items.len());
+            self.places.insert(key, place);
         }
+        let rev = self.bump();
+        self.revisions.push(rev);
         self.items.push(item);
+        place
     }
 
-    /// The item with this key. An unknown key makes the item at the end.
-    pub(crate) fn upsert(&mut self, key: ItemKey, make: impl FnOnce() -> Item) -> &mut Item {
+    /// The item with this key and its place. An unknown key makes the item at the end.
+    pub(crate) fn upsert_place(
+        &mut self,
+        key: ItemKey,
+        make: impl FnOnce() -> Item,
+    ) -> (usize, &mut Item) {
         let place = match self.places.get(&key) {
-            Some(&place) => place,
-            None => {
-                self.push(make());
-                self.items.len() - 1
+            Some(&place) => {
+                let rev = self.bump();
+                self.revisions[place] = rev;
+                place
             }
+            None => self.push(make()),
         };
-        &mut self.items[place]
+        (place, &mut self.items[place])
     }
 
     pub(crate) fn position(&self, test: impl Fn(&Item) -> bool) -> Option<usize> {
@@ -67,12 +101,15 @@ impl Timeline {
     }
 
     pub(crate) fn at_mut(&mut self, place: usize) -> &mut Item {
+        let rev = self.bump();
+        self.revisions[place] = rev;
         &mut self.items[place]
     }
 
     /// Remove the item at a place, and keep the places of the other items correct.
     pub(crate) fn remove(&mut self, place: usize) -> Item {
         let item = self.items.remove(place);
+        self.revisions.remove(place);
         self.index();
         item
     }

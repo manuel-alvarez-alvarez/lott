@@ -1,0 +1,582 @@
+//! Rendering of timeline items and non-text content blocks.
+
+use std::path::Path;
+
+use crate::model::{
+    ContentBlock, Item, Message, MessageKind, Note, NoteKind, ResourceBody, ToolCall, ToolStatus,
+};
+use crate::safety::{
+    DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
+    truncate_to_width_ellipsis,
+};
+use crate::settings::{Detail, Thoughts};
+
+use super::markdown::render_markdown;
+use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
+use super::syntax::{Language, highlight_code};
+use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
+
+/// Format a byte count with binary units: `512 B`, `2.0 KiB`, `4.5 MiB`.
+pub fn format_binary_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if (bytes as f64) < MIB {
+        format!("{:.1} KiB", (bytes as f64) / KIB)
+    } else if (bytes as f64) < GIB {
+        format!("{:.1} MiB", (bytes as f64) / MIB)
+    } else {
+        format!("{:.1} GiB", (bytes as f64) / GIB)
+    }
+}
+
+/// Render one timeline item into wrapped `TranscriptRow`s.
+///
+/// An empty returned vector means the item shows no row (e.g. a hidden thought).
+pub(crate) fn render_item(
+    item: &Item,
+    session_cwd: Option<&Path>,
+    thoughts_mode: Thoughts,
+    detail: Detail,
+    thought_streams: bool,
+    dimmed: bool,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    let mut rows = match item {
+        Item::Message(msg) => match msg.kind {
+            MessageKind::User => render_user_message(msg, session_cwd, options),
+            MessageKind::Agent => render_rich_message(
+                &msg.content,
+                SpanStyle::role(SpanRole::Agent),
+                detail,
+                options,
+            ),
+            MessageKind::Thought => {
+                render_thought(msg, thoughts_mode, detail, thought_streams, options)
+            }
+        },
+        Item::Note(note) => render_note(note, options),
+        Item::ToolCall(call) => render_tool_call(call, options),
+        // Subagents (8.2), session messages (8.2), compaction (4.4), notices (4.4),
+        // and shell commands (9.3) gain their full views in later tasks.
+        Item::Subagent(_)
+        | Item::SessionMessage(_)
+        | Item::Compaction(_)
+        | Item::Notice(_)
+        | Item::ShellCommand(_) => Vec::new(),
+    };
+    if dimmed {
+        for row in &mut rows {
+            row.dimmed = true;
+        }
+    }
+    rows
+}
+
+/// Whether `item` shows at least one row under `thoughts_mode`.
+pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
+    match item {
+        Item::Message(msg) if msg.kind == MessageKind::Thought => thoughts_mode != Thoughts::Hidden,
+        Item::Message(_) | Item::Note(_) | Item::ToolCall(_) => true,
+        Item::Subagent(_)
+        | Item::SessionMessage(_)
+        | Item::Compaction(_)
+        | Item::Notice(_)
+        | Item::ShellCommand(_) => false,
+    }
+}
+
+enum Segment<'a> {
+    Text(String),
+    Block(&'a ContentBlock),
+}
+
+/// Join adjacent `ContentBlock::Text` blocks with no separator, keeping each
+/// non-text block at its position between text runs.
+fn group_blocks(blocks: &[ContentBlock]) -> Vec<Segment<'_>> {
+    let mut segments = Vec::new();
+    let mut current_text = String::new();
+    let mut has_text = false;
+
+    for block in blocks {
+        match block {
+            ContentBlock::Text(text) => {
+                current_text.push_str(text);
+                has_text = true;
+            }
+            other => {
+                if has_text {
+                    segments.push(Segment::Text(std::mem::take(&mut current_text)));
+                    has_text = false;
+                }
+                segments.push(Segment::Block(other));
+            }
+        }
+    }
+    if has_text {
+        segments.push(Segment::Text(current_text));
+    }
+    segments
+}
+
+/// Render a user message: `> ` before the first line, plain text (never Markdown),
+/// hanging 2-column indent on rows after the first, `user_background` on each row,
+/// and user attachment chips (`@<path>`, `[Image #N]`).
+fn render_user_message(
+    msg: &Message,
+    session_cwd: Option<&Path>,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let prompt_mark = [
+        TranscriptSpan::new(">", SpanStyle::role(SpanRole::Accent).with_bold()),
+        TranscriptSpan::new(" ", SpanStyle::role(SpanRole::User)),
+    ];
+    let cont_prefix = [TranscriptSpan::new("  ", SpanStyle::role(SpanRole::User))];
+    let user_style = SpanStyle::role(SpanRole::User).with_bold();
+
+    let segments = group_blocks(&msg.content);
+    let mut logical_lines: Vec<Vec<TranscriptSpan>> = Vec::new();
+    let mut image_counter = 0usize;
+
+    for segment in segments {
+        match segment {
+            Segment::Text(text) => {
+                let clean = clean_multiline_with(&text, TextPlace::Plain, display);
+                for line in clean.split('\n') {
+                    logical_lines.push(vec![TranscriptSpan::new(line, user_style)]);
+                }
+            }
+            Segment::Block(block) => match block {
+                ContentBlock::Image { .. } => {
+                    image_counter += 1;
+                    logical_lines.push(vec![TranscriptSpan::new(
+                        format!("[Image #{image_counter}]"),
+                        user_style,
+                    )]);
+                }
+                ContentBlock::ResourceLink { uri, .. } | ContentBlock::Resource { uri, .. }
+                    if is_file_uri(uri) =>
+                {
+                    let chip = format_file_chip(uri, session_cwd, display);
+                    logical_lines.push(vec![TranscriptSpan::new(chip, user_style)]);
+                }
+                other => {
+                    for row in render_non_text_block(other, Detail::Compact, options, 0).0 {
+                        let spans = row
+                            .spans
+                            .into_iter()
+                            .map(|mut s| {
+                                if s.style.role == SpanRole::Text {
+                                    s.style = user_style;
+                                }
+                                s
+                            })
+                            .collect();
+                        logical_lines.push(spans);
+                    }
+                }
+            },
+        }
+    }
+
+    if logical_lines.is_empty() {
+        logical_lines.push(vec![TranscriptSpan::new("", user_style)]);
+    }
+
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (idx, line_spans) in logical_lines.into_iter().enumerate() {
+        let first_p: &[TranscriptSpan] = if idx == 0 { &prompt_mark } else { &cont_prefix };
+        let (rows, next) = wrap_words_prefixed(
+            &line_spans,
+            options.width,
+            first_p,
+            &cont_prefix,
+            RowBg::User,
+            cursor,
+            true,
+        );
+        cursor = next + 1;
+        out.extend(rows);
+    }
+    out
+}
+
+/// First-line sticky prompt row for `msg`: `> ` + first line, dim, cut with `…`.
+pub(crate) fn render_sticky_prompt(msg: &Message, options: RenderOptions) -> TranscriptRow {
+    let display = options.display();
+    let mut first_line = String::new();
+    let mut image_count = 0usize;
+    for segment in group_blocks(&msg.content) {
+        match segment {
+            Segment::Text(text) => {
+                let clean = clean_multiline_with(&text, TextPlace::Plain, display);
+                if let Some(line) = clean.split('\n').find(|l| !l.is_empty()) {
+                    first_line = line.to_owned();
+                    break;
+                }
+            }
+            Segment::Block(ContentBlock::Image { .. }) => {
+                image_count += 1;
+                if first_line.is_empty() {
+                    first_line = format!("[Image #{image_count}]");
+                    break;
+                }
+            }
+            Segment::Block(ContentBlock::ResourceLink { uri, .. })
+            | Segment::Block(ContentBlock::Resource { uri, .. })
+                if is_file_uri(uri) =>
+            {
+                if first_line.is_empty() {
+                    first_line = format_file_chip(uri, None, display);
+                    break;
+                }
+            }
+            Segment::Block(_) => {}
+        }
+    }
+    let full = format!("> {first_line}");
+    let cut = truncate_to_width_ellipsis(&full, options.width, display);
+    TranscriptRow::from_spans(
+        vec![TranscriptSpan::new(cut, SpanStyle::dim())],
+        RowBg::None,
+        0,
+    )
+}
+
+fn is_file_uri(uri: &str) -> bool {
+    uri.len() >= 5 && uri[..5].eq_ignore_ascii_case("file:")
+}
+
+/// Decode a `file:` URI into a display `@<path>` chip without touching the disk.
+fn format_file_chip(uri: &str, session_cwd: Option<&Path>, display: DisplayOptions) -> String {
+    let after_scheme = &uri[5..];
+    let raw_path = if let Some(after_slashes) = after_scheme.strip_prefix("//") {
+        if let Some(local) = after_slashes.strip_prefix("localhost/") {
+            format!("/{local}")
+        } else if after_slashes.starts_with('/') {
+            after_slashes.to_owned()
+        } else if let Some(slash) = after_slashes.find('/') {
+            after_slashes[slash..].to_owned()
+        } else {
+            after_slashes.to_owned()
+        }
+    } else {
+        after_scheme.to_owned()
+    };
+
+    let decoded = percent_decode(&raw_path);
+    let shown_path = match session_cwd
+        .and_then(|cwd| Path::new(&decoded).strip_prefix(cwd).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+    {
+        Some(rel) => rel.to_string_lossy().into_owned(),
+        None => decoded,
+    };
+    let clean = clean_single_line_with(&shown_path, TextPlace::Path, display);
+    format!("@{clean}")
+}
+
+fn percent_decode(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_owned();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn render_rich_message(
+    blocks: &[ContentBlock],
+    base_style: SpanStyle,
+    detail: Detail,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for segment in group_blocks(blocks) {
+        match segment {
+            Segment::Text(text) => {
+                let (rows, next) = render_markdown(&text, base_style, options, cursor);
+                cursor = next;
+                out.extend(rows);
+            }
+            Segment::Block(block) => {
+                let (rows, next) = render_non_text_block(block, detail, options, cursor);
+                cursor = next;
+                out.extend(rows);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(TranscriptRow::from_spans(Vec::new(), RowBg::None, 0));
+    }
+    out
+}
+
+fn render_non_text_block(
+    block: &ContentBlock,
+    detail: Detail,
+    options: RenderOptions,
+    base_offset: usize,
+) -> (Vec<TranscriptRow>, usize) {
+    let display = options.display();
+    match block {
+        ContentBlock::Text(_) => (Vec::new(), base_offset),
+        ContentBlock::Image {
+            mime_type, size, ..
+        } => {
+            let clean_mime = clean_single_line_with(mime_type, TextPlace::Plain, display);
+            let label = format!("[Image: {clean_mime}, {}]", format_binary_size(*size));
+            wrap_words(
+                &[TranscriptSpan::plain(label)],
+                options.width,
+                RowBg::None,
+                base_offset,
+            )
+        }
+        ContentBlock::Audio { mime_type, size } => {
+            let clean_mime = clean_single_line_with(mime_type, TextPlace::Plain, display);
+            let label = format!("[Audio: {clean_mime}, {}]", format_binary_size(*size));
+            wrap_words(
+                &[TranscriptSpan::plain(label)],
+                options.width,
+                RowBg::None,
+                base_offset,
+            )
+        }
+        ContentBlock::ResourceLink { name, uri, .. } => {
+            let safe = format_link(name, uri);
+            let mut style = SpanStyle::role(SpanRole::Link);
+            style.underline = true;
+            wrap_words(
+                &[TranscriptSpan::new(safe.display, style)],
+                options.width,
+                RowBg::None,
+                base_offset,
+            )
+        }
+        ContentBlock::Resource {
+            uri,
+            mime_type,
+            body,
+        } => {
+            let clean_uri = clean_single_line_with(uri, TextPlace::Url, display);
+            match body {
+                ResourceBody::Blob { size } => {
+                    let size_str = format_binary_size(*size);
+                    let label = match mime_type.as_deref().filter(|m| !m.is_empty()) {
+                        Some(mime) => {
+                            let clean_mime =
+                                clean_single_line_with(mime, TextPlace::Plain, display);
+                            format!("[File: {clean_uri}, {clean_mime}, {size_str}]")
+                        }
+                        None => format!("[File: {clean_uri}, {size_str}]"),
+                    };
+                    wrap_words(
+                        &[TranscriptSpan::plain(label)],
+                        options.width,
+                        RowBg::None,
+                        base_offset,
+                    )
+                }
+                ResourceBody::Text(text) => {
+                    let line_count = text.lines().count();
+                    let lines_word = if line_count == 1 {
+                        "1 line".to_owned()
+                    } else {
+                        format!("{line_count} lines")
+                    };
+                    if detail == Detail::Compact {
+                        let arrow = if options.ascii { ">" } else { "▸" };
+                        let header = format!("{arrow} {clean_uri} ({lines_word})");
+                        wrap_words(
+                            &[TranscriptSpan::new(header, SpanStyle::dim())],
+                            options.width,
+                            RowBg::None,
+                            base_offset,
+                        )
+                    } else {
+                        let arrow = if options.ascii { "v" } else { "▾" };
+                        let header = format!("{arrow} {clean_uri} ({lines_word})");
+                        let (mut rows, mut cursor) = wrap_words(
+                            &[TranscriptSpan::new(header, SpanStyle::dim())],
+                            options.width,
+                            RowBg::None,
+                            base_offset,
+                        );
+                        let clean_code = clean_multiline_with(text, TextPlace::Plain, display);
+                        let lang = if options.syntax_highlight {
+                            Language::from_uri_or_path(uri)
+                        } else {
+                            None
+                        };
+                        let code_base = SpanStyle::role(SpanRole::Text);
+                        for span_line in highlight_code(&clean_code, lang, code_base) {
+                            let (code_rows, next) =
+                                wrap_code_line(&span_line, options.width, cursor);
+                            cursor = next + 1;
+                            rows.extend(code_rows);
+                        }
+                        (rows, cursor)
+                    }
+                }
+            }
+        }
+        ContentBlock::Unsupported { type_name } => {
+            let clean_type = clean_single_line_with(type_name, TextPlace::Plain, display);
+            let label = format!("[Unsupported content: {clean_type}]");
+            wrap_words(
+                &[TranscriptSpan::new(label, SpanStyle::dim())],
+                options.width,
+                RowBg::None,
+                base_offset,
+            )
+        }
+    }
+}
+
+fn render_thought(
+    msg: &Message,
+    thoughts_mode: Thoughts,
+    detail: Detail,
+    streaming: bool,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    if thoughts_mode == Thoughts::Hidden || options.width == 0 {
+        return Vec::new();
+    }
+    if thoughts_mode == Thoughts::Shown || detail == Detail::Full {
+        let thought_style = SpanStyle::role(SpanRole::Thought).with_dim().with_italic();
+        return render_rich_message(&msg.content, thought_style, detail, options);
+    }
+
+    // Folded thought: one dim row `▸ Thought: <line>` (ASCII `> Thought: <line>`).
+    let display = options.display();
+    let mut full_text = String::new();
+    for block in &msg.content {
+        if let ContentBlock::Text(t) = block {
+            full_text.push_str(t);
+        }
+    }
+    let clean = clean_multiline_with(&full_text, TextPlace::Plain, display);
+    let chosen_line = if streaming {
+        clean
+            .split('\n')
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+    } else {
+        clean
+            .split('\n')
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+    };
+    let prefix = if options.ascii {
+        "> Thought: "
+    } else {
+        "▸ Thought: "
+    };
+    let row_text = if chosen_line.is_empty() {
+        prefix.trim_end().to_owned()
+    } else {
+        format!("{prefix}{chosen_line}")
+    };
+    let cut = truncate_to_width_ellipsis(&row_text, options.width, display);
+    vec![TranscriptRow::from_spans(
+        vec![TranscriptSpan::new(cut, SpanStyle::dim())],
+        RowBg::None,
+        0,
+    )]
+}
+
+fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let clean = clean_single_line_with(&note.text, TextPlace::Plain, display);
+    let (mark, mark_style, text_style) = match note.kind {
+        NoteKind::Information | NoteKind::Summary => (
+            if options.ascii { "- " } else { "· " },
+            SpanStyle::role(SpanRole::Info).with_dim(),
+            SpanStyle::dim(),
+        ),
+        NoteKind::Warning => (
+            "! ",
+            SpanStyle::role(SpanRole::Warning),
+            SpanStyle::role(SpanRole::Warning),
+        ),
+        NoteKind::Error => (
+            if options.ascii { "x " } else { "✗ " },
+            SpanStyle::role(SpanRole::Error),
+            SpanStyle::role(SpanRole::Error),
+        ),
+    };
+    let spans = vec![
+        TranscriptSpan::new(mark, mark_style),
+        TranscriptSpan::new(clean, text_style),
+    ];
+    wrap_words(&spans, options.width, RowBg::None, 0).0
+}
+
+fn render_tool_call(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let clean_label = clean_single_line_with(
+        call.label(),
+        TextPlace::for_tool_call_title(&call.kind),
+        display,
+    );
+    let (mark, mark_role) = match call.status {
+        ToolStatus::Pending => (if options.ascii { "o" } else { "○" }, SpanRole::TextDim),
+        ToolStatus::InProgress => (if options.ascii { "*" } else { "●" }, SpanRole::Accent),
+        ToolStatus::Completed => (if options.ascii { "+" } else { "✓" }, SpanRole::Success),
+        ToolStatus::Failed => (if options.ascii { "x" } else { "✗" }, SpanRole::Error),
+        ToolStatus::Cancelled => (if options.ascii { "-" } else { "⊘" }, SpanRole::TextDim),
+        ToolStatus::Stopped => (if options.ascii { "." } else { "◌" }, SpanRole::TextDim),
+        ToolStatus::Paused => (if options.ascii { "=" } else { "‖" }, SpanRole::Warning),
+    };
+    let full = format!("{mark} {clean_label}");
+    let cut = truncate_to_width_ellipsis(&full, options.width, display);
+    let mark_len = mark.len();
+    let spans = if cut.len() > mark_len {
+        vec![
+            TranscriptSpan::new(&cut[..mark_len], SpanStyle::role(mark_role)),
+            TranscriptSpan::plain(&cut[mark_len..]),
+        ]
+    } else {
+        vec![TranscriptSpan::new(cut, SpanStyle::role(mark_role))]
+    };
+    vec![TranscriptRow::from_spans(spans, RowBg::None, 0)]
+}

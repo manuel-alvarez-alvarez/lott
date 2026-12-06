@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use crate::footer;
 use crate::layout::{LiveArea, Regions};
+use crate::transcript::draw_transcript;
 
 /// The version of `lott`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -57,15 +58,17 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
 
-    let transcript = match state.visible() {
-        // The transcript task draws the timeline here.
-        Some(session) if !session.is_starting() => Text::default(),
-        _ => start_view(state),
-    };
-    frame.render_widget(
-        Paragraph::new(transcript).wrap(Wrap { trim: false }),
-        regions.transcript,
-    );
+    match state.visible() {
+        Some(session) if !session.is_starting() => {
+            draw_transcript(state, regions.transcript, frame);
+        }
+        _ => {
+            frame.render_widget(
+                Paragraph::new(start_view(state)).wrap(Wrap { trim: false }),
+                regions.transcript,
+            );
+        }
+    }
     let live_width = usize::from(regions.live.width);
     let live_options = display_options(state);
     let rows: Vec<Line> = live

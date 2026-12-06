@@ -1,0 +1,1440 @@
+//! Snapshot and view tests of the `transcript` capability on a backend in memory.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use insta::assert_snapshot;
+use lott_core::action;
+use lott_core::model::{
+    ContentBlock, Field, MessageKind, Note, NoteKind, PendingRequest, PromptId, ReportedState,
+    RequestKind, ResourceBody, SessionEvent, SessionUpdate, StateReport, ToolCallId,
+    ToolCallUpdate, ToolStatus,
+};
+use lott_core::settings::{Detail, Thoughts};
+use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
+use lott_tui::Painter;
+use ratatui::Terminal;
+use ratatui::backend::{CrosstermBackend, TestBackend};
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
+
+fn session_event(event: SessionEvent) -> Event {
+    Event::Agent(AgentEvent::Session(event))
+}
+
+fn opened(id: &str) -> Event {
+    session_event(SessionEvent::Opened {
+        id: id.into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+    })
+}
+
+fn update(id: &str, update: SessionUpdate) -> Event {
+    session_event(SessionEvent::Update {
+        session: id.into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update,
+    })
+}
+
+fn replayed(id: &str, update: SessionUpdate) -> Event {
+    session_event(SessionEvent::Update {
+        session: id.into(),
+        time: None,
+        update,
+    })
+}
+
+fn running(id: &str) -> Event {
+    update(
+        id,
+        SessionUpdate::State(StateReport {
+            state: ReportedState::Running,
+            stop_reason: None,
+            background: None,
+        }),
+    )
+}
+
+fn agent_chunk(id: Option<&str>, text: &str) -> SessionUpdate {
+    SessionUpdate::MessageChunk {
+        kind: MessageKind::Agent,
+        id: id.map(Into::into),
+        block: ContentBlock::Text(text.into()),
+    }
+}
+
+fn thought_chunk(id: Option<&str>, text: &str) -> SessionUpdate {
+    SessionUpdate::MessageChunk {
+        kind: MessageKind::Thought,
+        id: id.map(Into::into),
+        block: ContentBlock::Text(text.into()),
+    }
+}
+
+fn user_chunk(id: Option<&str>, text: &str) -> SessionUpdate {
+    SessionUpdate::MessageChunk {
+        kind: MessageKind::User,
+        id: id.map(Into::into),
+        block: ContentBlock::Text(text.into()),
+    }
+}
+
+fn tool_call(id: &str, title: Option<&str>, status: Option<ToolStatus>) -> SessionUpdate {
+    SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: title.map_or(Field::Keep, |t| Field::Value(t.into())),
+        status: status.map_or(Field::Keep, Field::Value),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+fn key(name: &str) -> Event {
+    Event::Key(Key::parse(name).expect("valid key"))
+}
+
+fn typed(state: &mut State, text: &str) {
+    for c in text.chars() {
+        state.update(Event::Key(Key::plain(KeyCode::Char(c))));
+    }
+}
+
+fn draw(state: &State, columns: u16, rows: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    terminal
+}
+
+fn transcript_rows(state: &State, columns: u16, rows: u16) -> Vec<String> {
+    let terminal = draw(state, columns, rows);
+    let buffer = terminal.backend().buffer();
+    let area = lott_tui::regions(state, buffer.area).transcript;
+    (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn row_text(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect::<String>()
+}
+
+// Scenario: transcript > Order of items > Late update of an earlier tool call
+#[test]
+fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", tool_call("t1", Some("Run check"), None)));
+    state.update(update("s1", agent_chunk(None, "Done")));
+    state.update(update(
+        "s1",
+        tool_call("t1", None, Some(ToolStatus::Completed)),
+    ));
+
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "✓ Run check                             "
+    "                                        "
+    "Done                                    "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Chunks with a message ID > Two messages that interleave
+#[test]
+fn interleaved_message_ids_assemble_in_first_seen_order() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(Some("m1"), "A1")));
+    state.update(update("s1", agent_chunk(Some("m2"), "B1")));
+    state.update(update("s1", agent_chunk(Some("m1"), "A2")));
+
+    let terminal = draw(&state, 30, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "A1A2                          "
+    "                              "
+    "B1                            "
+    "                              "
+    "                              "
+    "                              "
+    "┌────────────────────────────┐"
+    "│Connecting                  │"
+    "└────────────────────────────┘"
+    "? help · / commands · @ files "
+    "#);
+}
+
+// Scenario: transcript > Chunks with a message ID > One ID for a thought and a message
+#[test]
+fn thought_and_agent_message_sharing_an_id_render_as_two_items() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", thought_chunk(Some("m1"), "think")));
+    state.update(update("s1", agent_chunk(Some("m1"), "say")));
+
+    let shown: Vec<String> = transcript_rows(&state, 40, 10)
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .collect();
+    assert_eq!(shown, ["▸ Thought: think", "say"]);
+}
+
+// Scenario: transcript > Chunks without a message ID > Chunks of one message
+// Scenario: transcript > Chunks without a message ID > Tool call between two chunks
+// Scenario: transcript > Chunks without a message ID > Chunk after an item with an ID
+#[test]
+fn chunks_without_message_id_join_or_split_by_last_item_rules() {
+    let mut joined = State::default();
+    joined.update(opened("s1"));
+    joined.update(update("s1", agent_chunk(None, "Hel")));
+    joined.update(update("s1", agent_chunk(None, "lo")));
+    assert_eq!(transcript_rows(&joined, 40, 10)[0], "Hello");
+
+    let mut split_by_tool = State::default();
+    split_by_tool.update(opened("s1"));
+    split_by_tool.update(update("s1", agent_chunk(None, "A")));
+    split_by_tool.update(update(
+        "s1",
+        tool_call("t1", Some("ls"), Some(ToolStatus::Completed)),
+    ));
+    split_by_tool.update(update("s1", agent_chunk(None, "B")));
+    assert_eq!(
+        &transcript_rows(&split_by_tool, 40, 10)[..5],
+        ["A", "", "✓ ls", "", "B"]
+    );
+
+    let mut after_id = State::default();
+    after_id.update(opened("s1"));
+    after_id.update(update("s1", agent_chunk(Some("m1"), "A")));
+    after_id.update(update("s1", agent_chunk(None, "B")));
+    assert_eq!(&transcript_rows(&after_id, 40, 10)[..3], ["A", "", "B"]);
+}
+
+// Scenario: transcript > Blocks of one message > Text in three chunks
+#[test]
+fn three_text_chunks_join_with_no_separator_on_one_line() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(Some("m1"), "one")));
+    state.update(update("s1", agent_chunk(Some("m1"), " two")));
+    state.update(update("s1", agent_chunk(Some("m1"), " three")));
+
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "one two three");
+}
+
+// Scenario: transcript > Blocks of one message > Image between two texts
+#[test]
+fn image_block_between_texts_shows_on_its_own_line_between_them() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(Some("m1"), "Before")));
+    state.update(update(
+        "s1",
+        SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block: ContentBlock::Image {
+                mime_type: "image/png".into(),
+                size: 2048,
+                data: None,
+            },
+        },
+    ));
+    state.update(update("s1", agent_chunk(Some("m1"), "After")));
+
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "Before                                  "
+    "[Image: image/png, 2.0 KiB]             "
+    "After                                   "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Prompt of the user in the timeline > Agent that sends no echo
+#[test]
+fn user_prompt_shows_before_agent_answer_without_echo() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "fix the test");
+    state.update(key("enter"));
+    state.update(update("s1", agent_chunk(None, "ok")));
+
+    let rows = transcript_rows(&state, 40, 10);
+    assert_eq!(&rows[..3], ["> fix the test", "", "ok"]);
+}
+
+// Scenario: transcript > User chunks at other times > Replay of a stored session
+// Scenario: transcript > User chunks at other times > User chunk after the answer started
+#[test]
+fn user_chunks_outside_prompt_echo_form_distinct_messages() {
+    let mut replay = State::default();
+    replay.update(opened("s1"));
+    replay.update(replayed("s1", user_chunk(None, "hello")));
+    replay.update(replayed("s1", agent_chunk(None, "hi")));
+    replay.update(replayed("s1", user_chunk(None, "more")));
+    assert_eq!(
+        &transcript_rows(&replay, 40, 12)[..5],
+        ["> hello", "", "hi", "", "> more"]
+    );
+
+    let mut after_answer = State::default();
+    after_answer.update(opened("s1"));
+    typed(&mut after_answer, "a");
+    after_answer.update(key("enter"));
+    after_answer.update(update("s1", agent_chunk(None, "b")));
+    after_answer.update(update("s1", user_chunk(None, "c")));
+    assert_eq!(
+        &transcript_rows(&after_answer, 40, 12)[..5],
+        ["> a", "", "b", "", "> c"]
+    );
+}
+
+// Scenario: transcript > Look of a user message > Markdown marks in a prompt
+#[test]
+fn user_message_shows_literal_markdown_marks_and_user_background() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "use **bold** and # here");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(row_text(buffer, 0).trim_end(), "> use **bold** and # here");
+    for x in 0..40 {
+        assert_eq!(
+            buffer[(x, 0)].bg,
+            Color::DarkGray,
+            "user_background on cell {x}"
+        );
+    }
+}
+
+// Scenario: transcript > Look of a user message > Prompt with two lines
+#[test]
+fn second_line_of_user_message_starts_in_column_3_with_user_background() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "first");
+    state.update(key("ctrl+j"));
+    typed(&mut state, "second");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    assert_snapshot!(terminal.backend(), @r#"
+    "> first                                 "
+    "  second                                "
+    "                                        "
+    "                                        "
+    "                                        "
+    "⠋ Working 0s · Esc to interrupt         "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "Enter queue · Ctrl+X: interrupt and send"
+    "#);
+    // Column 3 (1-based) is 0-based index 2.
+    assert_eq!(buffer[(0, 1)].symbol(), " ");
+    assert_eq!(buffer[(1, 1)].symbol(), " ");
+    assert_eq!(buffer[(2, 1)].symbol(), "s");
+    assert_eq!(buffer[(2, 1)].bg, Color::DarkGray);
+}
+
+// Scenario: transcript > Attachments in a user message > File and image
+#[test]
+fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::PromptSent {
+            prompt: PromptId(1),
+            content: vec![
+                ContentBlock::Text("see".into()),
+                ContentBlock::ResourceLink {
+                    name: "main.rs".into(),
+                    uri: "file:///work/src/main.rs".into(),
+                    size: None,
+                    mime_type: None,
+                },
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    size: 1024,
+                    data: None,
+                },
+            ],
+        },
+    ));
+
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "> see                                   "
+    "  @src/main.rs                          "
+    "  [Image #1]                            "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Attachments in a user message > File outside the session directory
+#[test]
+fn user_message_shows_absolute_path_for_file_outside_session_directory() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::PromptSent {
+            prompt: PromptId(1),
+            content: vec![ContentBlock::ResourceLink {
+                name: "hosts".into(),
+                uri: "file:///etc/hosts".into(),
+                size: None,
+                mime_type: None,
+            }],
+        },
+    ));
+
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "> @/etc/hosts");
+}
+
+// Scenario: transcript > Markdown in an agent message > Markdown table
+#[test]
+fn agent_message_renders_every_construct_of_the_markdown_table() {
+    let mut settings = Settings::default();
+    settings.ui.theme = "dark".into();
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    let md = "\
+## Title
+
+**b** *i* ~~s~~ `c`
+
+[text](https://a.example) ![alt](https://a.example/i.png)
+
+- a
+  - nested
+
+3. a
+3. b
+
+- [ ] a
+- [x] b
+
+> q
+
+```rust
+let n = 1;
+```
+
+    indented
+
+| H1 | H2 |
+| --- | --- |
+| x | y |
+
+---
+
+hard1  
+hard2\\
+hard3
+
+soft1
+soft2
+
+<b>x</b>";
+    state.update(update("s1", agent_chunk(None, md)));
+
+    let terminal = draw(&state, 60, 42);
+    let buffer = terminal.backend().buffer();
+    let lines = transcript_rows(&state, 60, 42);
+
+    // Heading: `Title` in bold, no `#`.
+    assert_eq!(lines[0], "Title");
+    assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+
+    // Inline styles: bold, italic, strike, inline code with code_background and no backticks.
+    assert_eq!(lines[2], "b i s c");
+    assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
+    assert!(buffer[(2, 2)].modifier.contains(Modifier::ITALIC));
+    assert!(buffer[(4, 2)].modifier.contains(Modifier::CROSSED_OUT));
+    assert_ne!(
+        buffer[(6, 2)].bg,
+        Color::Reset,
+        "inline code has code_background"
+    );
+
+    // Link & Image.
+    assert!(lines.contains(&"text (https://a.example) alt (https://a.example/i.png)".to_owned()));
+
+    // Unordered + nested list (+2 cols).
+    assert!(lines.contains(&"• a".to_owned()));
+    assert!(lines.contains(&"  • nested".to_owned()));
+
+    // Ordered list (`3. a` and then `4. b`).
+    assert!(lines.contains(&"3. a".to_owned()));
+    assert!(lines.contains(&"4. b".to_owned()));
+
+    // Task list (`[ ] a` and `[x] b`).
+    assert!(lines.contains(&"[ ] a".to_owned()));
+    assert!(lines.contains(&"[x] b".to_owned()));
+
+    // Block quote (`│ q`, dim).
+    let q_y = lines
+        .iter()
+        .position(|l| l == "│ q")
+        .expect("blockquote row") as u16;
+    assert!(buffer[(0, q_y)].modifier.contains(Modifier::DIM));
+
+    // Fenced code block with label `rust` and indented code block with no label.
+    assert!(lines.contains(&"rust".to_owned()));
+    assert!(lines.contains(&"let n = 1;".to_owned()));
+    assert!(lines.contains(&"indented".to_owned()));
+
+    // Table, horizontal rule, hard breaks, soft breaks, literal HTML.
+    assert!(lines.iter().any(|l| l.contains("H1 │ H2")));
+    assert!(lines.contains(&"─".repeat(60)));
+    assert!(lines.contains(&"hard1".to_owned()));
+    assert!(lines.contains(&"hard2".to_owned()));
+    assert!(lines.contains(&"hard3".to_owned()));
+    assert!(lines.contains(&"soft1 soft2".to_owned()));
+    assert!(lines.contains(&"<b>x</b>".to_owned()));
+
+    // Also verify ASCII variants (`- a`, `> q`, `-`).
+    let mut ascii_settings = Settings::default();
+    ascii_settings.ui.ascii = true;
+    let mut ascii_state = State::new(ascii_settings, Vec::new());
+    ascii_state.update(opened("s1"));
+    ascii_state.update(update("s1", agent_chunk(None, "- a\n\n> q\n\n---")));
+    let ascii_lines = transcript_rows(&ascii_state, 30, 12);
+    assert_eq!(&ascii_lines[..5], ["- a", "", "> q", "", &"-".repeat(30)]);
+}
+
+// Scenario: transcript > Markdown in an agent message > Construct that is not in the table
+#[test]
+fn unsupported_markdown_constructs_show_as_source_text() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "Water is H~2~O[^1]")));
+
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "Water is H~2~O[^1]");
+}
+
+// Scenario: transcript > Markdown of a message that is not complete > Open code fence
+#[test]
+fn open_code_fence_shows_label_and_code_with_no_backticks() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "```rust\nfn main() {")));
+
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "rust                                    "
+    "fn main() {                             "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Markdown of a message that is not complete > Open bold
+#[test]
+fn open_bold_shows_text_in_bold_with_no_asterisks() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "**impor")));
+
+    let terminal = draw(&state, 30, 10);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(row_text(buffer, 0).trim_end(), "impor");
+    assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+}
+
+// Scenario: transcript > Markdown of a message that is not complete > Fence that closes later
+#[test]
+fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
+    let mut settings = Settings::default();
+    settings.ui.theme = "dark".into();
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "```\na")));
+    state.update(update("s1", agent_chunk(None, "\n```\nDone")));
+
+    let terminal = draw(&state, 30, 10);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(row_text(buffer, 0).trim_end(), "a");
+    assert_eq!(row_text(buffer, 1).trim_end(), "Done");
+    assert_ne!(buffer[(0, 0)].bg, Color::Reset, "code block row");
+    assert_eq!(buffer[(0, 1)].bg, Color::Reset, "Done is normal text");
+}
+
+// Scenario: transcript > Code blocks > Long line
+#[test]
+fn code_block_wraps_200_character_line_across_3_rows_at_width_80() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    let long_code: String = (0..200)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    state.update(update(
+        "s1",
+        agent_chunk(None, &format!("```\n{long_code}\n```")),
+    ));
+
+    let rows = transcript_rows(&state, 80, 12);
+    assert_eq!(rows[0].len(), 80);
+    assert_eq!(rows[1].len(), 80);
+    assert_eq!(rows[2].len(), 40);
+    assert_eq!(format!("{}{}{}", rows[0], rows[1], rows[2]), long_code);
+}
+
+// Scenario: transcript > Code blocks > Block with no label
+#[test]
+fn code_block_without_language_shows_code_background_and_no_label_row() {
+    let mut settings = Settings::default();
+    settings.ui.theme = "dark".into();
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "```\nx = 1\n```")));
+
+    let terminal = draw(&state, 30, 10);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(row_text(buffer, 0).trim_end(), "x = 1");
+    assert_eq!(row_text(buffer, 1).trim_end(), "");
+    assert_ne!(buffer[(0, 0)].bg, Color::Reset);
+}
+
+// Scenario: transcript > Syntax colour > Known label
+// Scenario: transcript > Syntax colour > Unknown language
+// Scenario: transcript > Syntax colour > Setting is off
+#[test]
+fn syntax_colour_applies_only_for_known_languages_when_enabled() {
+    // Known label (`golang`).
+    let mut known = State::default();
+    known.update(opened("s1"));
+    known.update(update(
+        "s1",
+        agent_chunk(None, "```golang\nx := \"a\"\n```"),
+    ));
+    let t_known = draw(&known, 40, 10);
+    let b_known = t_known.backend().buffer();
+    let known_colours: std::collections::HashSet<Color> =
+        (0..8).map(|x| b_known[(x, 1)].fg).collect();
+    assert!(
+        known_colours.len() > 1,
+        "more than one colour: {known_colours:?}"
+    );
+
+    // Unknown language (`zzz`).
+    let mut unknown = State::default();
+    unknown.update(opened("s1"));
+    unknown.update(update("s1", agent_chunk(None, "```zzz\nx := \"a\"\n```")));
+    let t_unknown = draw(&unknown, 40, 10);
+    let b_unknown = t_unknown.backend().buffer();
+    assert_eq!(row_text(b_unknown, 0).trim_end(), "zzz");
+    let unknown_colours: std::collections::HashSet<Color> =
+        (0..8).map(|x| b_unknown[(x, 1)].fg).collect();
+    assert_eq!(unknown_colours.len(), 1);
+
+    // Setting is off.
+    let mut settings = Settings::default();
+    settings.transcript.syntax_highlight = false;
+    let mut off = State::new(settings, Vec::new());
+    off.update(opened("s1"));
+    off.update(update(
+        "s1",
+        agent_chunk(None, "```rust\nlet x = \"a\";\n```"),
+    ));
+    let t_off = draw(&off, 40, 10);
+    let b_off = t_off.backend().buffer();
+    let off_colours: std::collections::HashSet<Color> = (0..12).map(|x| b_off[(x, 1)].fg).collect();
+    assert_eq!(off_colours.len(), 1);
+}
+
+// Scenario: transcript > Tables > Table that fits
+#[test]
+fn table_that_fits_uses_widest_cell_widths_without_wrapping() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        agent_chunk(None, "| Name | Note |\n| --- | --- |\n| a | b |"),
+    ));
+
+    let rows = transcript_rows(&state, 80, 10);
+    assert_eq!(rows[0], "Name │ Note");
+    assert_eq!(rows[1], "─────┼─────");
+    assert_eq!(rows[2], "a    │ b");
+}
+
+// Scenario: transcript > Tables > Wide cell
+#[test]
+fn table_with_wide_cell_keeps_narrow_column_and_wraps_wide_column_within_width() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    let two_hundred = "w".repeat(200);
+    state.update(update(
+        "s1",
+        agent_chunk(
+            None,
+            &format!("| Name | Note |\n| --- | --- |\n| a | {two_hundred} |"),
+        ),
+    ));
+
+    let rows = transcript_rows(&state, 60, 14);
+    assert!(rows[0].starts_with("Name │ Note"));
+    // First body row starts with `a    │ ` (4-col first column).
+    assert!(rows[2].starts_with("a    │ "));
+    // Second cell wraps across multiple rows (200 chars in 53 cols = 4 rows), none > 60 cols.
+    let body_rows: Vec<&String> = rows.iter().skip(2).take_while(|r| !r.is_empty()).collect();
+    assert!(body_rows.len() > 1);
+    assert!(rows.iter().all(|r| r.chars().count() <= 60));
+}
+
+// Scenario: transcript > Tables as stacked records > Ten columns on a narrow screen
+#[test]
+fn ten_column_table_on_40_col_screen_renders_as_stacked_records() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    let headers = (1..=10)
+        .map(|i| format!("C{i}"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let sep = (1..=10).map(|_| "---").collect::<Vec<_>>().join(" | ");
+    let vals = (1..=10)
+        .map(|i| format!("v{i}"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    state.update(update(
+        "s1",
+        agent_chunk(None, &format!("| {headers} |\n| {sep} |\n| {vals} |")),
+    ));
+
+    let terminal = draw(&state, 40, 16);
+    assert_snapshot!(terminal.backend(), @r#"
+    "C1: v1                                  "
+    "C2: v2                                  "
+    "C3: v3                                  "
+    "C4: v4                                  "
+    "C5: v5                                  "
+    "C6: v6                                  "
+    "C7: v7                                  "
+    "C8: v8                                  "
+    "C9: v9                                  "
+    "C10: v10                                "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Blocks that are not text > Block table
+#[test]
+fn non_text_blocks_render_each_row_of_the_block_table() {
+    let forty_lines = (1..=40)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let blocks = [
+        ContentBlock::Image {
+            mime_type: "image/png".into(),
+            size: 2048,
+            data: None,
+        },
+        ContentBlock::Audio {
+            mime_type: "audio/wav".into(),
+            size: 4096,
+        },
+        ContentBlock::ResourceLink {
+            name: "spec".into(),
+            uri: "https://a.example/spec".into(),
+            size: None,
+            mime_type: None,
+        },
+        ContentBlock::Resource {
+            uri: "file:///work/a.rs".into(),
+            mime_type: None,
+            body: ResourceBody::Text(forty_lines),
+        },
+        ContentBlock::Resource {
+            uri: "file:///work/a.pdf".into(),
+            mime_type: Some("application/pdf".into()),
+            body: ResourceBody::Blob { size: 512 },
+        },
+        ContentBlock::Resource {
+            uri: "file:///work/a.bin".into(),
+            mime_type: None,
+            body: ResourceBody::Blob { size: 512 },
+        },
+        ContentBlock::Unsupported {
+            type_name: "video".into(),
+        },
+    ];
+    let mut state = State::default();
+    state.update(opened("s1"));
+    for block in blocks {
+        state.update(update(
+            "s1",
+            SessionUpdate::MessageChunk {
+                kind: MessageKind::Agent,
+                id: Some("m1".into()),
+                block,
+            },
+        ));
+    }
+
+    let rows = transcript_rows(&state, 60, 14);
+    assert_eq!(
+        &rows[..7],
+        [
+            "[Image: image/png, 2.0 KiB]",
+            "[Audio: audio/wav, 4.0 KiB]",
+            "spec (https://a.example/spec)",
+            "▸ file:///work/a.rs (40 lines)",
+            "[File: file:///work/a.pdf, application/pdf, 512 B]",
+            "[File: file:///work/a.bin, 512 B]",
+            "[Unsupported content: video]",
+        ]
+    );
+}
+
+// Scenario: transcript > Embedded text resource > Open an embedded text
+#[test]
+fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
+    let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Full;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block: ContentBlock::Resource {
+                uri: "file:///work/a.rs".into(),
+                mime_type: None,
+                body: ResourceBody::Text("fn f() {\n    let s = \"hi\";\n}".into()),
+            },
+        },
+    ));
+
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "▾ file:///work/a.rs (3 lines)           "
+    "fn f() {                                "
+    "    let s = "hi";                       "
+    "}                                       "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+    let buf = terminal.backend().buffer();
+    // `fn` is highlighted via `.rs` extension.
+    assert_ne!(buf[(0, 1)].fg, buf[(6, 1)].fg);
+}
+
+// Scenario: transcript > Folded thoughts > Thought that streams
+// Scenario: transcript > Folded thoughts > Thought that ended
+// Scenario: transcript > Folded thoughts > Long first line
+#[test]
+fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(running("s1"));
+    state.update(update("s1", thought_chunk(None, "Read the file\n")));
+    state.update(update("s1", thought_chunk(None, "Check the port")));
+
+    // Streaming: newest non-empty line.
+    assert_eq!(
+        transcript_rows(&state, 40, 10)[0],
+        "▸ Thought: Check the port"
+    );
+
+    // Ended when an agent message arrives: first non-empty line.
+    state.update(update("s1", agent_chunk(None, "Done")));
+    assert_eq!(
+        transcript_rows(&state, 40, 10)[0],
+        "▸ Thought: Read the file"
+    );
+
+    // Long first line truncated to 40 columns with `…`.
+    let mut long_state = State::default();
+    long_state.update(opened("s1"));
+    long_state.update(update("s1", thought_chunk(None, &"x".repeat(100))));
+    let row = &transcript_rows(&long_state, 40, 10)[0];
+    assert_eq!(lott_core::safety::display_width(row), 40);
+    assert!(row.ends_with('…'));
+}
+
+// Scenario: transcript > Shown and hidden thoughts > Shown thought
+// Scenario: transcript > Shown and hidden thoughts > Hidden thought
+#[test]
+fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
+    let mut shown_settings = Settings::default();
+    shown_settings.transcript.thoughts = Thoughts::Shown;
+    let mut shown = State::new(shown_settings, Vec::new());
+    shown.update(opened("s1"));
+    shown.update(update("s1", thought_chunk(None, "one\n\ntwo")));
+    let terminal = draw(&shown, 30, 10);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "one");
+    assert_eq!(row_text(buf, 2).trim_end(), "two");
+    assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
+    assert!(buf[(0, 0)].modifier.contains(Modifier::ITALIC));
+
+    let mut hidden_settings = Settings::default();
+    hidden_settings.transcript.thoughts = Thoughts::Hidden;
+    let mut hidden = State::new(hidden_settings, Vec::new());
+    hidden.update(opened("s1"));
+    hidden.update(update("s1", thought_chunk(None, "secret")));
+    hidden.update(update("s1", agent_chunk(None, "Done")));
+    let rows = transcript_rows(&hidden, 30, 10);
+    assert_eq!(rows[0], "Done");
+    assert!(
+        rows.iter()
+            .all(|r| !r.contains("secret") && !r.contains("Thought"))
+    );
+}
+
+// Scenario: transcript > Thoughts toggle > Show the thoughts
+// Scenario: transcript > Thoughts toggle > Other session keeps its mode
+#[test]
+fn thoughts_toggle_updates_visible_session_and_footer_only() {
+    let mut state = State::default();
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake".into(),
+    }));
+    state.update(opened("b"));
+    state.update(update("b", thought_chunk(None, "b1\n\nb2")));
+    state.update(Event::Run(action::action("session.new").unwrap()));
+    state.update(session_event(SessionEvent::Started {
+        local: lott_core::model::LocalId(2),
+        id: "a".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+        config_options: Vec::new(),
+    }));
+    state.update(update("a", thought_chunk(None, "a1\n\na2")));
+
+    state.update(key("alt+t"));
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "a1");
+    assert_eq!(row_text(buf, 2).trim_end(), "a2");
+    // The footer also shows the agent and the session count after the message.
+    assert!(row_text(buf, 9).trim_end().starts_with("Thoughts shown"));
+
+    state.update(session_event(SessionEvent::Closed { id: "a".into() }));
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "▸ Thought: b1");
+}
+
+// Scenario: transcript > Detail of a session view > Full detail shows a folded thought
+// Scenario: transcript > Detail toggle > Toggle to full detail
+// Scenario: transcript > Detail toggle > Other session keeps its detail
+#[test]
+fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
+    let mut state = State::default();
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake".into(),
+    }));
+    state.update(opened("b"));
+    state.update(update("b", thought_chunk(None, "one\n\ntwo")));
+    state.update(Event::Run(action::action("session.new").unwrap()));
+    state.update(session_event(SessionEvent::Started {
+        local: lott_core::model::LocalId(2),
+        id: "a".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+        config_options: Vec::new(),
+    }));
+    state.update(update("a", thought_chunk(None, "one\n\ntwo")));
+
+    state.update(key("ctrl+o"));
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "one");
+    assert_eq!(row_text(buf, 2).trim_end(), "two");
+    assert!(row_text(buf, 9).trim_end().starts_with("Full detail"));
+
+    state.update(session_event(SessionEvent::Closed { id: "a".into() }));
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "▸ Thought: one");
+}
+
+// Scenario: transcript > Text width > Wide screen with a limit
+// Scenario: transcript > Text width > Limit larger than the screen
+#[test]
+fn ui_max_width_clamps_transcript_wrapping_to_smaller_of_screen_and_limit() {
+    let mut settings = Settings::default();
+    settings.ui.max_width = 80;
+    let mut wide = State::new(settings.clone(), Vec::new());
+    wide.update(opened("s1"));
+    wide.update(update("s1", agent_chunk(None, &"a".repeat(300))));
+
+    let t_wide = draw(&wide, 120, 14);
+    let b_wide = t_wide.backend().buffer();
+    let t_area = lott_tui::regions(&wide, b_wide.area).transcript;
+    for y in t_area.y..t_area.bottom() {
+        for x in 80..120 {
+            assert_eq!(
+                b_wide[(x, y)].symbol(),
+                " ",
+                "no text after col 80 at ({x}, {y})"
+            );
+        }
+    }
+
+    let mut narrow = State::new(settings, Vec::new());
+    narrow.update(opened("s1"));
+    narrow.update(update("s1", agent_chunk(None, &"b".repeat(120))));
+    let rows = transcript_rows(&narrow, 60, 12);
+    assert_eq!(rows[0].len(), 60);
+    assert_eq!(rows[1].len(), 60);
+}
+
+// Scenario: transcript > Follow the end > New text while the view follows
+// Scenario: transcript > Follow the end > New text after a scroll up
+// Scenario: transcript > New items row > Three new items
+// Scenario: transcript > New items row > Back to the end
+// Scenario: transcript > New items row > Item that grows
+// Scenario: transcript > Scroll actions > Half a page
+// Scenario: transcript > Scroll actions > Scroll while a permission dialog is open
+#[test]
+fn follow_scroll_and_new_items_row_work_on_the_screen() {
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 60,
+        rows: 24,
+    });
+    state.update(opened("s1"));
+    for i in 1..=200 {
+        state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind: NoteKind::Information,
+                text: format!("row {i}"),
+            }),
+        ));
+    }
+    // Half a page on 20-row transcript moves up by 10 rows (181..=200 -> 171..=190).
+    assert_eq!(transcript_rows(&state, 60, 24).last().unwrap(), "· row 200");
+    state.update(key("pageup"));
+    let scrolled = transcript_rows(&state, 60, 24);
+    assert_eq!(scrolled[0], "· row 171");
+    assert_eq!(scrolled[19], "· row 190");
+
+    // Three new items -> `↓ 3 new` on the last transcript row, rows above stay unchanged.
+    state.update(update("s1", agent_chunk(None, &"extra\n\n".repeat(25))));
+    state.update(update(
+        "s1",
+        tool_call("t1", Some("Read 1"), Some(ToolStatus::Completed)),
+    ));
+    state.update(update(
+        "s1",
+        tool_call("t2", Some("Read 2"), Some(ToolStatus::Completed)),
+    ));
+    let with_new = transcript_rows(&state, 60, 24);
+    assert_eq!(&scrolled[..19], &with_new[..19]);
+    assert_eq!(with_new[19], "↓ 3 new");
+
+    // Ctrl+End returns to the end and clears `↓ 3 new`.
+    state.update(key("ctrl+end"));
+    let back = transcript_rows(&state, 60, 24);
+    assert_eq!(back[19], "✓ Read 2");
+    assert!(back.iter().all(|r| !r.contains("new")));
+
+    // New text while following stays in view.
+    state.update(update("s1", agent_chunk(None, "new line")));
+    assert_eq!(transcript_rows(&state, 60, 24)[19], "new line");
+
+    // Growing item after scroll up shows no `new` row.
+    state.update(key("pageup"));
+    state.update(update("s1", agent_chunk(None, " appended")));
+    assert!(
+        transcript_rows(&state, 60, 24)
+            .iter()
+            .all(|r| !r.contains("↓"))
+    );
+
+    // Scroll while a permission request waits keeps the request open.
+    state.update(key("ctrl+end"));
+    state.update(running("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "r1".into(),
+            kind: RequestKind::Permission {
+                tool_call: None,
+                options: Vec::new(),
+            },
+        }),
+    ));
+    state.update(key("pageup"));
+    assert_ne!(
+        transcript_rows(&state, 60, 24).last().unwrap(),
+        "new line appended"
+    );
+    assert_eq!(state.visible().unwrap().requests.len(), 1);
+}
+
+// Scenario: transcript > Resize > Resize after a scroll up
+// Scenario: transcript > Resize > Resize while the view follows
+#[test]
+fn resize_preserves_top_character_when_scrolled_and_end_when_following() {
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 100,
+        rows: 14,
+    });
+    state.update(opened("s1"));
+    let words =
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+    let body = (1..=15)
+        .map(|n| {
+            if n == 6 {
+                "Step 4: check the connection state".to_owned()
+            } else {
+                format!("Step {n}: {words}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    state.update(update("s1", agent_chunk(None, &body)));
+
+    // Following: resize from 30 rows to 20 rows keeps last row in view.
+    state.update(Event::Resize {
+        columns: 100,
+        rows: 30,
+    });
+    state.update(Event::Resize {
+        columns: 100,
+        rows: 20,
+    });
+    assert!(
+        transcript_rows(&state, 100, 20)
+            .last()
+            .unwrap()
+            .starts_with("Step 15:")
+    );
+
+    // Scrolled to `Step 4` at width 100, then resized to width 60.
+    state.update(Event::Resize {
+        columns: 100,
+        rows: 14,
+    });
+    state.update(key("ctrl+home"));
+    state.update(key("pagedown"));
+    state.update(key("pagedown"));
+    assert!(transcript_rows(&state, 100, 14)[0].starts_with("Step 4"));
+
+    state.update(Event::Resize {
+        columns: 60,
+        rows: 14,
+    });
+    assert!(transcript_rows(&state, 60, 14)[0].starts_with("Step 4"));
+}
+
+// Scenario: transcript > Sticky prompt > Long answer
+// Scenario: transcript > Sticky prompt > Prompt in view
+#[test]
+fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
+    let mut short = State::default();
+    short.update(opened("s1"));
+    typed(&mut short, "hi");
+    short.update(key("enter"));
+    short.update(update("s1", agent_chunk(None, "ok")));
+    let short_rows = transcript_rows(&short, 40, 10);
+    assert_eq!(
+        short_rows.iter().filter(|r| *r == "> hi").count(),
+        1,
+        "shown once when in view"
+    );
+
+    let mut long = State::default();
+    long.update(opened("s1"));
+    typed(&mut long, "explain the port race");
+    long.update(key("enter"));
+    let answer = (1..=20)
+        .map(|n| format!("paragraph {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    long.update(update("s1", agent_chunk(None, &answer)));
+
+    let terminal = draw(&long, 40, 12);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "> explain the port race");
+    assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
+    assert_eq!(buf[(0, 0)].bg, Color::Reset);
+}
+
+// Scenario: transcript > Notes > Note kinds
+#[test]
+fn notes_show_kind_marks_dim_information_and_ascii_forms() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    for kind in [NoteKind::Information, NoteKind::Warning, NoteKind::Error] {
+        state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind,
+                text: "Port 8080 is busy".into(),
+            }),
+        ));
+    }
+
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_snapshot!(terminal.backend(), @r#"
+    "· Port 8080 is busy                     "
+    "! Port 8080 is busy                     "
+    "✗ Port 8080 is busy                     "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+    assert!(buf[(2, 0)].modifier.contains(Modifier::DIM));
+
+    let mut ascii_settings = Settings::default();
+    ascii_settings.ui.ascii = true;
+    let mut ascii_state = State::new(ascii_settings, Vec::new());
+    ascii_state.update(opened("s1"));
+    for kind in [NoteKind::Information, NoteKind::Warning, NoteKind::Error] {
+        ascii_state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind,
+                text: "Port 8080 is busy".into(),
+            }),
+        ));
+    }
+    assert_eq!(
+        &transcript_rows(&ascii_state, 40, 10)[..3],
+        [
+            "- Port 8080 is busy",
+            "! Port 8080 is busy",
+            "x Port 8080 is busy"
+        ]
+    );
+}
+
+// Scenario: transcript > Space between items > Message, two tool calls, message
+#[test]
+fn spacing_leaves_one_empty_row_around_messages_and_none_between_tool_calls() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "First")));
+    state.update(update(
+        "s1",
+        tool_call("t1", Some("Read a"), Some(ToolStatus::Completed)),
+    ));
+    state.update(update(
+        "s1",
+        tool_call("t2", Some("Read b"), Some(ToolStatus::Completed)),
+    ));
+    state.update(update("s1", agent_chunk(None, "Last")));
+
+    let terminal = draw(&state, 40, 11);
+    assert_snapshot!(terminal.backend(), @r#"
+    "First                                   "
+    "                                        "
+    "✓ Read a                                "
+    "✓ Read b                                "
+    "                                        "
+    "Last                                    "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+}
+
+// Scenario: transcript > Empty session > New session
+// Scenario: transcript > Empty session > First item
+#[test]
+fn empty_session_shows_hint_until_first_item_arrives() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+
+    let empty = draw(&state, 40, 10);
+    assert_snapshot!(empty.backend(), @r#"
+    "Type a prompt. ? for help.              "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+
+    typed(&mut state, "hello");
+    state.update(key("enter"));
+    let rows = transcript_rows(&state, 40, 10);
+    assert_eq!(rows[0], "> hello");
+    assert!(rows.iter().all(|r| !r.contains("Type a prompt")));
+}
+
+// Scenario: transcript > Session that loads > End of a load
+#[test]
+fn session_load_shows_end_and_no_new_indicator_on_completion() {
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 60,
+        rows: 24,
+    });
+    state.update(opened("s1"));
+    state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
+    for i in 1..=150 {
+        state.update(replayed(
+            "s1",
+            agent_chunk(Some(&format!("m{i}")), &format!("item {i}")),
+        ));
+    }
+    state.update(key("pageup"));
+    for i in 151..=300 {
+        state.update(replayed(
+            "s1",
+            agent_chunk(Some(&format!("m{i}")), &format!("item {i}")),
+        ));
+    }
+    assert!(
+        transcript_rows(&state, 60, 24)
+            .iter()
+            .all(|r| !r.contains("new"))
+    );
+
+    state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
+    let rows = transcript_rows(&state, 60, 24);
+    assert_eq!(rows.last().unwrap(), "item 300");
+    assert!(rows.iter().all(|r| !r.contains("new")));
+}
+
+// Scenario: transcript > Draw only what changed > One chunk in a long timeline
+#[test]
+fn one_chunk_in_10000_item_timeline_writes_fewer_than_two_screens_of_bytes() {
+    use std::io::{self, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct CountingWriter(Arc<AtomicUsize>);
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.fetch_add(buf.len(), Ordering::Relaxed);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 80,
+        rows: 24,
+    });
+    state.update(opened("s1"));
+    for i in 0..10_000 {
+        state.update(update(
+            "s1",
+            agent_chunk(Some(&format!("m{i}")), &format!("message {i}")),
+        ));
+    }
+
+    let counter = CountingWriter::default();
+    let backend = CrosstermBackend::new(counter.clone());
+    let mut terminal = Terminal::with_options(
+        backend,
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .unwrap();
+    let mut painter = Painter::default();
+    painter.draw(&mut terminal, &state).unwrap();
+
+    // Reset byte count after the initial draw, then stream one chunk `x`.
+    counter.0.store(0, Ordering::Relaxed);
+    state.update(update("s1", agent_chunk(Some("m9999"), "x")));
+    painter.draw(&mut terminal, &state).unwrap();
+
+    let bytes_written = counter.0.load(Ordering::Relaxed);
+    assert!(
+        bytes_written > 0 && bytes_written < 3840,
+        "expected 1..3840 bytes, got {bytes_written}"
+    );
+    assert_eq!(
+        transcript_rows(&state, 80, 24).last().unwrap(),
+        "message 9999x"
+    );
+}
+
+#[test]
+fn agent_text_in_transcript_passes_through_content_safety_clean_functions() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        agent_chunk(
+            None,
+            "esc:\u{001b}[2J c1:\u{009b} cr:safe\revil zwsp:pass\u{200b}word [link](https://exa\u{202e}mple.com)",
+        ),
+    ));
+
+    let row = &transcript_rows(&state, 120, 10)[0];
+    assert!(!row.contains('\u{001b}'));
+    assert!(!row.contains('\u{009b}'));
+    assert!(!row.contains('\r'));
+    assert!(!row.contains('\u{200b}'));
+    assert!(!row.contains('\u{202e}'));
+    assert!(row.contains("esc:\u{fffd}[2J"));
+    assert!(row.contains("c1:\u{fffd}"));
+    assert!(row.contains("cr:safeevil"));
+    assert!(row.contains("zwsp:password"));
+    assert!(row.contains("link (https://exa<U+202E>mple.com)"));
+}

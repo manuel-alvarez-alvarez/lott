@@ -103,3 +103,34 @@ pub enum ResourceBody {
 
 /// The content blocks of one prompt.
 pub type PromptContent = Vec<ContentBlock>;
+
+/// Drop raw image bytes and embedded file text before storing a sent prompt in
+/// the timeline, so the user message keeps chips at their places without
+/// retaining or displaying file contents or image data.
+pub fn timeline_prompt_content(content: PromptContent) -> PromptContent {
+    content
+        .into_iter()
+        .map(|block| match block {
+            ContentBlock::Image {
+                mime_type, size, ..
+            } => ContentBlock::Image {
+                mime_type,
+                size,
+                data: None,
+            },
+            ContentBlock::Resource {
+                uri,
+                mime_type,
+                body,
+            } if uri.starts_with("file://") => ContentBlock::Resource {
+                uri,
+                mime_type,
+                body: match body {
+                    ResourceBody::Text(_) => ResourceBody::Text(String::new()),
+                    blob => blob,
+                },
+            },
+            other => other,
+        })
+        .collect()
+}

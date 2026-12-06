@@ -19,7 +19,7 @@ use std::time::{Instant, SystemTime};
 
 pub use content::{
     CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId,
-    ResourceBody, SessionId, TerminalId, ToolCallId,
+    ResourceBody, SessionId, TerminalId, ToolCallId, timeline_prompt_content,
 };
 pub use field::Field;
 pub use session::{
@@ -67,6 +67,10 @@ pub enum SessionEvent {
     },
     /// A session and its child sessions are no longer live.
     Closed { id: SessionId },
+    /// A session started loading/replaying its history (`session/load` or `session/resume`).
+    LoadStarted { id: SessionId },
+    /// The setup/load response arrived: the session finished loading and follows its end.
+    Loaded { id: SessionId },
     /// An update of a session.
     Update {
         session: SessionId,
@@ -158,13 +162,27 @@ impl Sessions {
         }
     }
 
+    /// Mutable iterator over all ready and starting live sessions.
+    pub(crate) fn live_mut(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.sessions.values_mut().chain(self.starting.values_mut())
+    }
+
     /// Make a starting session. It is the visible session at once.
-    pub(crate) fn start(&mut self, cwd: PathBuf, additional: Vec<PathBuf>) -> LocalId {
+    pub(crate) fn start(
+        &mut self,
+        cwd: PathBuf,
+        additional: Vec<PathBuf>,
+        transcript_defaults: &crate::settings::Transcript,
+    ) -> LocalId {
         self.local_ids += 1;
         let local = LocalId(self.local_ids);
         let before = self.visible_place().cloned();
-        self.starting
-            .insert(local, Session::starting(cwd, additional, before));
+        let mut starting = Session::starting(cwd, additional, before);
+        starting.transcript = crate::transcript::TranscriptView::new(
+            transcript_defaults.thoughts,
+            transcript_defaults.detail,
+        );
+        self.starting.insert(local, starting);
         self.live.push(Place::Starting(local));
         self.visible = Some(Place::Starting(local));
         local
@@ -189,7 +207,7 @@ impl Sessions {
         if was_visible {
             self.visible = match &failed.setup {
                 Setup::Starting { return_to } => return_to.clone(),
-                Setup::Ready | Setup::ApplyingDefaults => None,
+                Setup::Ready | Setup::ApplyingDefaults | Setup::Loading => None,
             };
         }
         Some(failed)
@@ -233,7 +251,12 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn apply(&mut self, event: SessionEvent, now: Instant) {
+    pub(crate) fn apply(
+        &mut self,
+        event: SessionEvent,
+        now: Instant,
+        transcript_defaults: &crate::settings::Transcript,
+    ) {
         match event {
             SessionEvent::Opened {
                 id,
@@ -241,7 +264,14 @@ impl Sessions {
                 additional_directories,
             } => {
                 let local = self.oldest_starting();
-                self.open(local, id, cwd, additional_directories, Vec::new());
+                self.open(
+                    local,
+                    id,
+                    cwd,
+                    additional_directories,
+                    Vec::new(),
+                    transcript_defaults,
+                );
             }
             SessionEvent::Started {
                 local,
@@ -251,12 +281,30 @@ impl Sessions {
                 config_options,
             } => {
                 let local = self.starting.contains_key(&local).then_some(local);
-                self.open(local, id, cwd, additional_directories, config_options);
+                self.open(
+                    local,
+                    id,
+                    cwd,
+                    additional_directories,
+                    config_options,
+                    transcript_defaults,
+                );
             }
             SessionEvent::SetupFailed { local, .. } => {
                 self.fail_setup(local);
             }
             SessionEvent::Closed { id } => self.close(&id),
+            SessionEvent::LoadStarted { id } => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.setup = Setup::Loading;
+                }
+            }
+            SessionEvent::Loaded { id } => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.setup = Setup::Ready;
+                    session.transcript.follow();
+                }
+            }
             SessionEvent::Update {
                 session,
                 time,
@@ -274,9 +322,14 @@ impl Sessions {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         config_options: Vec<ConfigOption>,
+        transcript_defaults: &crate::settings::Transcript,
     ) {
         let mut session = Session::live(id.clone(), cwd, additional_directories);
         session.config_options = config_options;
+        session.transcript = crate::transcript::TranscriptView::new(
+            transcript_defaults.thoughts,
+            transcript_defaults.detail,
+        );
         let ready = Place::Ready(id.clone());
         let known = self.live.contains(&ready);
         match local.and_then(|local| self.starting.remove(&local).map(|s| (local, s))) {
@@ -286,6 +339,7 @@ impl Sessions {
                 session.queue = starting.queue;
                 session.queue_drafts = starting.queue_drafts;
                 session.queue_paused = starting.queue_paused;
+                session.transcript = starting.transcript;
                 let old = Place::Starting(local);
                 if known {
                     self.live.retain(|live| *live != old);
@@ -365,11 +419,12 @@ impl Sessions {
             return;
         }
         if let Some(parent_session) = self.sessions.get_mut(&parent) {
-            parent_session
+            let (place, _) = parent_session
                 .timeline
-                .upsert(ItemKey::Subagent(child.clone()), || {
+                .upsert_place(ItemKey::Subagent(child.clone()), || {
                     Item::Subagent(child.clone())
                 });
+            parent_session.newest_item = Some(place);
         }
         let session = self
             .sessions

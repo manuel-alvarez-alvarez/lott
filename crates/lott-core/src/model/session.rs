@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::composer::Draft;
+use crate::settings::{Detail, Thoughts};
+use crate::transcript::TranscriptView;
 
 use super::Place;
 use super::content::{
@@ -82,6 +84,10 @@ pub struct Session {
     turn_usage: Option<TokenUse>,
     /// The timeline places of the items that the agent dropped, as ranges.
     dimmed: Vec<std::ops::Range<usize>>,
+    /// The index of the item touched by the newest timeline update of this session.
+    pub(crate) newest_item: Option<usize>,
+    /// Per-session transcript view state (thoughts mode, detail, scroll, cache).
+    pub(crate) transcript: TranscriptView,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -132,6 +138,8 @@ pub enum Setup {
     },
     /// The agent answered `session/new`, and `session_defaults` are still running.
     ApplyingDefaults,
+    /// `lott` sent `session/load` or `session/resume` and has no answer.
+    Loading,
 }
 
 impl Session {
@@ -157,6 +165,30 @@ impl Session {
     /// Whether the setup of the session has not finished yet.
     pub fn is_starting(&self) -> bool {
         matches!(self.setup, Setup::Starting { .. } | Setup::ApplyingDefaults)
+    }
+
+    /// Whether the session is replaying/loading history before its setup answer.
+    pub fn is_loading(&self) -> bool {
+        matches!(self.setup, Setup::Loading)
+    }
+
+    /// The thoughts display mode of this session view.
+    pub fn thoughts(&self) -> Thoughts {
+        self.transcript.thoughts
+    }
+
+    /// The detail mode of this session view.
+    pub fn detail(&self) -> Detail {
+        self.transcript.detail
+    }
+
+    /// Whether the transcript view of this session follows the end.
+    pub fn is_following(&self) -> bool {
+        self.transcript.is_following()
+    }
+
+    pub(crate) fn newest_item(&self) -> Option<usize> {
+        self.newest_item
     }
 
     /// A child session. Its state is unknown until the agent reports one.
@@ -202,6 +234,8 @@ impl Session {
             turn_clock: None,
             turn_usage: None,
             dimmed: Vec::new(),
+            newest_item: None,
+            transcript: TranscriptView::default(),
         }
     }
 
@@ -380,35 +414,49 @@ impl Session {
         match update {
             SessionUpdate::MessageChunk { kind, id, block } => self.message_chunk(kind, id, block),
             SessionUpdate::Message { kind, id, content } => {
-                let item = self
+                let (place, item) = self
                     .timeline
-                    .upsert(ItemKey::Message(kind, id.clone()), || {
+                    .upsert_place(ItemKey::Message(kind, id.clone()), || {
                         Item::Message(Message::new(kind, Some(id)))
                     });
                 if let Item::Message(message) = item {
+                    if let Some(prompt) = &mut message.prompt
+                        && !matches!(content, Field::Keep)
+                    {
+                        prompt.echoed = true;
+                    }
                     content.apply_list(&mut message.content);
                 }
+                self.newest_item = Some(place);
             }
             SessionUpdate::PromptSent { prompt, content } => {
                 if self.sending.as_ref().is_some_and(|s| s.prompt == prompt) {
                     self.sending = None;
                 }
                 self.queue_paused = false;
-                self.timeline.push(Item::Message(Message {
-                    content,
-                    prompt: Some(SentPrompt {
-                        id: prompt,
-                        echoed: false,
-                    }),
-                    ..Message::new(MessageKind::User, None)
-                }));
+                let already_present = self.timeline.items().iter().any(|item| {
+                    matches!(item, Item::Message(Message { prompt: Some(p), .. }) if p.id == prompt)
+                });
+                if !already_present {
+                    let place = self.timeline.push(Item::Message(Message {
+                        content,
+                        prompt: Some(SentPrompt {
+                            id: prompt,
+                            echoed: false,
+                        }),
+                        ..Message::new(MessageKind::User, None)
+                    }));
+                    self.newest_item = Some(place);
+                }
             }
             SessionUpdate::PromptAccepted { prompt, message_id } => {
                 self.prompt_accepted(prompt, message_id)
             }
             SessionUpdate::ToolCall(update) => self.tool_call(*update),
             SessionUpdate::ToolCallContentChunk { id, content } => {
-                self.tool_call_mut(id).content.push(content);
+                let (place, call) = self.tool_call_mut_place(id);
+                call.content.push(content);
+                self.newest_item = Some(place);
             }
             SessionUpdate::Terminal(update) => self.terminal(update),
             SessionUpdate::TerminalOutput { id, data } => {
@@ -440,7 +488,7 @@ impl Session {
             }
             SessionUpdate::SessionMessage(update) => {
                 let update = *update;
-                let message = self.session_message_mut(update.id);
+                let (place, message) = self.session_message_mut(update.id);
                 update.sender.apply(&mut message.sender);
                 update.recipient.apply(&mut message.recipient);
                 update.sender_message.apply(&mut message.sender_message);
@@ -448,25 +496,38 @@ impl Session {
                     .recipient_message
                     .apply(&mut message.recipient_message);
                 update.content.apply_list(&mut message.content);
+                self.newest_item = Some(place);
             }
             SessionUpdate::SessionMessageChunk { id, block } => {
-                self.session_message_mut(id).content.push(block);
+                let (place, message) = self.session_message_mut(id);
+                message.content.push(block);
+                self.newest_item = Some(place);
             }
             SessionUpdate::Compaction(update) => {
-                let compaction = self.compaction_mut(update.id);
+                let (place, compaction) = self.compaction_mut(update.id);
                 update
                     .status
                     .apply_or(&mut compaction.status, CompactionStatus::InProgress);
                 update.summary.apply_list(&mut compaction.summary);
                 update.error.apply(&mut compaction.error);
+                self.newest_item = Some(place);
             }
             SessionUpdate::CompactionSummaryChunk { id, block } => {
-                self.compaction_mut(id).summary.push(block);
+                let (place, compaction) = self.compaction_mut(id);
+                compaction.summary.push(block);
+                self.newest_item = Some(place);
             }
-            SessionUpdate::Notice(notice) => self.timeline.push(Item::Notice(notice)),
-            SessionUpdate::Note(note) => self.timeline.push(Item::Note(note)),
+            SessionUpdate::Notice(notice) => {
+                let place = self.timeline.push(Item::Notice(notice));
+                self.newest_item = Some(place);
+            }
+            SessionUpdate::Note(note) => {
+                let place = self.timeline.push(Item::Note(note));
+                self.newest_item = Some(place);
+            }
             SessionUpdate::ShellCommand(command) => {
-                self.timeline.push(Item::ShellCommand(command));
+                let place = self.timeline.push(Item::ShellCommand(command));
+                self.newest_item = Some(place);
             }
             // A child session shows no suggestion.
             SessionUpdate::Suggestions(suggestions) => {
@@ -502,16 +563,24 @@ impl Session {
     /// joins the last item when that item has the same kind and no ID.
     fn message_chunk(&mut self, kind: MessageKind, id: Option<MessageId>, block: ContentBlock) {
         if let Some(id) = id {
-            let item = self
+            let (place, item) = self
                 .timeline
-                .upsert(ItemKey::Message(kind, id.clone()), || {
+                .upsert_place(ItemKey::Message(kind, id.clone()), || {
                     Item::Message(Message::new(kind, Some(id)))
                 });
             if let Item::Message(message) = item {
-                message.content.push(block);
+                match &mut message.prompt {
+                    Some(prompt) if !prompt.echoed => {
+                        prompt.echoed = true;
+                        message.content = vec![block];
+                    }
+                    _ => message.content.push(block),
+                }
             }
+            self.newest_item = Some(place);
             return;
         }
+        let last_place = self.timeline.items().len().saturating_sub(1);
         if let Some(Item::Message(last)) = self.timeline.last_mut()
             && last.kind == kind
             && last.id.is_none()
@@ -524,11 +593,13 @@ impl Session {
                 }
                 _ => last.content.push(block),
             }
+            self.newest_item = Some(last_place);
             return;
         }
         let mut message = Message::new(kind, None);
         message.content.push(block);
-        self.timeline.push(Item::Message(message));
+        let place = self.timeline.push(Item::Message(message));
+        self.newest_item = Some(place);
     }
 
     /// The prompt gets the message ID. An item that already has that ID
@@ -546,6 +617,14 @@ impl Session {
                 if other < place {
                     place -= 1;
                 }
+                self.transcript.on_item_removed(other);
+                if let Some(newest) = &mut self.newest_item {
+                    if *newest == other {
+                        *newest = place;
+                    } else if *newest > other {
+                        *newest -= 1;
+                    }
+                }
                 match self.timeline.remove(other) {
                     Item::Message(message) => Some(message.content),
                     _ => None,
@@ -557,13 +636,16 @@ impl Session {
             message.id = Some(id);
             if let Some(content) = earlier {
                 message.content = content;
+                if let Some(sent) = &mut message.prompt {
+                    sent.echoed = true;
+                }
             }
         }
         self.timeline.index();
     }
 
     fn tool_call(&mut self, update: ToolCallUpdate) {
-        let call = self.tool_call_mut(update.id);
+        let (place, call) = self.tool_call_mut_place(update.id);
         update.title.apply(&mut call.title);
         update.name.apply(&mut call.name);
         update.kind.apply_or(&mut call.kind, ToolKind::Other);
@@ -575,15 +657,16 @@ impl Session {
         update.raw_input.apply(&mut call.raw_input);
         update.raw_output.apply(&mut call.raw_output);
         update.can_cancel.apply_or(&mut call.can_cancel, false);
+        self.newest_item = Some(place);
     }
 
-    fn tool_call_mut(&mut self, id: ToolCallId) -> &mut ToolCall {
+    fn tool_call_mut_place(&mut self, id: ToolCallId) -> (usize, &mut ToolCall) {
         let key = ItemKey::ToolCall(id.clone());
         match self
             .timeline
-            .upsert(key, || Item::ToolCall(ToolCall::new(id)))
+            .upsert_place(key, || Item::ToolCall(ToolCall::new(id)))
         {
-            Item::ToolCall(call) => call,
+            (place, Item::ToolCall(call)) => (place, call),
             _ => unreachable!("the key of a tool call names a tool call"),
         }
     }
@@ -604,7 +687,7 @@ impl Session {
             .or_insert_with(|| Terminal::new(id))
     }
 
-    fn session_message_mut(&mut self, id: MessageId) -> &mut SessionMessage {
+    fn session_message_mut(&mut self, id: MessageId) -> (usize, &mut SessionMessage) {
         let key = ItemKey::SessionMessage(id.clone());
         let make = || {
             Item::SessionMessage(SessionMessage {
@@ -616,13 +699,13 @@ impl Session {
                 content: Vec::new(),
             })
         };
-        match self.timeline.upsert(key, make) {
-            Item::SessionMessage(message) => message,
+        match self.timeline.upsert_place(key, make) {
+            (place, Item::SessionMessage(message)) => (place, message),
             _ => unreachable!("the key of a session message names a session message"),
         }
     }
 
-    fn compaction_mut(&mut self, id: CompactionId) -> &mut Compaction {
+    fn compaction_mut(&mut self, id: CompactionId) -> (usize, &mut Compaction) {
         let key = ItemKey::Compaction(id.clone());
         let make = || {
             Item::Compaction(Compaction {
@@ -632,8 +715,8 @@ impl Session {
                 error: None,
             })
         };
-        match self.timeline.upsert(key, make) {
-            Item::Compaction(compaction) => compaction,
+        match self.timeline.upsert_place(key, make) {
+            (place, Item::Compaction(compaction)) => (place, compaction),
             _ => unreachable!("the key of a compaction names a compaction"),
         }
     }
@@ -675,7 +758,8 @@ impl Session {
         elapsed: Duration,
     ) {
         if let Some((kind, text)) = crate::turn::stop_note(stop) {
-            self.timeline.push(Item::Note(Note { kind, text }));
+            let place = self.timeline.push(Item::Note(Note { kind, text }));
+            self.newest_item = Some(place);
         }
         if matches!(stop, Some(StopReason::Error(_))) {
             return;
@@ -688,10 +772,11 @@ impl Session {
                 crate::turn::format_tokens(usage.output)
             ));
         }
-        self.timeline.push(Item::Note(Note {
+        let place = self.timeline.push(Item::Note(Note {
             kind: NoteKind::Summary,
             text,
         }));
+        self.newest_item = Some(place);
     }
 }
 

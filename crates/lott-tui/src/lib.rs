@@ -11,6 +11,7 @@ mod layout;
 mod probe;
 mod screen;
 mod terminal;
+mod transcript;
 
 use std::io;
 use std::path::Path;

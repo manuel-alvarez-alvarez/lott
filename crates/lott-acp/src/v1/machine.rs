@@ -13,7 +13,7 @@ use lott_core::model::{
     PromptId, Question, QuestionMode, ReportedState, RequestId, RequestKind, SelectValue,
     SessionEvent, SessionId, SessionMessageUpdate, SessionUpdate, StateReport, StopReason,
     SubagentUpdate, TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId, ToolCallUpdate,
-    ToolContent, TurnError,
+    ToolContent, TurnError, timeline_prompt_content,
 };
 use lott_core::{
     Abilities, AgentEvent, AuthKind, AuthMethod, HandshakeInfo, ModelCommand, OptionValue,
@@ -699,6 +699,9 @@ impl Machine {
                         known.history = false;
                     }
                 }
+                self.session_event(SessionEvent::Loaded {
+                    id: session.clone(),
+                });
             }
             Err(error) => {
                 self.forget(session);
@@ -1104,10 +1107,11 @@ impl Machine {
         };
         self.sessions.insert(id.clone(), known);
         self.session_event(SessionEvent::Opened {
-            id,
+            id: id.clone(),
             cwd,
             additional_directories: additional,
         });
+        self.session_event(SessionEvent::LoadStarted { id });
     }
 
     /// Cancel the waiting requests of the session and its child sessions,
@@ -1898,39 +1902,6 @@ fn suggestion(value: &Value) -> Option<PromptContent> {
         .iter()
         .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::ResourceLink { .. }));
     (sendable && !content.is_empty()).then_some(content)
-}
-
-/// Drop raw image bytes and embedded file text before storing a sent prompt in
-/// the timeline, so the user message keeps chips at their places without
-/// retaining or displaying file contents or image data.
-fn timeline_prompt_content(content: PromptContent) -> PromptContent {
-    content
-        .into_iter()
-        .map(|block| match block {
-            ContentBlock::Image {
-                mime_type, size, ..
-            } => ContentBlock::Image {
-                mime_type,
-                size,
-                data: None,
-            },
-            ContentBlock::Resource {
-                uri,
-                mime_type,
-                body,
-            } if uri.starts_with("file://") => ContentBlock::Resource {
-                uri,
-                mime_type,
-                body: match body {
-                    lott_core::model::ResourceBody::Text(_) => {
-                        lott_core::model::ResourceBody::Text(String::new())
-                    }
-                    blob => blob,
-                },
-            },
-            other => other,
-        })
-        .collect()
 }
 
 /// Wire metadata extracted from one received line.
