@@ -322,18 +322,6 @@ fn composer_lines(terminal: &Terminal) -> Vec<String> {
     lines
 }
 
-fn wait_until_fast(terminal: &Terminal, claim: &str, holds: impl Fn(&Terminal) -> bool) {
-    let start = Instant::now();
-    while !holds(terminal) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "timeout: {claim}\noutput: {:?}",
-            terminal.output()
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
 // Scenario: terminal-integration > Start probes > Probe table
 fn probe_table_order_and_program_status_toggle() {
     let env = Env::new();
@@ -379,15 +367,13 @@ fn probe_table_order_and_program_status_toggle() {
 fn terminal_answers_only_the_last_probe() {
     let env = Env::new();
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
-    wait_until_fast(&terminal, "DA1 query arrives", |t| {
-        t.output().contains(QUERY_DA1)
-    });
+    terminal.wait_until_fast("DA1 query arrives", |t| t.output().contains(QUERY_DA1));
 
     let probes_seen = Instant::now();
     thread::sleep(Duration::from_millis(5));
     terminal.press(b"\x1b[?62;c");
 
-    wait_until_fast(&terminal, "first screen appears after DA1", |t| {
+    terminal.wait_until_fast("first screen appears after DA1", |t| {
         t.screen().contents().contains(NAME_AND_VERSION)
     });
     let elapsed = probes_seen.elapsed();
@@ -427,12 +413,10 @@ fn terminal_that_does_not_answer_draws_within_100_ms() {
     assert!(PROBE_TIMEOUT <= Duration::from_millis(100));
     let env = Env::new();
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
-    wait_until_fast(&terminal, "probes written", |t| {
-        t.output().contains(QUERY_DA1)
-    });
+    terminal.wait_until_fast("probes written", |t| t.output().contains(QUERY_DA1));
     let probes_at = Instant::now();
 
-    wait_until_fast(&terminal, "first screen appears without answers", |t| {
+    terminal.wait_until_fast("first screen appears without answers", |t| {
         t.screen().contents().contains(NAME_AND_VERSION)
     });
     let elapsed = probes_at.elapsed();
@@ -638,13 +622,16 @@ fn frame_with_synchronized_output_support() {
     terminal.press(b"\x1b[?2026;2$y\x1b[?62;c");
     terminal.wait_for_first_screen();
 
-    let seen = terminal.output().len();
+    let seen = terminal.mark();
     fs::write(&go, "").expect("trigger agent");
-    terminal.wait_until("agent update draws", |t| {
+    // The terminal can show the cells before the end of the frame arrives.
+    terminal.wait_until("agent update draws and the frame ends", |t| {
+        let delta = t.output_since(seen);
         t.screen().contents().contains("Connected: SyncAgent")
+            && delta.rfind(END_SYNC) > delta.find("SyncAgent")
     });
 
-    let delta = &terminal.output()[seen..];
+    let delta = &terminal.output_since(seen);
     let begin = delta.find(BEGIN_SYNC).expect("CSI ? 2026 h before frame");
     let cells = delta.find("SyncAgent").expect("changed cells in frame");
     let end = delta.rfind(END_SYNC).expect("CSI ? 2026 l after frame");
@@ -667,13 +654,13 @@ fn frame_without_synchronized_output_support() {
     let mut terminal = Terminal::start(env.lott_command(&script, None));
     terminal.wait_for_first_screen();
 
-    let seen = terminal.output().len();
+    let seen = terminal.mark();
     fs::write(&go, "").expect("trigger agent");
     terminal.wait_until("agent update draws", |t| {
         t.screen().contents().contains("Connected: PlainAgent")
     });
 
-    let delta = &terminal.output()[seen..];
+    let delta = &terminal.output_since(seen);
     assert!(!delta.contains("2026"), "unexpected sync output: {delta:?}");
 
     terminal.press(QUIT);
@@ -686,13 +673,13 @@ fn one_footer_change_writes_no_transcript_cell() {
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
-    let seen = terminal.output().len();
+    let seen = terminal.mark();
     terminal.press(CTRL_C);
     terminal.wait_until("footer shows quit hint", |t| {
         rows(t).last().map(String::as_str) == Some(QUIT_HINT)
     });
 
-    let delta = &terminal.output()[seen..];
+    let delta = &terminal.output_since(seen);
     let fresh = screen_of(delta.as_bytes(), 100, 30);
     // Transcript occupies rows 0..26 on a 100x30 terminal with empty draft.
     for row in 0..26 {
@@ -717,11 +704,10 @@ fn redraw_action_writes_each_cell_of_the_screen() {
     terminal.press(b"hello");
     terminal.wait_until("draft shows hello", |t| composer_lines(t) == vec!["hello"]);
 
-    let seen = terminal.output().len();
+    let seen = terminal.mark();
     terminal.press(CTRL_L);
     terminal.wait_until("full redraw writes screen again", |t| {
-        let delta = &t.output()[seen..];
-        let fresh = screen_of(delta.as_bytes(), 100, 30);
+        let fresh = screen_of(t.output_since(seen).as_bytes(), 100, 30);
         let text = fresh.contents();
         text.contains(NAME_AND_VERSION) && text.contains("hello")
     });
@@ -783,22 +769,25 @@ fn suspend_and_resume_restores_and_keeps_draft() {
     });
     assert_eq!(terminal.output().matches(QUERY_DA1).count(), 1);
 
-    let before_suspend = terminal.output().len();
+    let before_suspend = terminal.mark();
     terminal.press(CTRL_Z);
 
     // Wait until the job-control parent observes `SIGTSTP`.
-    terminal.wait_until("lott stops with SIGTSTP", |_| env.path("stopped").exists());
+    // The file can exist before the parent writes the signal.
+    terminal.wait_until("lott stops with SIGTSTP", |_| {
+        fs::read_to_string(env.path("stopped")).is_ok_and(|text| !text.is_empty())
+    });
     assert_eq!(fs::read_to_string(env.path("stopped")).unwrap(), "SIGTSTP");
 
     // While stopped: primary screen, visible cursor, restored modes and termios.
     terminal.assert_restored();
-    let suspend_out = &terminal.output()[before_suspend..];
+    let suspend_out = &terminal.output_since(before_suspend);
     assert!(suspend_out.contains(DISABLE_KEYBOARD), "{suspend_out:?}");
     assert!(suspend_out.contains(DISABLE_PASTE), "{suspend_out:?}");
     assert!(suspend_out.contains(DISABLE_FOCUS), "{suspend_out:?}");
 
     // Send SIGCONT via the job-control parent.
-    let before_resume = terminal.output().len();
+    let before_resume = terminal.mark();
     fs::write(env.path("continue"), "").expect("continue trigger written");
 
     terminal.wait_until("lott resumes with the same draft", |t| {
@@ -807,7 +796,7 @@ fn suspend_and_resume_restores_and_keeps_draft() {
     });
 
     // Must not probe again, and must turn features back on.
-    let resume_out = &terminal.output()[before_resume..];
+    let resume_out = &terminal.output_since(before_resume);
     assert_eq!(terminal.output().matches(QUERY_DA1).count(), 1);
     assert!(resume_out.contains(ENABLE_KEYBOARD), "{resume_out:?}");
     assert!(resume_out.contains(ENABLE_PASTE), "{resume_out:?}");
@@ -824,6 +813,7 @@ fn agent_writes_while_lott_is_stopped() {
     let record_path = env.path("agent.record");
     let go = env.path("agent.go");
     let alive = env.path("agent.alive");
+    let written = env.path("agent.written");
     // While `lott` is stopped, the agent stays running, writes three chunks
     // (two JSON-RPC notifications + handshake response) in order, and stays alive.
     let script = Script::new()
@@ -843,11 +833,17 @@ fn agent_writes_while_lott_is_stopped() {
         })
         .then(Step::Respond {
             result: initialize_result(Some("abc"), None),
+        })
+        .then(Step::Touch {
+            path: written.clone(),
         });
 
     let mut terminal = Terminal::start(env.job_control_command(&script));
     terminal.wait_for_first_screen();
-    terminal.wait_until("agent recorded its pid", |_| record_path.exists());
+    // The file can exist before the agent writes its line.
+    terminal.wait_until("agent recorded its pid", |_| {
+        fs::read_to_string(&record_path).is_ok_and(|text| text.ends_with('\n'))
+    });
     let rec: Record =
         serde_json::from_str(fs::read_to_string(&record_path).unwrap().trim()).unwrap();
 
@@ -864,8 +860,9 @@ fn agent_writes_while_lott_is_stopped() {
         "agent process must stay running while lott is stopped"
     );
 
-    // Give the agent a moment to finish writing into the pipe before SIGCONT.
-    thread::sleep(Duration::from_millis(50));
+    terminal.wait_until("agent writes all chunks while lott is stopped", |_| {
+        written.exists()
+    });
     fs::write(env.path("continue"), "").expect("continue written");
 
     terminal.wait_until("lott reads agent messages after SIGCONT", |t| {
@@ -943,10 +940,17 @@ fn split_arrow_key_reads_up_and_not_escape() {
     terminal.press(b"\x1b");
     thread::sleep(Duration::from_millis(10));
     terminal.press(b"[A");
-    thread::sleep(Duration::from_millis(100));
-    assert!(
-        terminal.screen().contents().contains("Transcript"),
-        "split arrow must not run esc"
+    // `lott` reads the keys in order, so the redraw shows the state after the
+    // split arrow key. Only an open viewer writes `Transcript`.
+    let seen = terminal.mark();
+    terminal.press(CTRL_L);
+    terminal.wait_until(
+        "split arrow does not run esc: the redraw shows the viewer",
+        |t| {
+            screen_of(t.output_since(seen).as_bytes(), 100, 30)
+                .contents()
+                .contains("Transcript")
+        },
     );
 
     terminal.press(CTRL_C);
@@ -962,12 +966,12 @@ fn restore_table_on_exit_and_crash() {
     terminal.press(b"\x1b[?0u\x1b[?2026;2$y\x1b[?62;c");
     terminal.wait_for_first_screen();
 
-    let before_quit = terminal.output().len();
+    let before_quit = terminal.mark();
     terminal.press(QUIT);
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);
 
     terminal.assert_restored();
-    let restore = &terminal.output()[before_quit..];
+    let restore = &terminal.output_since(before_quit);
     assert!(restore.contains(DISABLE_KEYBOARD), "{restore:?}");
     assert!(restore.contains(DISABLE_PASTE), "{restore:?}");
     assert!(restore.contains(DISABLE_FOCUS), "{restore:?}");

@@ -14,6 +14,8 @@ lott-tui.workspace = true
 [dev-dependencies]
 libtest-mimic = "0.8"
 lott-fake-agent.workspace = true
+# The version of `portable-pty`, which gives the terminal modes as `nix` types.
+nix = { version = "0.28", features = ["term"] }
 portable-pty = "0.9.0"
 rustix = { version = "1.1", features = ["process", "stdio", "termios"] }
 serde_json = "1"

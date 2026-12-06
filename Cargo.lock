@@ -1122,6 +1122,7 @@ dependencies = [
  "lott-fake-agent",
  "lott-host",
  "lott-tui",
+ "nix 0.28.0",
  "portable-pty",
  "rustix",
  "serde_json",

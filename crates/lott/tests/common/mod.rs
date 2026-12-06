@@ -7,11 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use nix::sys::termios::{LocalFlags, cfgetispeed, cfgetospeed};
 use portable_pty::{
-    Child, CommandBuilder, ExitStatus, MasterPty, PtySize, SlavePty, native_pty_system,
+    Child, CommandBuilder, ExitStatus, MasterPty, PtyPair, PtySize, SlavePty, native_pty_system,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The time between two checks of a condition.
+const POLL: Duration = Duration::from_millis(10);
+/// The time between two checks of a condition that a test times closely.
+const FAST_POLL: Duration = Duration::from_millis(1);
 
 pub const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 pub const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
@@ -36,9 +41,7 @@ pub struct Terminal {
 impl Terminal {
     /// Start `command` as the owner of a new terminal of 100x30.
     pub fn start(command: CommandBuilder) -> Self {
-        let pty = native_pty_system()
-            .openpty(size(100, 30))
-            .expect("a pseudo-terminal opens");
+        let pty = open_pty();
         let modes_before_start = modes(pty.master.as_ref());
         let mut reader = pty.master.try_clone_reader().expect("the reader opens");
         let input = pty.master.take_writer().expect("the writer opens");
@@ -76,13 +79,36 @@ impl Terminal {
         String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
     }
 
+    /// The position of the end of the output, for [`Self::output_since`].
+    ///
+    /// The position counts bytes. A read can end inside a character, so the
+    /// length of [`Self::output`] can differ from it.
+    pub fn mark(&self) -> usize {
+        self.output.lock().unwrap().len()
+    }
+
+    /// The output that the process wrote after `mark`.
+    pub fn output_since(&self, mark: usize) -> String {
+        String::from_utf8_lossy(&self.output.lock().unwrap()[mark..]).into_owned()
+    }
+
     /// What a terminal of the present size shows after all the output.
     pub fn screen(&self) -> vt100::Screen {
         let size = self.master().get_size().expect("the size is readable");
         screen_of(&self.output.lock().unwrap(), size.cols, size.rows)
     }
 
+    /// Wait until `holds` is true. Fail after the timeout.
     pub fn wait_until(&self, claim: &str, holds: impl Fn(&Self) -> bool) {
+        self.poll_until(POLL, claim, holds);
+    }
+
+    /// Wait as [`Self::wait_until`] does, with more checks for a test that measures the time.
+    pub fn wait_until_fast(&self, claim: &str, holds: impl Fn(&Self) -> bool) {
+        self.poll_until(FAST_POLL, claim, holds);
+    }
+
+    fn poll_until(&self, poll: Duration, claim: &str, holds: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !holds(self) {
             assert!(
@@ -90,7 +116,7 @@ impl Terminal {
                 "timeout: {claim}\noutput: {:?}",
                 self.output()
             );
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(poll);
         }
     }
 
@@ -142,7 +168,7 @@ impl Terminal {
                 "timeout: the process exits\noutput: {:?}",
                 self.output()
             );
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(POLL);
         }
     }
 
@@ -196,6 +222,25 @@ pub fn screen_of(output: &[u8], columns: u16, rows: u16) -> vt100::Screen {
     parser.screen().clone()
 }
 
+/// Open a pseudo-terminal of 100x30.
+///
+/// Under load, the macOS kernel can fail an open with its internal code -6
+/// (`EREDRIVEOPEN`), which means "open again". So a failed open runs again.
+fn open_pty() -> PtyPair {
+    const ATTEMPTS: usize = 5;
+    let mut attempt = 1;
+    loop {
+        match native_pty_system().openpty(size(100, 30)) {
+            Ok(pty) => return pty,
+            Err(error) if attempt < ATTEMPTS => {
+                eprintln!("open of a pseudo-terminal, attempt {attempt}: {error}");
+                attempt += 1;
+            }
+            Err(error) => panic!("a pseudo-terminal opens: {error}"),
+        }
+    }
+}
+
 fn size(columns: u16, rows: u16) -> PtySize {
     PtySize {
         rows,
@@ -205,7 +250,23 @@ fn size(columns: u16, rows: u16) -> PtySize {
     }
 }
 
+/// The modes of the terminal, without the state bits of the kernel.
+///
+/// The macOS kernel sets the state bit `PENDIN` at each change to canonical
+/// input, and clears it at the next input. It is not a mode, so a restored
+/// terminal can show it.
 fn modes(master: &(dyn MasterPty + Send)) -> String {
-    let modes = master.get_termios().expect("the modes are readable");
-    format!("{modes:?}")
+    let mut modes = master.get_termios().expect("the modes are readable");
+    modes.local_flags.remove(LocalFlags::PENDIN);
+    // The debug text of `Termios` also shows a copy that ignores the change above.
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        modes.input_flags,
+        modes.output_flags,
+        modes.control_flags,
+        modes.local_flags,
+        modes.control_chars,
+        cfgetispeed(&modes),
+        cfgetospeed(&modes),
+    )
 }

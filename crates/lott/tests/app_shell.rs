@@ -56,14 +56,13 @@ fn lott_draws_the_first_screen_on_the_alternate_screen() {
 #[test]
 fn lott_draws_the_screen_again_when_the_terminal_shrinks() {
     let mut terminal = lott();
-    let seen = terminal.output().len();
+    let seen = terminal.mark();
 
     terminal.resize(60, 20);
 
     // The composer has rows 17 to 19 and the footer has row 20.
     terminal.wait_until("lott draws for 60x20", |terminal| {
-        let new_output = &terminal.output().into_bytes()[seen..];
-        let screen = screen_of(new_output, 60, 20);
+        let screen = screen_of(terminal.output_since(seen).as_bytes(), 60, 20);
         let rows: Vec<String> = screen.rows(0, 60).collect();
         rows[16].starts_with('┌')
             && rows[16].ends_with('┐')
