@@ -22,12 +22,14 @@ pub use content::{
     ResourceBody, SessionId, TerminalId, ToolCallId,
 };
 pub use field::Field;
+pub(crate) use session::complete_question;
 pub use session::{
-    Activity, AdvertisedCommand, BackgroundWork, ChildState, CompactionUpdate, ConfigOption,
-    ConfigValue, ContextUse, Cost, EntryStatus, PendingRequest, Plan, PlanEntry, Priority,
-    ReportedState, RequestKind, SelectValue, Session, SessionMessageUpdate, SessionUpdate,
-    StateReport, StopReason, SubagentUpdate, Terminal, TerminalExit, TerminalSize, TerminalUpdate,
-    ToolCallUpdate, TurnEnd, TurnError,
+    Activity, AdvertisedCommand, BackgroundWork, ChildState, Choice, CompactionUpdate,
+    ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind, FormField, FormSchema,
+    FormValue, OptionKind, PendingRequest, PermissionOption, Plan, PlanEntry, Priority, Question,
+    QuestionMode, ReportedState, RequestKind, SelectGroup, SelectValue, Session,
+    SessionMessageUpdate, SessionUpdate, StateReport, StopReason, SubagentUpdate, Terminal,
+    TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
 pub use timeline::{
     Compaction, CompactionStatus, Diff, Item, ItemKey, Location, Message, MessageKind, Note,
@@ -44,6 +46,8 @@ pub enum SessionEvent {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },
+    /// A session and its child sessions are no longer live.
+    Closed { id: SessionId },
     /// An update of a session.
     Update {
         session: SessionId,
@@ -124,6 +128,7 @@ impl Sessions {
                 let session = Session::live(id.clone(), cwd, additional_directories);
                 self.sessions.insert(id, session);
             }
+            SessionEvent::Closed { id } => self.close(&id),
             SessionEvent::Update {
                 session,
                 time,
@@ -132,18 +137,24 @@ impl Sessions {
         }
     }
 
+    /// Remove a session and each session below it.
+    fn close(&mut self, id: &SessionId) {
+        let children: Vec<SessionId> = self.children(id).map(|child| child.id.clone()).collect();
+        for child in &children {
+            self.close(child);
+        }
+        self.sessions.remove(id);
+        self.live.retain(|live| live != id);
+    }
+
     fn update(&mut self, id: SessionId, time: Option<SystemTime>, update: SessionUpdate) {
         // An update for a session that `lott` does not know changes nothing.
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let own_time = matches!(
-            update,
-            SessionUpdate::Info {
-                updated_at: Field::Value(_) | Field::Clear,
-                ..
-            }
-        );
+        // An information update sets the time with its own field only. Without
+        // the field, the time stays.
+        let own_time = matches!(update, SessionUpdate::Info { .. });
         if !own_time && time.is_some() {
             session.last_activity = time;
         }

@@ -45,12 +45,14 @@ Each line shows a dependency that points down.
 Keep each type and rule of one protocol version inside `lott-acp`.
 The [protocol decision](docs/decisions/0007-acp-v1-default-v2-opt-in.md) names the versions.
 
-`lott-core` defines the port to an agent: `AgentPort`, `AgentLink` and `AgentEvent`.
+`lott-core` defines the port to an agent: `AgentPort`, `AgentLink`, `AgentEvent` and `ModelCommand`.
 The port holds no protocol type.
-`lott-acp` implements the port with the official ACP Rust SDK:
+`lott-acp` implements the port:
 
 - `process` starts, watches and stops the agent process. It does not depend on the protocol version.
 - `v1` holds each type and rule of ACP v1, behind the `Protocol` trait of `process`.
+  It reads each message as JSON and takes the known parts, as decision D2 of the [design](openspec/changes/add-conversation-tui/design.md#d2-tolerant-decoding) tells.
+  It takes the JSON-RPC error codes from the official ACP Rust SDK.
 
 A new protocol version adds a module beside `v1`. It changes no other crate.
 

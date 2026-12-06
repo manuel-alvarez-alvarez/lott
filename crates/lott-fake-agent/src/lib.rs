@@ -133,6 +133,45 @@ pub fn initialize_result(name: Option<&str>, title: Option<&str>) -> Value {
     result
 }
 
+/// A valid ACP v1 `initialize` result with these agent capabilities.
+pub fn initialize_result_with(capabilities: Value) -> Value {
+    let mut result = initialize_result(Some("fake"), None);
+    result["agentCapabilities"] = capabilities;
+    result
+}
+
+/// A JSON-RPC notification of the agent, as one line.
+pub fn notification(method: &str, params: Value) -> String {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
+}
+
+/// A JSON-RPC request of the agent, as one line.
+pub fn request(id: impl Into<Value>, method: &str, params: Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": id.into(), "method": method, "params": params }).to_string()
+}
+
+/// A `session/update` notification for `session`, as one line.
+pub fn session_update(session: &str, update: Value) -> String {
+    notification(
+        "session/update",
+        json!({ "sessionId": session, "update": update }),
+    )
+}
+
+/// A `session/request_permission` request, as one line.
+pub fn permission_request(
+    id: impl Into<Value>,
+    session: &str,
+    tool_call: Value,
+    options: Value,
+) -> String {
+    request(
+        id,
+        "session/request_permission",
+        json!({ "sessionId": session, "toolCall": tool_call, "options": options }),
+    )
+}
+
 /// Run the script that [`SCRIPT_VARIABLE`] names.
 pub fn run_from_env() -> ExitCode {
     let Some(path) = std::env::var_os(SCRIPT_VARIABLE) else {

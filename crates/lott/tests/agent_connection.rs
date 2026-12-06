@@ -386,19 +386,8 @@ fn the_first_message_is_the_initialize_request() {
     assert_eq!(params["protocolVersion"], 1);
     assert_eq!(params["clientInfo"]["name"], "lott");
     assert_eq!(params["clientInfo"]["version"], env!("CARGO_PKG_VERSION"));
-    assert!(params.get("clientCapabilities").is_some());
-    assert!(!declares_true(&params["clientCapabilities"]));
+    assert_eq!(params["clientCapabilities"]["auth"]["terminal"], true);
     quit(&mut terminal);
-}
-
-/// Whether `value` holds the value `true` at some depth.
-fn declares_true(value: &Value) -> bool {
-    match value {
-        Value::Bool(flag) => *flag,
-        Value::Array(items) => items.iter().any(declares_true),
-        Value::Object(fields) => fields.values().any(declares_true),
-        _ => false,
-    }
 }
 
 // Scenario: agent-connection > First screen before the agent answers > Silent agent

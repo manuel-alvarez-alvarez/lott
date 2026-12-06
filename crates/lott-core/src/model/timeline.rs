@@ -261,6 +261,8 @@ pub enum ToolContent {
     Diff(Diff),
     /// The display terminal with this ID.
     Terminal(TerminalId),
+    /// The session with this ID.
+    Session(SessionId),
     /// An item of a type that `lott` does not know. It keeps the type name.
     Unsupported {
         type_name: String,

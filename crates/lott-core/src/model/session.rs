@@ -210,6 +210,13 @@ impl Session {
             SessionUpdate::Suggestions(suggestions) => self.suggestions = suggestions,
             SessionUpdate::RequestWaiting(request) => self.requests.push(request),
             SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
+            SessionUpdate::QuestionComplete(id) => complete_question(&mut self.requests, &id),
+            SessionUpdate::TurnUsage(usage) => {
+                if let Some(turn) = &mut self.last_turn {
+                    turn.usage = Some(usage);
+                }
+            }
+            SessionUpdate::PromptReturned(content) => self.queue.insert(0, content),
             // The store of the sessions applies an announcement.
             SessionUpdate::Subagent(_) => {}
         }
@@ -369,9 +376,21 @@ impl Session {
             self.turn_started = time;
         } else if !was_idle && is_idle {
             self.turn_started = None;
-            self.last_turn = Some(TurnEnd { stop_reason });
+            self.last_turn = Some(TurnEnd {
+                stop_reason,
+                usage: None,
+            });
         }
         self.reported = state;
+    }
+}
+
+/// Mark the question with this ID as complete.
+pub(crate) fn complete_question(requests: &mut [PendingRequest], id: &RequestId) {
+    for request in requests.iter_mut().filter(|request| request.id == *id) {
+        if let RequestKind::Question(question) = &mut request.kind {
+            question.complete = true;
+        }
     }
 }
 
@@ -404,6 +423,20 @@ pub enum ReportedState {
 pub struct TurnEnd {
     /// `None`: the agent did not report a stop reason.
     pub stop_reason: Option<StopReason>,
+    /// `None`: the agent did not report the token use of the turn.
+    pub usage: Option<TokenUse>,
+}
+
+/// The token use of one turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenUse {
+    pub input: u64,
+    pub output: u64,
+    pub total: u64,
+    /// `None`: not reported.
+    pub thought: Option<u64>,
+    pub cached_read: Option<u64>,
+    pub cached_write: Option<u64>,
 }
 
 /// The reason that a turn stopped.
@@ -519,6 +552,15 @@ pub struct SelectValue {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    /// The group of the value, when the agent groups the values.
+    pub group: Option<SelectGroup>,
+}
+
+/// A group of values of a select option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectGroup {
+    pub id: String,
+    pub name: String,
 }
 
 /// A slash command that the agent advertises.
@@ -600,17 +642,133 @@ pub struct TerminalExit {
 }
 
 /// A request of the agent that waits for the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PendingRequest {
     pub id: RequestId,
     pub kind: RequestKind,
 }
 
 /// The kind of a request that waits for the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RequestKind {
-    Permission { tool_call: Option<ToolCallId> },
-    Question,
+    Permission {
+        tool_call: Option<ToolCallId>,
+        /// The options, in the order of the agent.
+        options: Vec<PermissionOption>,
+    },
+    Question(Box<Question>),
+}
+
+/// One option of a permission request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    pub kind: OptionKind,
+}
+
+/// The kind of a permission option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+    /// A kind that `lott` does not know. It keeps the text.
+    Unknown(String),
+}
+
+/// A question of the agent: a form or a URL.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub message: String,
+    pub mode: QuestionMode,
+    /// The tool call that the question is about.
+    pub tool_call: Option<ToolCallId>,
+    /// The agent reported that the URL question is complete.
+    pub complete: bool,
+}
+
+/// What a question asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuestionMode {
+    Form(FormSchema),
+    /// A page that the user opens.
+    Url {
+        elicitation_id: String,
+        url: String,
+    },
+}
+
+/// The schema of a form: its title, its description and its fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FormSchema {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// The fields, in the order of the agent.
+    pub fields: Vec<FormField>,
+}
+
+/// One field of a form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormField {
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub required: bool,
+    pub kind: FieldKind,
+    /// The value that the field starts with, as the agent gives it.
+    pub default: Option<FormValue>,
+}
+
+/// The type of a field and the limits of its value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    /// Text. With choices, the value is one of the choices.
+    Text {
+        choices: Option<Vec<Choice>>,
+        min_length: Option<u64>,
+        max_length: Option<u64>,
+        /// A named format, such as `email`, `uri`, `date` or `date-time`.
+        format: Option<String>,
+        /// A regular expression that the value must match.
+        pattern: Option<String>,
+    },
+    /// A number, or only a whole number.
+    Number {
+        integer: bool,
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+    },
+    Boolean,
+    /// A list of choices of which the user selects some.
+    MultiChoice {
+        choices: Vec<Choice>,
+        min_items: Option<u64>,
+        max_items: Option<u64>,
+    },
+    /// A field that `lott` cannot show. It keeps the type name, or is empty with no type.
+    Unsupported {
+        type_name: String,
+    },
+}
+
+/// One choice of a field: the value to send and the text to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub value: String,
+    /// The text to show. With no title, the value shows.
+    pub title: Option<String>,
+}
+
+/// The value of one field of a form.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormValue {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    /// The selected values of a multi choice field.
+    List(Vec<String>),
 }
 
 /// An update of one session.
@@ -693,6 +851,12 @@ pub enum SessionUpdate {
     Suggestions(Vec<PromptContent>),
     RequestWaiting(PendingRequest),
     RequestEnded(RequestId),
+    /// The agent reported that the URL question with this ID is complete.
+    QuestionComplete(RequestId),
+    /// The token use of the turn that ended last.
+    TurnUsage(TokenUse),
+    /// A prompt that the agent did not take goes back to the front of the queue.
+    PromptReturned(PromptContent),
 }
 
 /// An update of a tool call. An unknown ID makes the tool call.

@@ -1135,8 +1135,11 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "futures",
+ "libtest-mimic",
  "lott-core",
+ "lott-fake-agent",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

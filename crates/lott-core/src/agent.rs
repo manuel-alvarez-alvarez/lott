@@ -5,8 +5,12 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::path::PathBuf;
+use std::time::SystemTime;
 
-use crate::model::SessionEvent;
+use crate::model::{
+    FormValue, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
+};
 
 /// The command that starts the agent: a program and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +36,155 @@ pub trait AgentPort {
 
 /// A started connection to an agent.
 pub trait AgentLink {
+    /// Give a command to the adapter. The adapter sends it when the agent
+    /// can take it, and drops it when the agent does not have the ability.
+    fn send(&self, command: ModelCommand);
+
     /// Stop the agent. Return only after the agent process stops.
     fn stop(self: Box<Self>);
+}
+
+/// A command of the model to the agent. The adapter maps it to its protocol.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelCommand {
+    /// Make a session.
+    NewSession {
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
+    /// Open a stored session, with its history when the agent can give it.
+    OpenSession {
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
+    /// Make a session with a copy of the conversation of a session.
+    ForkSession {
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
+    /// Close a live session. Its waiting requests get a cancel first.
+    CloseSession(SessionId),
+    DeleteSession(SessionId),
+    /// Ask for the stored sessions.
+    ListSessions {
+        cursor: Option<String>,
+    },
+    SetTitle {
+        session: SessionId,
+        title: String,
+    },
+    /// Set the value of a config option.
+    SetOption {
+        session: SessionId,
+        option: String,
+        value: OptionValue,
+    },
+    /// Send a prompt. The adapter holds it while a turn of the session runs.
+    Prompt {
+        session: SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+    },
+    /// Send a prompt into a busy session, in the best way that the agent has.
+    SendNow {
+        session: SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+    },
+    /// Interrupt the turn of a session.
+    Interrupt(SessionId),
+    /// Answer a permission request. `None` cancels it.
+    AnswerPermission {
+        request: RequestId,
+        option: Option<String>,
+    },
+    AnswerQuestion {
+        request: RequestId,
+        answer: QuestionAnswer,
+    },
+    /// Log in with an agent method.
+    Authenticate {
+        method: String,
+    },
+    /// Cancel the pending login request.
+    CancelAuthenticate,
+    Logout,
+}
+
+/// The new value of a config option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionValue {
+    /// The ID of a value of a select option.
+    Select(String),
+    Boolean(bool),
+}
+
+/// The answer to a question.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuestionAnswer {
+    /// The user sends the form with these values, in the order of the fields.
+    Form(Vec<(String, FormValue)>),
+    /// The user accepts the URL.
+    AcceptUrl,
+    Decline,
+    Cancel,
+}
+
+/// What the agent can do. The adapter reads it from the handshake.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Abilities {
+    pub list_sessions: bool,
+    /// The agent can open a stored session with its history.
+    pub load_session: bool,
+    pub resume_session: bool,
+    pub close_session: bool,
+    pub delete_session: bool,
+    pub fork_session: bool,
+    pub rename_session: bool,
+    pub additional_directories: bool,
+    pub logout: bool,
+    pub image_prompt: bool,
+    pub audio_prompt: bool,
+    pub embedded_context: bool,
+    pub steering: bool,
+}
+
+/// A way to log in to the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthMethod {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub kind: AuthKind,
+}
+
+/// How a login runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthKind {
+    /// The agent does the login when `lott` asks for it.
+    Agent,
+    /// `lott` runs the agent program with these arguments and environment entries.
+    Terminal {
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+    /// `lott` runs `command` with these arguments and environment entries.
+    LegacyTerminal {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+}
+
+/// A session that the agent stores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSession {
+    pub id: SessionId,
+    pub cwd: PathBuf,
+    pub title: Option<String>,
+    pub updated_at: Option<SystemTime>,
 }
 
 /// A change of the connection that the adapter reports.
@@ -48,6 +199,28 @@ pub enum AgentEvent {
     Failed(AgentFailure),
     /// A change of the sessions.
     Session(SessionEvent),
+    /// What the agent can do and how to log in. It comes before `Connected`.
+    Abilities {
+        abilities: Abilities,
+        auth_methods: Vec<AuthMethod>,
+    },
+    /// A request of the connection, not of a session, waits for the user.
+    RequestWaiting(PendingRequest),
+    /// The request of the connection with this ID no longer waits.
+    RequestEnded(RequestId),
+    /// The URL question of the connection with this ID is complete.
+    QuestionComplete(RequestId),
+    /// The agent needs a login.
+    LoginNeeded,
+    /// A request of `lott` failed. The text is for the user.
+    Error(String),
+    /// A short message for the user, such as a result of an action.
+    Message(String),
+    /// The stored sessions that the agent listed, and the cursor of the next page.
+    SessionList {
+        sessions: Vec<StoredSession>,
+        next_cursor: Option<String>,
+    },
 }
 
 /// A failure of the connection.
@@ -117,7 +290,7 @@ impl Connection {
                 name: safe_text(&name),
             },
             AgentEvent::Failed(failure) => Connection::Failed(safe_failure(failure)),
-            AgentEvent::Session(_) => return,
+            _ => return,
         };
     }
 }

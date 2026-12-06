@@ -1,0 +1,153 @@
+//! The values that `lott` writes in ACP v1 messages.
+
+use std::path::{Path, PathBuf};
+
+use agent_client_protocol::ErrorCode;
+use lott_core::model::{ContentBlock, ResourceBody};
+use lott_core::{Abilities, FormValue, QuestionAnswer};
+use serde_json::{Map, Value, json};
+
+/// The `params` of the `initialize` request.
+pub(super) fn initialize() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientInfo": { "name": "lott", "version": env!("CARGO_PKG_VERSION") },
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "auth": { "terminal": true },
+            "elicitation": { "form": {}, "url": {} },
+            "plan": {},
+            "subagents": {},
+            "session": {
+                "configOptions": { "boolean": {} },
+                "notices": {},
+                "compaction": {},
+                "promptSuggestions": {}
+            },
+            "_meta": { "terminal_output": true, "terminal-auth": true }
+        }
+    })
+}
+
+/// The `params` of a session setup request: `cwd`, `mcpServers`, and
+/// `additionalDirectories` when the agent can take them and the run has some.
+pub(super) fn setup(
+    abilities: &Abilities,
+    session: Option<&str>,
+    cwd: &Path,
+    additional: &[PathBuf],
+) -> Value {
+    let mut params = Map::new();
+    if let Some(session) = session {
+        params.insert("sessionId".into(), json!(session));
+    }
+    params.insert("cwd".into(), json!(cwd.to_string_lossy()));
+    params.insert("mcpServers".into(), json!([]));
+    if abilities.additional_directories && !additional.is_empty() {
+        let directories: Vec<_> = additional.iter().map(|d| d.to_string_lossy()).collect();
+        params.insert("additionalDirectories".into(), json!(directories));
+    }
+    Value::Object(params)
+}
+
+/// The content blocks of a prompt that the agent can take.
+pub(super) fn prompt(abilities: &Abilities, content: &[ContentBlock]) -> Value {
+    let blocks: Vec<Value> = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(json!({ "type": "text", "text": text })),
+            ContentBlock::ResourceLink { name, uri } => {
+                Some(json!({ "type": "resource_link", "name": name, "uri": uri }))
+            }
+            ContentBlock::Resource {
+                uri,
+                mime_type,
+                body: ResourceBody::Text(text),
+            } if abilities.embedded_context => {
+                let mut resource = json!({ "uri": uri, "text": text });
+                if let Some(mime_type) = mime_type {
+                    resource["mimeType"] = json!(mime_type);
+                }
+                Some(json!({ "type": "resource", "resource": resource }))
+            }
+            // The model holds no data of an image, an audio clip or a blob.
+            // The capability `prompt-attachments` owns them.
+            _ => None,
+        })
+        .collect();
+    Value::Array(blocks)
+}
+
+/// The result of a question for an answer.
+pub(super) fn answer(answer: &QuestionAnswer) -> Value {
+    match answer {
+        QuestionAnswer::Form(values) => {
+            let content: Map<String, Value> = values
+                .iter()
+                .map(|(name, value)| (name.clone(), form_value(value)))
+                .collect();
+            json!({ "action": "accept", "content": content })
+        }
+        QuestionAnswer::AcceptUrl => json!({ "action": "accept" }),
+        QuestionAnswer::Decline => json!({ "action": "decline" }),
+        QuestionAnswer::Cancel => cancelled_question(),
+    }
+}
+
+fn form_value(value: &FormValue) -> Value {
+    match value {
+        FormValue::Text(text) => json!(text),
+        FormValue::Boolean(flag) => json!(flag),
+        // A whole number goes as an integer.
+        #[allow(clippy::cast_possible_truncation)]
+        FormValue::Number(number) if number.fract() == 0.0 && number.abs() < 9.0e15 => {
+            json!(*number as i64)
+        }
+        FormValue::Number(number) => json!(number),
+        FormValue::List(values) => json!(values),
+    }
+}
+
+/// The result of a permission request that the user did not answer.
+pub(super) fn cancelled_permission() -> Value {
+    json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+/// The result of a question that the user did not answer.
+pub(super) fn cancelled_question() -> Value {
+    json!({ "action": "cancel" })
+}
+
+/// The display text of a JSON-RPC error: `Error <code>: <message>`.
+pub(super) fn error_text(code: i64, message: &str) -> String {
+    let message = message.replace("\r\n", " ").replace(['\n', '\r'], " ");
+    let message = if message.trim().is_empty() {
+        error_name(code).to_owned()
+    } else {
+        message
+    };
+    format!("Error {code}: {message}")
+}
+
+pub(super) fn error_name(code: i64) -> &'static str {
+    let names = [
+        (ErrorCode::PARSE_ERROR, "parse error"),
+        (ErrorCode::INVALID_REQUEST, "invalid request"),
+        (ErrorCode::METHOD_NOT_FOUND, "method not found"),
+        (ErrorCode::INVALID_PARAMS, "invalid params"),
+        (ErrorCode::INTERNAL_ERROR, "internal error"),
+        (ErrorCode::REQUEST_CANCELLED, "request cancelled"),
+        (ErrorCode::AUTH_REQUIRED, "authentication required"),
+        (ErrorCode::RESOURCE_NOT_FOUND, "not found"),
+    ];
+    names
+        .iter()
+        .find(|(known, _)| i64::from(known.value()) == code)
+        .map_or("unknown error", |(_, name)| name)
+}
+
+/// The value of an error code of the SDK.
+pub(super) fn code(code: ErrorCode) -> i64 {
+    i64::from(code.value())
+}

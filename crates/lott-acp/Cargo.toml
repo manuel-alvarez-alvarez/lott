@@ -9,7 +9,17 @@ publish.workspace = true
 agent-client-protocol = "5.6.1"
 futures = "0.3.31"
 lott-core.workspace = true
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+libtest-mimic = "0.8"
+lott-fake-agent.workspace = true
+tempfile = "3"
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "acp_v1"
+harness = false
 
 [lints]
 workspace = true

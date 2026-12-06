@@ -5,7 +5,7 @@
 //! A new protocol version adds a module beside [`v1`].
 
 mod process;
-mod v1;
+pub mod v1;
 
 use lott_core::{AgentCommand, AgentEvent, AgentLink, AgentPort};
 

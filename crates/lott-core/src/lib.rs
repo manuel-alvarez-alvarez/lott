@@ -15,13 +15,15 @@ pub mod shell;
 
 pub use action::{Action, Context};
 pub use agent::{
-    AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
-    ProcessEnd, safe_text,
+    Abilities, AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, AuthKind, AuthMethod,
+    Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, QuestionAnswer, StoredSession,
+    safe_text,
 };
 pub use composer::Draft;
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
-use model::{Activity, Session, Sessions};
+pub use model::FormValue;
+use model::{Activity, PendingRequest, Session, Sessions};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
 use std::time::Instant;
@@ -125,6 +127,14 @@ pub struct State {
     quit_armed: Option<Instant>,
     /// The count of the requests to draw each cell again.
     redraws: u64,
+    abilities: Abilities,
+    auth_methods: Vec<AuthMethod>,
+    /// The requests of the connection that wait for the user.
+    requests: Vec<PendingRequest>,
+    login_needed: bool,
+    error: Option<String>,
+    message: Option<String>,
+    stored_sessions: Vec<StoredSession>,
 }
 
 impl State {
@@ -185,14 +195,37 @@ impl State {
                 }
             }
             Event::Signal(signal) => self.end(Exit::Signal(signal)),
-            Event::Agent(AgentEvent::Session(event)) => {
+            Event::Agent(event) => self.agent(event),
+        }
+    }
+
+    /// Change the state as an event of the agent tells.
+    fn agent(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Session(event) => {
                 let had_live = self.visible().is_some();
                 self.sessions.apply(event);
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
                 }
             }
-            Event::Agent(event) => self.connection.update(event),
+            AgentEvent::Abilities {
+                abilities,
+                auth_methods,
+            } => {
+                self.abilities = abilities;
+                self.auth_methods = auth_methods;
+            }
+            AgentEvent::RequestWaiting(request) => self.requests.push(request),
+            AgentEvent::RequestEnded(id) => self.requests.retain(|request| request.id != id),
+            AgentEvent::QuestionComplete(id) => model::complete_question(&mut self.requests, &id),
+            AgentEvent::LoginNeeded => self.login_needed = true,
+            AgentEvent::Error(text) => self.error = Some(text),
+            AgentEvent::Message(text) => self.message = Some(text),
+            AgentEvent::SessionList { sessions, .. } => self.stored_sessions = sessions,
+            event @ (AgentEvent::Connected { .. } | AgentEvent::Failed(_)) => {
+                self.connection.update(event);
+            }
         }
     }
 
@@ -431,6 +464,41 @@ impl State {
     /// The notes that `lott` wrote, the oldest first.
     pub fn notes(&self) -> &[Note] {
         &self.notes
+    }
+
+    /// What the agent can do.
+    pub fn abilities(&self) -> &Abilities {
+        &self.abilities
+    }
+
+    /// The ways to log in to the agent, in the order of the agent.
+    pub fn auth_methods(&self) -> &[AuthMethod] {
+        &self.auth_methods
+    }
+
+    /// The requests of the connection, not of a session, that wait for the user.
+    pub fn requests(&self) -> &[PendingRequest] {
+        &self.requests
+    }
+
+    /// The agent asked for a login.
+    pub fn login_needed(&self) -> bool {
+        self.login_needed
+    }
+
+    /// The text of the last failed request of `lott`.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The last short message for the user.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// The stored sessions that the agent listed last.
+    pub fn stored_sessions(&self) -> &[StoredSession] {
+        &self.stored_sessions
     }
 }
 

@@ -23,7 +23,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc as async_mpsc;
-use lott_core::{AgentCommand, AgentEvent, AgentFailure, AgentLink, FailureKind, ProcessEnd};
+use lott_core::{
+    AgentCommand, AgentEvent, AgentFailure, AgentLink, FailureKind, ModelCommand, ProcessEnd,
+};
 
 /// The number of lines of error output that a failure shows.
 const ERROR_LINES: usize = 10;
@@ -41,6 +43,8 @@ pub(crate) type Outgoing =
     std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>;
 /// The lines of the agent output that the protocol reads.
 pub(crate) type Incoming = async_mpsc::UnboundedReceiver<std::io::Result<String>>;
+/// The commands of the model that the protocol reads.
+pub(crate) type Commands = async_mpsc::UnboundedReceiver<ModelCommand>;
 
 /// The rules of one protocol version.
 pub(crate) trait Protocol: Sync {
@@ -48,16 +52,26 @@ pub(crate) trait Protocol: Sync {
     fn classify(&self, line: &str) -> Line;
 
     /// Run the handshake and then the connection, until the incoming lines end.
-    /// Give the result of the handshake to `report` one time.
+    /// Give the result of the handshake to `report` one time, and then the
+    /// events of the connection.
     ///
     /// `program` is the file name of the agent program.
     fn run(
         &self,
         outgoing: Outgoing,
         incoming: Incoming,
+        commands: Commands,
         program: String,
-        report: Box<dyn FnOnce(Handshake) + Send>,
+        report: Box<dyn Fn(Report) + Send>,
     );
+}
+
+/// What the protocol reports to the supervisor.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Report {
+    Handshake(Handshake),
+    /// An event of the connection after the handshake.
+    Event(AgentEvent),
 }
 
 /// The kind of a line of the agent output.
@@ -87,6 +101,7 @@ pub(crate) enum Handshake {
 /// A notice to the supervisor.
 enum Notice {
     Handshake(Handshake),
+    Event(AgentEvent),
     InvalidMessage,
     OutputClosed,
     ErrorOutputClosed,
@@ -136,14 +151,20 @@ pub(crate) fn start(
     let incoming = start_reader(output, protocol, notices.clone());
     let outgoing = outgoing_sink(writer.clone());
     let program = program_file_name(&command.program);
-    let report = notices.clone();
+    let report = Mutex::new(notices.clone());
+    let (commands, orders) = async_mpsc::unbounded();
     thread::spawn(move || {
         protocol.run(
             outgoing,
             incoming,
+            orders,
             program,
-            Box::new(move |handshake| {
-                let _ = report.send(Notice::Handshake(handshake));
+            Box::new(move |report_item| {
+                let notice = match report_item {
+                    Report::Handshake(handshake) => Notice::Handshake(handshake),
+                    Report::Event(event) => Notice::Event(event),
+                };
+                let _ = report.lock().expect("the sender is whole").send(notice);
             }),
         );
     });
@@ -159,7 +180,11 @@ pub(crate) fn start(
         error_closed: false,
     };
     let thread = thread::spawn(move || supervisor.run());
-    Box::new(Running { notices, thread })
+    Box::new(Running {
+        notices,
+        commands,
+        thread,
+    })
 }
 
 fn program_file_name(program: &OsStr) -> String {
@@ -199,7 +224,7 @@ fn outgoing_sink(writer: Sender<Writer>) -> Outgoing {
 }
 
 /// Read the agent output. Before the handshake ends, an invalid line fails it.
-/// After the handshake, an invalid line is dropped.
+/// After the handshake, the protocol reads each line and ignores an invalid line.
 fn start_reader(
     output: impl Read + Send + 'static,
     protocol: &'static dyn Protocol,
@@ -215,9 +240,8 @@ fn start_reader(
                     let _ = notices.send(Notice::InvalidMessage);
                     return;
                 }
-                Line::Invalid => continue,
                 Line::Response => handshake = false,
-                Line::Message => {}
+                Line::Invalid | Line::Message => {}
             }
             if lines.unbounded_send(Ok(line)).is_err() {
                 break;
@@ -370,6 +394,7 @@ impl Supervisor {
                 return Err(Interrupt::HandshakeFailed(cause));
             }
             Notice::Handshake(Handshake::Ended) => self.settled = true,
+            Notice::Event(event) => (self.events)(event),
             Notice::InvalidMessage => {
                 return Err(Interrupt::HandshakeFailed("invalid message".into()));
             }
@@ -414,10 +439,16 @@ fn process_end(status: ExitStatus) -> ProcessEnd {
 /// The link to a running agent.
 struct Running {
     notices: Sender<Notice>,
+    commands: async_mpsc::UnboundedSender<ModelCommand>,
     thread: JoinHandle<()>,
 }
 
 impl AgentLink for Running {
+    fn send(&self, command: ModelCommand) {
+        // The protocol has ended when the send fails. The supervisor reports the end.
+        let _ = self.commands.unbounded_send(command);
+    }
+
     fn stop(self: Box<Self>) {
         // The supervisor has ended when the send fails.
         let _ = self.notices.send(Notice::Stop);
@@ -429,5 +460,7 @@ impl AgentLink for Running {
 struct Stopped;
 
 impl AgentLink for Stopped {
+    fn send(&self, _command: ModelCommand) {}
+
     fn stop(self: Box<Self>) {}
 }

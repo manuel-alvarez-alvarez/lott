@@ -178,13 +178,19 @@ fn child_state(state: ReportedState, stop_reason: Option<StopReason>) -> Field<C
 }
 
 fn stop(stop_reason: Option<StopReason>) -> Option<TurnEnd> {
-    Some(TurnEnd { stop_reason })
+    Some(TurnEnd {
+        stop_reason,
+        usage: None,
+    })
 }
 
 fn permission(id: &str) -> SessionUpdate {
     SessionUpdate::RequestWaiting(PendingRequest {
         id: id.into(),
-        kind: RequestKind::Permission { tool_call: None },
+        kind: RequestKind::Permission {
+            tool_call: None,
+            options: Vec::new(),
+        },
     })
 }
 

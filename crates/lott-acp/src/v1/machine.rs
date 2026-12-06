@@ -1,0 +1,1599 @@
+//! The ACP v1 connection as a machine with no input or output of its own:
+//! lines and commands in, lines and model events out.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use agent_client_protocol::ErrorCode;
+use lott_core::model::{
+    ChildState, CompactionStatus, CompactionUpdate, ConfigOption, ConfigValue, ContentBlock,
+    ContextUse, Cost, Field, MessageKind, Notice, PendingRequest, Plan, PromptContent, PromptId,
+    Question, QuestionMode, ReportedState, RequestId, RequestKind, SelectValue, SessionEvent,
+    SessionId, SessionMessageUpdate, SessionUpdate, StateReport, StopReason, SubagentUpdate,
+    TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId, ToolCallUpdate, ToolContent,
+    TurnError,
+};
+use lott_core::{
+    Abilities, AgentEvent, AuthKind, AuthMethod, ModelCommand, OptionValue, StoredSession,
+};
+use serde_json::{Value, json};
+
+use super::read::{self, Object, has_object, is_true, keep, list, object, patch, string, text};
+use super::write::{self, code};
+
+/// The footer message after the agent did not take a send-now prompt.
+const NOT_TAKEN: &str = "The agent did not take the message";
+
+/// One result of the machine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Output {
+    /// A line to write to the agent.
+    Line(String),
+    /// A change for the model.
+    Event(AgentEvent),
+    /// A line that `lott` ignored, in full or in part. The protocol log marks it.
+    Ignored(String),
+    /// The handshake failed, with the cause for the user.
+    HandshakeFailed(String),
+}
+
+/// The state of one ACP v1 connection.
+///
+/// Each request of `lott` gets the next integer ID. A new machine, as for a
+/// new agent process, starts at 1.
+#[derive(Debug)]
+pub struct Machine {
+    program: String,
+    next_id: u64,
+    connected: bool,
+    /// The requests of `lott` that wait for a response, by ID.
+    pending: HashMap<u64, Pending>,
+    /// The pending requests that `lott` cancelled with `$/cancel_request`.
+    cancelled: HashSet<u64>,
+    abilities: Abilities,
+    auth_methods: Vec<AuthMethod>,
+    /// The known sessions: live, opening, and announced child sessions.
+    sessions: HashMap<SessionId, Known>,
+    /// The requests of the agent that wait for the user, in their order.
+    waiting: Vec<Waiting>,
+    out: Vec<Output>,
+    /// The message in work lost a part.
+    flawed: bool,
+}
+
+#[derive(Debug)]
+enum Pending {
+    Initialize,
+    /// `session/new` or `session/fork`.
+    Setup {
+        cwd: PathBuf,
+        additional: Vec<PathBuf>,
+    },
+    /// `session/load` or `session/resume`.
+    Open(SessionId),
+    Prompt(SessionId),
+    Steering {
+        session: SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+    },
+    SetOption(SessionId),
+    SetMode {
+        session: SessionId,
+        mode: String,
+    },
+    List,
+    Authenticate,
+    /// A request of a live session whose result changes nothing.
+    OfSession(SessionId),
+    /// A request whose result changes nothing.
+    Other,
+}
+
+impl Pending {
+    /// The live session that owns the request.
+    fn owner(&self) -> Option<&SessionId> {
+        match self {
+            Pending::Open(session)
+            | Pending::Prompt(session)
+            | Pending::Steering { session, .. }
+            | Pending::SetOption(session)
+            | Pending::SetMode { session, .. }
+            | Pending::OfSession(session) => Some(session),
+            Pending::Initialize
+            | Pending::Setup { .. }
+            | Pending::List
+            | Pending::Authenticate
+            | Pending::Other => None,
+        }
+    }
+}
+
+/// What the machine knows of a session.
+#[derive(Debug, Default)]
+struct Known {
+    parent: Option<SessionId>,
+    /// Updates are history until the `session/load` response.
+    history: bool,
+    /// The ID of the pending `session/prompt` request.
+    prompt: Option<u64>,
+    steering: bool,
+    /// The prompts that wait for the end of the turn, the next first.
+    held: VecDeque<(PromptId, PromptContent)>,
+    modes: Option<Modes>,
+    /// The session has config options from the agent.
+    agent_options: bool,
+    terminals: HashSet<TerminalId>,
+    /// The output and the exits for terminals that the session does not have yet.
+    early: HashMap<TerminalId, Vec<TerminalData>>,
+    /// The agent lets `lott` cancel this child session.
+    can_cancel: bool,
+}
+
+#[derive(Debug)]
+struct Modes {
+    current: String,
+    values: Vec<SelectValue>,
+}
+
+#[derive(Debug)]
+enum TerminalData {
+    Output(Vec<u8>),
+    Exit(TerminalExit),
+}
+
+/// A request of the agent that waits for the user.
+#[derive(Debug)]
+struct Waiting {
+    /// The `id` of the request, as the agent wrote it.
+    raw: Value,
+    id: RequestId,
+    session: Option<SessionId>,
+    kind: WaitingKind,
+}
+
+#[derive(Debug)]
+enum WaitingKind {
+    Permission { options: Vec<String> },
+    Question { elicitation: Option<String> },
+}
+
+impl Machine {
+    /// A machine before the handshake. `program` is the file name of the agent
+    /// program. It is the name of an agent that gives no name.
+    pub fn new(program: &str) -> Self {
+        Machine {
+            program: program.to_owned(),
+            next_id: 1,
+            connected: false,
+            pending: HashMap::new(),
+            cancelled: HashSet::new(),
+            abilities: Abilities::default(),
+            auth_methods: Vec::new(),
+            sessions: HashMap::new(),
+            waiting: Vec::new(),
+            out: Vec::new(),
+            flawed: false,
+        }
+    }
+
+    /// Start the handshake: the `initialize` request.
+    pub fn start(&mut self) -> Vec<Output> {
+        self.request("initialize", write::initialize(), Pending::Initialize);
+        self.take()
+    }
+
+    /// Apply one line of the agent output.
+    pub fn receive(&mut self, line: &str) -> Vec<Output> {
+        self.flawed = false;
+        if !self.message(line) || self.flawed {
+            self.out.push(Output::Ignored(line.to_owned()));
+        }
+        self.take()
+    }
+
+    /// Apply one command of the model. Before the handshake ends, a command
+    /// has no effect.
+    pub fn command(&mut self, command: ModelCommand) -> Vec<Output> {
+        if self.connected {
+            self.order(command);
+        }
+        self.take()
+    }
+
+    fn take(&mut self) -> Vec<Output> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// Apply one message. Return `false` when `lott` ignores it.
+    fn message(&mut self, line: &str) -> bool {
+        let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return false;
+        }
+        let params = match message.get("params") {
+            None | Some(Value::Null) => None,
+            Some(params) => Some(params),
+        };
+        match (message.get("method"), message.get("id")) {
+            (Some(Value::String(method)), Some(id @ (Value::Number(_) | Value::String(_)))) => {
+                self.agent_request(id.clone(), method, params);
+                true
+            }
+            (Some(Value::String(method)), None) => self.notification(method, params),
+            (None, Some(id)) if message.contains_key("result") || message.contains_key("error") => {
+                let outcome = match message.get("error") {
+                    Some(error) => Err(read::error(error)),
+                    None => Ok(message.get("result").unwrap_or(&Value::Null)),
+                };
+                self.response(id, outcome)
+            }
+            _ => false,
+        }
+    }
+
+    // The messages that `lott` sends.
+
+    fn request(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.out.push(Output::Line(line.to_string()));
+        self.pending.insert(id, pending);
+        id
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.out.push(Output::Line(line.to_string()));
+    }
+
+    fn respond(&mut self, id: &Value, result: Value) {
+        let line = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        self.out.push(Output::Line(line.to_string()));
+    }
+
+    fn respond_error(&mut self, id: &Value, error: ErrorCode, data: Option<Value>) {
+        let code = code(error);
+        let mut error = json!({ "code": code, "message": write::error_name(code) });
+        if let Some(data) = data {
+            error["data"] = data;
+        }
+        let line = json!({ "jsonrpc": "2.0", "id": id, "error": error });
+        self.out.push(Output::Line(line.to_string()));
+    }
+
+    fn event(&mut self, event: AgentEvent) {
+        self.out.push(Output::Event(event));
+    }
+
+    fn session_event(&mut self, event: SessionEvent) {
+        self.event(AgentEvent::Session(event));
+    }
+
+    /// An update of a session. An update in the history has no time.
+    fn update(&mut self, session: &SessionId, update: SessionUpdate) {
+        let history = self
+            .sessions
+            .get(session)
+            .is_some_and(|known| known.history);
+        self.session_event(SessionEvent::Update {
+            session: session.clone(),
+            time: (!history).then(SystemTime::now),
+            update,
+        });
+    }
+
+    fn report_state(
+        &mut self,
+        session: &SessionId,
+        state: ReportedState,
+        stop: Option<StopReason>,
+    ) {
+        let report = StateReport {
+            state,
+            stop_reason: stop,
+            background: None,
+        };
+        self.update(session, SessionUpdate::State(report));
+    }
+
+    // The responses to the requests of `lott`.
+
+    fn response(&mut self, id: &Value, outcome: Result<&Value, TurnError>) -> bool {
+        let Some((id, pending)) = id.as_u64().and_then(|id| self.pending.remove_entry(&id)) else {
+            return false;
+        };
+        let cancelled = self.cancelled.remove(&id);
+        // A response for a session that is no longer live changes no state.
+        if pending
+            .owner()
+            .is_some_and(|session| !self.sessions.contains_key(session))
+        {
+            return false;
+        }
+        // The error -32800 to a request that `lott` cancelled is no error.
+        if cancelled
+            && matches!(&outcome, Err(error) if error.code == code(ErrorCode::REQUEST_CANCELLED))
+        {
+            return true;
+        }
+        match pending {
+            Pending::Initialize => self.handshake(outcome),
+            Pending::Setup { cwd, additional } => self.setup(outcome, cwd, additional),
+            Pending::Open(session) => return self.opened(&session, outcome),
+            Pending::Prompt(session) => return self.turn_end(&session, outcome),
+            Pending::Steering {
+                session,
+                prompt,
+                content,
+            } => return self.steering(&session, prompt, content, outcome),
+            Pending::SetOption(session) => match outcome {
+                Ok(result) => {
+                    if let Some(options) = result.get("configOptions") {
+                        let options = self.options(options).unwrap_or_default();
+                        self.replace_options(&session, options);
+                    }
+                }
+                Err(error) => self.failed(&error),
+            },
+            Pending::SetMode { session, mode } => match outcome {
+                Ok(_) => {
+                    if let Some(modes) = self
+                        .sessions
+                        .get_mut(&session)
+                        .and_then(|known| known.modes.as_mut())
+                    {
+                        modes.current = mode;
+                    }
+                    self.mode_option(&session);
+                }
+                Err(error) => self.failed(&error),
+            },
+            Pending::List => match outcome {
+                Ok(result) => self.list(result),
+                Err(error) => self.failed(&error),
+            },
+            Pending::Authenticate | Pending::OfSession(_) | Pending::Other => {
+                if let Err(error) = outcome {
+                    self.failed(&error);
+                }
+            }
+        }
+        true
+    }
+
+    /// Show the error of a request.
+    fn failed(&mut self, error: &TurnError) {
+        let text = write::error_text(error.code, &error.message);
+        self.event(AgentEvent::Error(text));
+    }
+
+    fn handshake(&mut self, outcome: Result<&Value, TurnError>) {
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                let cause = format!("error {}: {}", error.code, error.message);
+                self.out.push(Output::HandshakeFailed(cause));
+                return;
+            }
+        };
+        let version = result.get("protocolVersion");
+        match version.map(|version| (version, version.as_u64())) {
+            Some((_, Some(1))) => {}
+            Some((version, Some(_))) => {
+                let cause = format!("unsupported protocol version {version}");
+                self.out.push(Output::HandshakeFailed(cause));
+                return;
+            }
+            _ => {
+                let cause = "invalid initialize response".to_owned();
+                self.out.push(Output::HandshakeFailed(cause));
+                return;
+            }
+        }
+        let result = result
+            .as_object()
+            .expect("a result with a version is an object");
+        self.connected = true;
+        self.abilities = abilities(result);
+        let mut flawed = false;
+        self.auth_methods = result
+            .get("authMethods")
+            .and_then(|methods| list(methods, &mut flawed, |m, _| read::auth_method(m)))
+            .unwrap_or_default();
+        self.flawed |= flawed;
+        let info = object(result, "agentInfo");
+        let name = info
+            .and_then(|info| string(info, "title").or_else(|| string(info, "name")))
+            .unwrap_or_else(|| self.program.clone());
+        self.event(AgentEvent::Abilities {
+            abilities: self.abilities.clone(),
+            auth_methods: self.auth_methods.clone(),
+        });
+        self.event(AgentEvent::Connected { name });
+    }
+
+    /// The result of `session/new` or `session/fork`.
+    fn setup(
+        &mut self,
+        outcome: Result<&Value, TurnError>,
+        cwd: PathBuf,
+        additional: Vec<PathBuf>,
+    ) {
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => return self.failed(&error),
+        };
+        let Some(id) = result.as_object().and_then(|r| string(r, "sessionId")) else {
+            let text = write::error_text(code(ErrorCode::INTERNAL_ERROR), "no session ID");
+            return self.event(AgentEvent::Error(text));
+        };
+        let id = SessionId::from(id);
+        self.sessions.insert(id.clone(), Known::default());
+        self.session_event(SessionEvent::Opened {
+            id: id.clone(),
+            cwd,
+            additional_directories: additional,
+        });
+        self.setup_result(&id, result);
+    }
+
+    /// The result of `session/load` or `session/resume`. It ends the history.
+    fn opened(&mut self, session: &SessionId, outcome: Result<&Value, TurnError>) -> bool {
+        if !self.sessions.contains_key(session) {
+            return false;
+        }
+        match outcome {
+            Ok(result) => {
+                // The response ends the history of this session and its children only.
+                for member in self.family(session) {
+                    if let Some(known) = self.sessions.get_mut(&member) {
+                        known.history = false;
+                    }
+                }
+                self.setup_result(session, result);
+            }
+            Err(error) => {
+                self.forget(session);
+                self.session_event(SessionEvent::Closed {
+                    id: session.clone(),
+                });
+                self.failed(&error);
+            }
+        }
+        true
+    }
+
+    /// Apply the config options and the modes of a setup result.
+    fn setup_result(&mut self, session: &SessionId, result: &Value) {
+        let Some(result) = result.as_object() else {
+            return;
+        };
+        if let Some(modes) = object(result, "modes")
+            && let Some(current) = string(modes, "currentModeId")
+        {
+            let mut flawed = false;
+            let values = modes
+                .get("availableModes")
+                .and_then(|m| list(m, &mut flawed, |mode, _| mode_value(mode)))
+                .unwrap_or_default();
+            self.flawed |= flawed;
+            if let Some(known) = self.sessions.get_mut(session) {
+                known.modes = Some(Modes { current, values });
+            }
+        }
+        let options = result
+            .get("configOptions")
+            .and_then(|options| self.options(options))
+            .unwrap_or_default();
+        if options.is_empty() {
+            self.mode_option(session);
+        } else {
+            self.replace_options(session, options);
+        }
+    }
+
+    fn options(&mut self, value: &Value) -> Option<Vec<ConfigOption>> {
+        let mut flawed = false;
+        let options = list(value, &mut flawed, read::config_option);
+        self.flawed |= flawed;
+        options
+    }
+
+    /// The agent options replace the list. With no agent option, the mode
+    /// option from `modes` is the list, when the session has modes.
+    fn replace_options(&mut self, session: &SessionId, options: Vec<ConfigOption>) {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return;
+        };
+        known.agent_options = !options.is_empty();
+        if options.is_empty() && known.modes.is_some() {
+            self.mode_option(session);
+        } else {
+            self.update(session, SessionUpdate::ConfigOptions(options));
+        }
+    }
+
+    /// Send the mode option from `modes`, when the session has no agent option.
+    fn mode_option(&mut self, session: &SessionId) {
+        let Some(known) = self.sessions.get(session) else {
+            return;
+        };
+        let (Some(modes), false) = (&known.modes, known.agent_options) else {
+            return;
+        };
+        let option = ConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some("mode".into()),
+            value: ConfigValue::Select {
+                current: modes.current.clone(),
+                values: modes.values.clone(),
+            },
+        };
+        self.update(session, SessionUpdate::ConfigOptions(vec![option]));
+    }
+
+    fn list(&mut self, result: &Value) {
+        let result = result.as_object();
+        let mut flawed = false;
+        let sessions = result
+            .and_then(|r| r.get("sessions"))
+            .and_then(|s| list(s, &mut flawed, |session, _| stored_session(session)))
+            .unwrap_or_default();
+        self.flawed |= flawed;
+        let next_cursor = result.and_then(|r| string(r, "nextCursor"));
+        self.event(AgentEvent::SessionList {
+            sessions,
+            next_cursor,
+        });
+    }
+
+    /// The response to `session/prompt` ends the turn.
+    fn turn_end(&mut self, session: &SessionId, outcome: Result<&Value, TurnError>) -> bool {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return false;
+        };
+        known.prompt = None;
+        match outcome {
+            Ok(result) => {
+                let result = result.as_object();
+                let stop = result
+                    .and_then(|r| string(r, "stopReason"))
+                    .map(|stop| read::stop_reason(&stop));
+                self.report_state(session, ReportedState::Idle, stop);
+                if let Some(usage) = result.and_then(|r| object(r, "usage")).and_then(token_use) {
+                    self.update(session, SessionUpdate::TurnUsage(usage));
+                }
+            }
+            Err(error) => {
+                let login = error.code == code(ErrorCode::AUTH_REQUIRED);
+                let stop = StopReason::Error(Some(error));
+                self.report_state(session, ReportedState::Idle, Some(stop));
+                if login {
+                    self.event(AgentEvent::LoginNeeded);
+                }
+            }
+        }
+        self.cancel_waiting(|waiting| waiting.session.as_ref() == Some(session));
+        self.send_held(session);
+        true
+    }
+
+    fn steering(
+        &mut self,
+        session: &SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+        outcome: Result<&Value, TurnError>,
+    ) -> bool {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return false;
+        };
+        known.steering = false;
+        let outcome = match outcome {
+            Ok(result) => result
+                .as_object()
+                .and_then(|r| string(r, "outcome"))
+                .unwrap_or_default(),
+            Err(error) if error.code == code(ErrorCode::METHOD_NOT_FOUND) => {
+                // The agent has no steering. Interrupt the turn and send the prompt after it.
+                self.abilities.steering = false;
+                self.hold_first(session, prompt, content);
+                if self.busy(session) {
+                    self.interrupt(session);
+                }
+                self.send_held(session);
+                return true;
+            }
+            Err(_) => String::new(),
+        };
+        match outcome.as_str() {
+            "injected" | "startedNewTurn" => {
+                self.update(session, SessionUpdate::PromptSent { prompt, content });
+            }
+            "promptRequired" => self.hold_first(session, prompt, content),
+            _ => {
+                self.update(session, SessionUpdate::PromptReturned(content));
+                self.event(AgentEvent::Message(NOT_TAKEN.into()));
+            }
+        }
+        self.send_held(session);
+        true
+    }
+
+    fn hold_first(&mut self, session: &SessionId, prompt: PromptId, content: PromptContent) {
+        if let Some(known) = self.sessions.get_mut(session) {
+            known.held.push_front((prompt, content));
+        }
+    }
+
+    /// A `session/prompt` request of the session is pending.
+    fn busy(&self, session: &SessionId) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|known| known.prompt.is_some())
+    }
+
+    /// Send the next held prompt when no request of the session is pending.
+    fn send_held(&mut self, session: &SessionId) {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return;
+        };
+        if known.prompt.is_some() || known.steering {
+            return;
+        }
+        if let Some((prompt, content)) = known.held.pop_front() {
+            self.send_prompt(session, prompt, content);
+        }
+    }
+
+    fn send_prompt(&mut self, session: &SessionId, prompt: PromptId, content: PromptContent) {
+        let params = json!({
+            "sessionId": session.0,
+            "prompt": write::prompt(&self.abilities, &content),
+        });
+        let id = self.request("session/prompt", params, Pending::Prompt(session.clone()));
+        if let Some(known) = self.sessions.get_mut(session) {
+            known.prompt = Some(id);
+        }
+        self.update(session, SessionUpdate::PromptSent { prompt, content });
+        self.report_state(session, ReportedState::Running, None);
+    }
+
+    // The commands of the model.
+
+    fn order(&mut self, command: ModelCommand) {
+        match command {
+            ModelCommand::NewSession {
+                cwd,
+                additional_directories,
+            } => {
+                let params = write::setup(&self.abilities, None, &cwd, &additional_directories);
+                let pending = Pending::Setup {
+                    cwd,
+                    additional: additional_directories,
+                };
+                self.request("session/new", params, pending);
+            }
+            ModelCommand::OpenSession {
+                id,
+                cwd,
+                additional_directories,
+            } => self.open(id, cwd, additional_directories),
+            ModelCommand::ForkSession {
+                id,
+                cwd,
+                additional_directories,
+            } => {
+                if self.abilities.fork_session {
+                    let params =
+                        write::setup(&self.abilities, Some(&id.0), &cwd, &additional_directories);
+                    let pending = Pending::Setup {
+                        cwd,
+                        additional: additional_directories,
+                    };
+                    self.request("session/fork", params, pending);
+                }
+            }
+            ModelCommand::CloseSession(id) => self.close(&id),
+            ModelCommand::DeleteSession(id) => {
+                if self.abilities.delete_session {
+                    let params = json!({ "sessionId": id.0 });
+                    self.request("session/delete", params, Pending::Other);
+                }
+            }
+            ModelCommand::ListSessions { cursor } => {
+                if self.abilities.list_sessions {
+                    let params = match cursor {
+                        Some(cursor) => json!({ "cursor": cursor }),
+                        None => json!({}),
+                    };
+                    self.request("session/list", params, Pending::List);
+                }
+            }
+            ModelCommand::SetTitle { session, title } => {
+                if self.abilities.rename_session && self.sessions.contains_key(&session) {
+                    let params = json!({ "sessionId": session.0, "title": title });
+                    self.request("session/set_title", params, Pending::OfSession(session));
+                }
+            }
+            ModelCommand::SetOption {
+                session,
+                option,
+                value,
+            } => self.set_option(session, option, value),
+            ModelCommand::Prompt {
+                session,
+                prompt,
+                content,
+            } => {
+                let Some(known) = self.sessions.get_mut(&session) else {
+                    return;
+                };
+                known.held.push_back((prompt, content));
+                self.send_held(&session);
+            }
+            ModelCommand::SendNow {
+                session,
+                prompt,
+                content,
+            } => self.send_now(session, prompt, content),
+            ModelCommand::Interrupt(session) => self.interrupt(&session),
+            ModelCommand::AnswerPermission { request, option } => {
+                let Some(index) = self.waiting.iter().position(|w| w.id == request) else {
+                    return;
+                };
+                let WaitingKind::Permission { options } = &self.waiting[index].kind else {
+                    return;
+                };
+                let result = match option {
+                    Some(option) if options.contains(&option) => {
+                        json!({ "outcome": { "outcome": "selected", "optionId": option } })
+                    }
+                    // `lott` sends only an option that the user selected.
+                    Some(_) => return,
+                    None => write::cancelled_permission(),
+                };
+                self.answer(index, result);
+            }
+            ModelCommand::AnswerQuestion { request, answer } => {
+                let Some(index) = self.waiting.iter().position(|w| {
+                    w.id == request && matches!(w.kind, WaitingKind::Question { .. })
+                }) else {
+                    return;
+                };
+                self.answer(index, write::answer(&answer));
+            }
+            ModelCommand::Authenticate { method } => {
+                let agent_method = self
+                    .auth_methods
+                    .iter()
+                    .any(|m| m.id == method && m.kind == AuthKind::Agent);
+                if agent_method {
+                    let params = json!({ "methodId": method });
+                    self.request("authenticate", params, Pending::Authenticate);
+                }
+            }
+            ModelCommand::CancelAuthenticate => {
+                let ids: Vec<u64> = self
+                    .pending
+                    .iter()
+                    .filter(|(_, pending)| matches!(pending, Pending::Authenticate))
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in ids {
+                    if self.cancelled.insert(id) {
+                        self.notify("$/cancel_request", json!({ "requestId": id }));
+                    }
+                }
+            }
+            ModelCommand::Logout => {
+                if self.abilities.logout {
+                    self.request("logout", json!({}), Pending::Other);
+                }
+            }
+        }
+    }
+
+    /// Open a stored session: with `session/load` when the agent has it, and
+    /// with `session/resume` if not.
+    fn open(&mut self, id: SessionId, cwd: PathBuf, additional: Vec<PathBuf>) {
+        if self.sessions.contains_key(&id) {
+            return;
+        }
+        let (method, history) = if self.abilities.load_session {
+            ("session/load", true)
+        } else if self.abilities.resume_session {
+            ("session/resume", false)
+        } else {
+            return;
+        };
+        let params = write::setup(&self.abilities, Some(&id.0), &cwd, &additional);
+        self.request(method, params, Pending::Open(id.clone()));
+        let known = Known {
+            history,
+            ..Known::default()
+        };
+        self.sessions.insert(id.clone(), known);
+        self.session_event(SessionEvent::Opened {
+            id,
+            cwd,
+            additional_directories: additional,
+        });
+    }
+
+    /// Cancel the waiting requests of the session and its child sessions,
+    /// send `session/close`, and forget the session.
+    fn close(&mut self, id: &SessionId) {
+        if !self.sessions.contains_key(id) {
+            return;
+        }
+        let family = self.family(id);
+        self.cancel_waiting(|waiting| waiting.session.as_ref().is_some_and(|s| family.contains(s)));
+        if self.abilities.close_session {
+            self.request(
+                "session/close",
+                json!({ "sessionId": id.0 }),
+                Pending::OfSession(id.clone()),
+            );
+        }
+        self.forget(id);
+        self.session_event(SessionEvent::Closed { id: id.clone() });
+    }
+
+    /// The session and each session below it.
+    fn family(&self, id: &SessionId) -> HashSet<SessionId> {
+        let mut family = HashSet::from([id.clone()]);
+        loop {
+            let more: Vec<SessionId> = self
+                .sessions
+                .iter()
+                .filter(|(child, known)| {
+                    !family.contains(*child)
+                        && known.parent.as_ref().is_some_and(|p| family.contains(p))
+                })
+                .map(|(child, _)| child.clone())
+                .collect();
+            if more.is_empty() {
+                return family;
+            }
+            family.extend(more);
+        }
+    }
+
+    fn forget(&mut self, id: &SessionId) {
+        for member in self.family(id) {
+            self.sessions.remove(&member);
+        }
+    }
+
+    fn set_option(&mut self, session: SessionId, option: String, value: OptionValue) {
+        let Some(known) = self.sessions.get(&session) else {
+            return;
+        };
+        if !known.agent_options {
+            if let (Some(_), "mode", OptionValue::Select(mode)) =
+                (&known.modes, option.as_str(), value)
+            {
+                let params = json!({ "sessionId": session.0, "modeId": mode });
+                self.request(
+                    "session/set_mode",
+                    params,
+                    Pending::SetMode { session, mode },
+                );
+            }
+            return;
+        }
+        let params = match value {
+            OptionValue::Select(value) => {
+                json!({ "sessionId": session.0, "configId": option, "value": value })
+            }
+            OptionValue::Boolean(value) => json!({
+                "sessionId": session.0,
+                "configId": option,
+                "type": "boolean",
+                "value": value,
+            }),
+        };
+        self.request(
+            "session/set_config_option",
+            params,
+            Pending::SetOption(session),
+        );
+    }
+
+    /// Send a prompt into a busy session: with the steering extension when the
+    /// agent has it, and after an interrupt if not.
+    fn send_now(&mut self, session: SessionId, prompt: PromptId, content: PromptContent) {
+        let Some(known) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        if known.prompt.is_none() || known.steering {
+            known.held.push_back((prompt, content));
+            return self.send_held(&session);
+        }
+        if self.abilities.steering {
+            known.steering = true;
+            let params = json!({
+                "sessionId": session.0,
+                "prompt": write::prompt(&self.abilities, &content),
+                "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+            });
+            let pending = Pending::Steering {
+                session: session.clone(),
+                prompt,
+                content,
+            };
+            self.request("_session/steering", params, pending);
+        } else {
+            known.held.push_front((prompt, content));
+            self.interrupt(&session);
+        }
+    }
+
+    /// Send `session/cancel`, then cancel each waiting request of the session.
+    fn interrupt(&mut self, session: &SessionId) {
+        let Some(known) = self.sessions.get(session) else {
+            return;
+        };
+        if known.parent.is_some() && !known.can_cancel {
+            return;
+        }
+        self.notify("session/cancel", json!({ "sessionId": session.0 }));
+        self.cancel_waiting(|waiting| waiting.session.as_ref() == Some(session));
+    }
+
+    /// Answer each waiting request that `test` selects with a cancel.
+    fn cancel_waiting(&mut self, test: impl Fn(&Waiting) -> bool) {
+        let mut index = 0;
+        while index < self.waiting.len() {
+            if test(&self.waiting[index]) {
+                let result = match self.waiting[index].kind {
+                    WaitingKind::Permission { .. } => write::cancelled_permission(),
+                    WaitingKind::Question { .. } => write::cancelled_question(),
+                };
+                self.answer(index, result);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// Answer the waiting request at `index` and remove it.
+    fn answer(&mut self, index: usize, result: Value) {
+        let waiting = self.waiting.remove(index);
+        self.respond(&waiting.raw, result);
+        match waiting.session {
+            Some(session) => self.update(&session, SessionUpdate::RequestEnded(waiting.id)),
+            None => self.event(AgentEvent::RequestEnded(waiting.id)),
+        }
+    }
+
+    // The requests of the agent.
+
+    fn agent_request(&mut self, id: Value, method: &str, params: Option<&Value>) {
+        let params = params.and_then(Value::as_object);
+        let done = match method {
+            "session/request_permission" => self.permission(&id, params),
+            "elicitation/create" => self.question(&id, params),
+            _ => Err(ErrorCode::METHOD_NOT_FOUND),
+        };
+        if let Err(error) = done {
+            self.respond_error(&id, error, None);
+        }
+    }
+
+    /// The error for a session that `lott` does not know.
+    fn unknown_session(&mut self, id: &Value, session: &str) -> Result<(), ErrorCode> {
+        let data = json!({ "sessionId": session });
+        self.respond_error(id, ErrorCode::RESOURCE_NOT_FOUND, Some(data));
+        Ok(())
+    }
+
+    fn permission(&mut self, id: &Value, params: Option<&Object>) -> Result<(), ErrorCode> {
+        let invalid = ErrorCode::INVALID_PARAMS;
+        let params = params.ok_or(invalid)?;
+        let session = string(params, "sessionId").ok_or(invalid)?;
+        let tool_call = object(params, "toolCall").ok_or(invalid)?;
+        let tool_call_id = string(tool_call, "toolCallId").ok_or(invalid)?;
+        let options = params
+            .get("options")
+            .filter(|o| o.is_array())
+            .ok_or(invalid)?;
+        let session = SessionId::from(session);
+        if !self.sessions.contains_key(&session) {
+            return self.unknown_session(id, &session.0);
+        }
+        let mut flawed = false;
+        let options =
+            list(options, &mut flawed, |o, _| read::permission_option(o)).unwrap_or_default();
+        self.flawed |= flawed;
+        self.tool_call(&session, tool_call);
+        let request = RequestId(id.to_string());
+        self.waiting.push(Waiting {
+            raw: id.clone(),
+            id: request.clone(),
+            session: Some(session.clone()),
+            kind: WaitingKind::Permission {
+                options: options.iter().map(|o| o.id.clone()).collect(),
+            },
+        });
+        let pending = PendingRequest {
+            id: request,
+            kind: RequestKind::Permission {
+                tool_call: Some(ToolCallId::from(tool_call_id)),
+                options,
+            },
+        };
+        self.update(&session, SessionUpdate::RequestWaiting(pending));
+        Ok(())
+    }
+
+    fn question(&mut self, id: &Value, params: Option<&Object>) -> Result<(), ErrorCode> {
+        let invalid = ErrorCode::INVALID_PARAMS;
+        let params = params.ok_or(invalid)?;
+        let mode = string(params, "mode").ok_or(invalid)?;
+        let message = string(params, "message").ok_or(invalid)?;
+        let session = string(params, "sessionId").map(SessionId::from);
+        let of_connection = params.get("requestId").is_some_and(|r| !r.is_null());
+        if session.is_none() && !of_connection {
+            return Err(invalid);
+        }
+        let (mode, elicitation) = match mode.as_str() {
+            "form" => {
+                let schema = object(params, "requestedSchema").ok_or(invalid)?;
+                let mut flawed = false;
+                let schema = read::form_schema(schema, &mut flawed);
+                self.flawed |= flawed;
+                (QuestionMode::Form(schema), None)
+            }
+            "url" => {
+                let elicitation_id = string(params, "elicitationId").ok_or(invalid)?;
+                let url = string(params, "url").ok_or(invalid)?;
+                let mode = QuestionMode::Url {
+                    elicitation_id: elicitation_id.clone(),
+                    url,
+                };
+                (mode, Some(elicitation_id))
+            }
+            _ => return Err(invalid),
+        };
+        if let Some(session) = &session
+            && !self.sessions.contains_key(session)
+        {
+            return self.unknown_session(id, &session.0);
+        }
+        let request = RequestId(id.to_string());
+        self.waiting.push(Waiting {
+            raw: id.clone(),
+            id: request.clone(),
+            session: session.clone(),
+            kind: WaitingKind::Question { elicitation },
+        });
+        let pending = PendingRequest {
+            id: request,
+            kind: RequestKind::Question(Box::new(Question {
+                message,
+                mode,
+                tool_call: string(params, "toolCallId").map(ToolCallId::from),
+                complete: false,
+            })),
+        };
+        match session {
+            Some(session) => self.update(&session, SessionUpdate::RequestWaiting(pending)),
+            None => self.event(AgentEvent::RequestWaiting(pending)),
+        }
+        Ok(())
+    }
+
+    // The notifications of the agent.
+
+    /// Apply a notification. Return `false` when `lott` ignores it.
+    fn notification(&mut self, method: &str, params: Option<&Value>) -> bool {
+        let params = params.and_then(Value::as_object);
+        match method {
+            "session/update" => params.is_some_and(|params| self.session_update(params)),
+            "elicitation/complete" => {
+                let Some(elicitation) = params.and_then(|p| string(p, "elicitationId")) else {
+                    return false;
+                };
+                let Some(waiting) = self.waiting.iter().find(|w| {
+                    matches!(&w.kind, WaitingKind::Question { elicitation: Some(e) } if *e == elicitation)
+                }) else {
+                    return false;
+                };
+                let (id, session) = (waiting.id.clone(), waiting.session.clone());
+                match session {
+                    Some(session) => self.update(&session, SessionUpdate::QuestionComplete(id)),
+                    None => self.event(AgentEvent::QuestionComplete(id)),
+                }
+                true
+            }
+            "$/cancel_request" => {
+                let Some(request) = params.and_then(|p| p.get("requestId")) else {
+                    return false;
+                };
+                if !self.waiting.iter().any(|w| w.raw == *request) {
+                    return false;
+                }
+                let request = request.clone();
+                self.cancel_waiting(|waiting| waiting.raw == request);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Apply a `session/update`. Return `false` when `lott` ignores it.
+    fn session_update(&mut self, params: &Object) -> bool {
+        let (Some(session), Some(update)) = (string(params, "sessionId"), object(params, "update"))
+        else {
+            return false;
+        };
+        let session = SessionId::from(session);
+        if !self.sessions.contains_key(&session) {
+            return false;
+        }
+        let Some(kind) = string(update, "sessionUpdate") else {
+            return false;
+        };
+        let mut flawed = false;
+        let block = |flawed: &mut bool| {
+            let block = update.get("content").and_then(read::content_block);
+            if block.is_none() {
+                *flawed = true;
+            }
+            block
+        };
+        let effect = match kind.as_str() {
+            "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" => {
+                let kind = match kind.as_str() {
+                    "user_message_chunk" => MessageKind::User,
+                    "agent_message_chunk" => MessageKind::Agent,
+                    _ => MessageKind::Thought,
+                };
+                block(&mut flawed).map(|block| SessionUpdate::MessageChunk {
+                    kind,
+                    id: string(update, "messageId").map(Into::into),
+                    block,
+                })
+            }
+            "tool_call" | "tool_call_update" => {
+                return self.tool_call(&session, update);
+            }
+            "plan" => update
+                .get("entries")
+                .and_then(|entries| list(entries, &mut flawed, |e, _| read::plan_entry(e)))
+                .map(|entries| SessionUpdate::Plan {
+                    id: "default".into(),
+                    plan: Plan::Items(entries),
+                }),
+            "plan_update" => object(update, "plan").and_then(|plan| {
+                let id = string(plan, "planId")?;
+                let plan = match string(plan, "type")?.as_str() {
+                    "items" => Plan::Items(list(plan.get("entries")?, &mut flawed, |e, _| {
+                        read::plan_entry(e)
+                    })?),
+                    "markdown" => Plan::Markdown {
+                        content: string(plan, "content")?,
+                        path: string(plan, "path").map(PathBuf::from),
+                    },
+                    other => Plan::Unknown {
+                        type_name: other.to_owned(),
+                    },
+                };
+                Some(SessionUpdate::Plan {
+                    id: id.into(),
+                    plan,
+                })
+            }),
+            "plan_removed" => {
+                string(update, "planId").map(|id| SessionUpdate::PlanRemoved { id: id.into() })
+            }
+            "available_commands_update" => update
+                .get("availableCommands")
+                .and_then(|commands| list(commands, &mut flawed, |c, _| read::command(c)))
+                .map(SessionUpdate::Commands),
+            "current_mode_update" => {
+                let Some(mode) = string(update, "currentModeId") else {
+                    return false;
+                };
+                if let Some(modes) = self
+                    .sessions
+                    .get_mut(&session)
+                    .and_then(|known| known.modes.as_mut())
+                {
+                    modes.current = mode;
+                }
+                self.mode_option(&session);
+                return true;
+            }
+            "config_option_update" => {
+                let Some(options) = update.get("configOptions").and_then(|o| self.options(o))
+                else {
+                    return false;
+                };
+                self.replace_options(&session, options);
+                return true;
+            }
+            "session_info_update" => Some(SessionUpdate::Info {
+                title: patch(update, "title", text),
+                updated_at: patch(update, "updatedAt", read::timestamp),
+            }),
+            "usage_update" => {
+                let used = update.get("used").and_then(Value::as_u64);
+                let size = update.get("size").and_then(Value::as_u64);
+                used.zip(size).map(|(used, size)| SessionUpdate::Usage {
+                    context: Field::Value(ContextUse { used, size }),
+                    cost: keep(update, "cost", cost),
+                })
+            }
+            "notice" => string(update, "title")
+                .filter(|title| !title.is_empty())
+                .map(|title| {
+                    SessionUpdate::Notice(Notice {
+                        severity: read::severity(&string(update, "severity").unwrap_or_default()),
+                        title,
+                        description: string(update, "description"),
+                    })
+                }),
+            "compaction_update" => string(update, "compactionId").map(|id| {
+                SessionUpdate::Compaction(CompactionUpdate {
+                    id: id.into(),
+                    status: keep(update, "status", compaction_status),
+                    summary: patch(update, "summary", |summary| {
+                        list(summary, &mut flawed, |b, _| read::content_block(b))
+                    }),
+                    error: patch(update, "error", error_text),
+                })
+            }),
+            "compaction_summary_chunk" => {
+                let id = string(update, "compactionId");
+                id.zip(block(&mut flawed)).map(|(id, block)| {
+                    SessionUpdate::CompactionSummaryChunk {
+                        id: id.into(),
+                        block,
+                    }
+                })
+            }
+            "subagent_update" => return self.subagent(&session, update),
+            "session_message" => string(update, "messageId").map(|id| {
+                let session_id = |v: &Value| text(v).map(SessionId::from);
+                let message_id = |v: &Value| text(v).map(Into::into);
+                SessionUpdate::SessionMessage(Box::new(SessionMessageUpdate {
+                    id: id.into(),
+                    sender: patch(update, "senderSessionId", session_id),
+                    recipient: patch(update, "recipientSessionId", session_id),
+                    sender_message: patch(update, "senderMessageId", message_id),
+                    recipient_message: patch(update, "recipientMessageId", message_id),
+                    content: patch(update, "content", |content| {
+                        list(content, &mut flawed, |b, _| read::content_block(b))
+                    }),
+                }))
+            }),
+            "session_message_chunk" => {
+                let id = string(update, "messageId");
+                id.zip(block(&mut flawed))
+                    .map(|(id, block)| SessionUpdate::SessionMessageChunk {
+                        id: id.into(),
+                        block,
+                    })
+            }
+            "prompt_suggestions_update" => {
+                update
+                    .get("suggestions")
+                    .and_then(Value::as_array)
+                    .map(|suggestions| {
+                        SessionUpdate::Suggestions(
+                            suggestions.iter().filter_map(suggestion).collect(),
+                        )
+                    })
+            }
+            _ => None,
+        };
+        self.flawed |= flawed;
+        match effect {
+            Some(effect) => {
+                self.update(&session, effect);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Apply `tool_call` or `tool_call_update`, with the terminal data of its
+    /// `_meta`: the terminal information, the content, the output, the exit.
+    /// Both read the same fields. A field that is absent or `null` keeps its value.
+    fn tool_call(&mut self, session: &SessionId, update: &Object) -> bool {
+        let Some(id) = string(update, "toolCallId") else {
+            return false;
+        };
+        let mut flawed = false;
+        let content = update
+            .get("content")
+            .and_then(|c| list(c, &mut flawed, |item, _| read::tool_content(item)));
+        let locations = update
+            .get("locations")
+            .and_then(|l| list(l, &mut flawed, |item, _| read::location(item)));
+        self.flawed |= flawed;
+        // A raw value of `null` keeps the stored value.
+        let json_text = |value: &Value| (!value.is_null()).then(|| value.to_string());
+        let call = ToolCallUpdate {
+            id: id.into(),
+            title: keep(update, "title", text),
+            name: keep(update, "name", text),
+            kind: keep(update, "kind", read::tool_kind),
+            status: keep(update, "status", read::tool_status),
+            content: content.clone().map_or(Field::Keep, Field::Value),
+            locations: locations.map_or(Field::Keep, Field::Value),
+            raw_input: keep(update, "rawInput", json_text),
+            raw_output: keep(update, "rawOutput", json_text),
+            can_cancel: Field::Keep,
+        };
+        let meta = object(update, "_meta");
+        let meta_part = |key: &str| meta.and_then(|m| object(m, key));
+        if let Some(info) = meta_part("terminal_info")
+            && let Some(terminal) = string(info, "terminal_id")
+        {
+            let cwd = string(info, "cwd").map(PathBuf::from);
+            self.make_terminal(session, terminal.into(), cwd);
+        }
+        self.update(session, SessionUpdate::ToolCall(Box::new(call)));
+        for item in content.iter().flatten() {
+            if let ToolContent::Terminal(terminal) = item {
+                self.make_terminal(session, terminal.clone(), None);
+            }
+        }
+        for key in ["terminal_output", "terminal_output_delta"] {
+            if let Some(output) = meta_part(key)
+                && let (Some(terminal), Some(data)) =
+                    (string(output, "terminal_id"), string(output, "data"))
+            {
+                let data = TerminalData::Output(data.into_bytes());
+                self.terminal_data(session, terminal.into(), data);
+            }
+        }
+        if let Some(exit) = meta_part("terminal_exit")
+            && let Some(terminal) = string(exit, "terminal_id")
+        {
+            let exit = TerminalExit {
+                code: exit
+                    .get("exit_code")
+                    .and_then(Value::as_i64)
+                    .and_then(|code| i32::try_from(code).ok()),
+                signal: string(exit, "signal"),
+            };
+            self.terminal_data(session, terminal.into(), TerminalData::Exit(exit));
+        }
+        true
+    }
+
+    /// Make a display terminal that the session does not have, and apply the
+    /// data that arrived before it.
+    fn make_terminal(&mut self, session: &SessionId, id: TerminalId, cwd: Option<PathBuf>) {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return;
+        };
+        if !known.terminals.insert(id.clone()) {
+            return;
+        }
+        let early = known.early.remove(&id).unwrap_or_default();
+        let terminal = TerminalUpdate {
+            id: id.clone(),
+            cwd: cwd.map_or(Field::Keep, Field::Value),
+            ..TerminalUpdate::default()
+        };
+        self.update(session, SessionUpdate::Terminal(terminal));
+        for data in early {
+            self.terminal_data(session, id.clone(), data);
+        }
+    }
+
+    /// Apply output or an exit, or hold it until the terminal appears.
+    fn terminal_data(&mut self, session: &SessionId, id: TerminalId, data: TerminalData) {
+        let Some(known) = self.sessions.get_mut(session) else {
+            return;
+        };
+        if !known.terminals.contains(&id) {
+            known.early.entry(id).or_default().push(data);
+            return;
+        }
+        let update = match data {
+            TerminalData::Output(data) => SessionUpdate::TerminalOutput { id, data },
+            TerminalData::Exit(exit) => SessionUpdate::Terminal(TerminalUpdate {
+                id,
+                exit: Field::Value(exit),
+                ..TerminalUpdate::default()
+            }),
+        };
+        self.update(session, update);
+    }
+
+    /// Announce or change a child session of `parent`.
+    fn subagent(&mut self, parent: &SessionId, update: &Object) -> bool {
+        let Some(child) = string(update, "sessionId").map(SessionId::from) else {
+            return false;
+        };
+        if child == *parent {
+            return false;
+        }
+        let history = self.sessions.get(parent).is_some_and(|known| known.history);
+        let capabilities = |value: &Value| value.as_object().map(|c| has_object(c, "cancel"));
+        let mut can_cancel = patch(update, "capabilities", capabilities);
+        let mut state = patch(update, "state", child_state);
+        if history {
+            // A child in the history has no activity and cannot be cancelled.
+            can_cancel = Field::Keep;
+            state = Field::Keep;
+        }
+        let known = self.sessions.entry(child.clone()).or_insert_with(|| Known {
+            parent: Some(parent.clone()),
+            history,
+            ..Known::default()
+        });
+        match &can_cancel {
+            Field::Keep => {}
+            Field::Clear => known.can_cancel = false,
+            Field::Value(cancel) => known.can_cancel = *cancel,
+        }
+        let cancelled = matches!(
+            &state,
+            Field::Value(ChildState {
+                state: ReportedState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
+            })
+        );
+        let paths = |value: &Value| {
+            value.as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .collect()
+            })
+        };
+        let announcement = SubagentUpdate {
+            session: child.clone(),
+            title: patch(update, "title", text),
+            description: patch(update, "description", text),
+            can_cancel,
+            state,
+            cwd: patch(update, "cwd", |v| text(v).map(PathBuf::from)),
+            additional_directories: patch(update, "additionalDirectories", paths),
+        };
+        self.update(parent, SessionUpdate::Subagent(Box::new(announcement)));
+        if cancelled {
+            self.cancel_waiting(|waiting| waiting.session.as_ref() == Some(&child));
+        }
+        true
+    }
+}
+
+/// The abilities of the agent from the `initialize` result. A value of the
+/// wrong type is absent.
+fn abilities(result: &Object) -> Abilities {
+    let empty = Object::new();
+    let agent = object(result, "agentCapabilities").unwrap_or(&empty);
+    let session = object(agent, "sessionCapabilities").unwrap_or(&empty);
+    let prompt = object(agent, "promptCapabilities").unwrap_or(&empty);
+    let auth = object(agent, "auth").unwrap_or(&empty);
+    let steering = object(result, "_meta")
+        .and_then(|meta| object(meta, "steering"))
+        .is_some_and(|steering| is_true(steering, "supported"));
+    Abilities {
+        list_sessions: has_object(session, "list"),
+        load_session: is_true(agent, "loadSession"),
+        resume_session: has_object(session, "resume"),
+        close_session: has_object(session, "close"),
+        delete_session: has_object(session, "delete"),
+        fork_session: has_object(session, "fork"),
+        rename_session: has_object(session, "title"),
+        additional_directories: has_object(session, "additionalDirectories"),
+        logout: has_object(auth, "logout"),
+        image_prompt: is_true(prompt, "image"),
+        audio_prompt: is_true(prompt, "audio"),
+        embedded_context: is_true(prompt, "embeddedContext"),
+        steering,
+    }
+}
+
+/// One value of the mode option from an entry of `availableModes`.
+fn mode_value(value: &Value) -> Option<SelectValue> {
+    let mode = value.as_object()?;
+    Some(SelectValue {
+        id: string(mode, "id")?,
+        name: string(mode, "name")?,
+        description: string(mode, "description"),
+        group: None,
+    })
+}
+
+fn stored_session(value: &Value) -> Option<StoredSession> {
+    let session = value.as_object()?;
+    Some(StoredSession {
+        id: string(session, "sessionId")?.into(),
+        cwd: PathBuf::from(string(session, "cwd")?),
+        title: string(session, "title"),
+        updated_at: session.get("updatedAt").and_then(read::timestamp),
+    })
+}
+
+/// The token use of a turn. It needs the three counts.
+fn token_use(usage: &Object) -> Option<TokenUse> {
+    let count = |key| usage.get(key).and_then(Value::as_u64);
+    Some(TokenUse {
+        input: count("inputTokens")?,
+        output: count("outputTokens")?,
+        total: count("totalTokens")?,
+        thought: count("thoughtTokens"),
+        cached_read: count("cachedReadTokens"),
+        cached_write: count("cachedWriteTokens"),
+    })
+}
+
+fn cost(value: &Value) -> Option<Cost> {
+    let cost = value.as_object()?;
+    Some(Cost {
+        amount: cost.get("amount")?.as_f64()?,
+        currency: string(cost, "currency")?,
+    })
+}
+
+fn compaction_status(value: &Value) -> Option<CompactionStatus> {
+    Some(match value.as_str()? {
+        "in_progress" => CompactionStatus::InProgress,
+        "completed" => CompactionStatus::Completed,
+        "failed" => CompactionStatus::Failed,
+        "cancelled" => CompactionStatus::Cancelled,
+        other => CompactionStatus::Unknown(other.to_owned()),
+    })
+}
+
+/// The text of an error: a string, or an object with a message.
+fn error_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(error) => string(error, "message"),
+        _ => None,
+    }
+}
+
+/// The state of a child session. An idle state has a stop reason.
+fn child_state(value: &Value) -> Option<ChildState> {
+    let state = value.as_object()?;
+    let reported = read::reported_state(&string(state, "state")?);
+    let stop_reason = if reported == ReportedState::Idle {
+        match (string(state, "stopReason"), state.get("error")) {
+            (_, Some(error)) if error.is_object() => {
+                Some(StopReason::Error(Some(read::error(error))))
+            }
+            (Some(stop), _) => Some(read::stop_reason(&stop)),
+            (None, _) => None,
+        }
+    } else {
+        None
+    };
+    Some(ChildState {
+        state: reported,
+        stop_reason,
+    })
+}
+
+/// A prompt suggestion: its blocks, when each one is text or a resource link.
+fn suggestion(value: &Value) -> Option<PromptContent> {
+    let blocks = value.as_object()?.get("prompt")?.as_array()?;
+    let content: Vec<ContentBlock> = blocks
+        .iter()
+        .map(read::content_block)
+        .collect::<Option<_>>()?;
+    let sendable = content
+        .iter()
+        .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::ResourceLink { .. }));
+    (sendable && !content.is_empty()).then_some(content)
+}
