@@ -6,6 +6,7 @@ These outside pages are the sources of truth. When a page here disagrees with on
 
 - [Documentation index for agents](https://agentclientprotocol.com/llms.txt)
 - [Protocol v1](https://agentclientprotocol.com/protocol/v1/overview)
+- [Rust SDK, crate `agent-client-protocol`](https://agentclientprotocol.com/libraries/rust.md)
 - [v2 Preview announcement](https://agentclientprotocol.com/announcements/acp-v2-preview.md)
 - [Migration from v1 to v2](https://agentclientprotocol.com/protocol/v2/migration.md)
 

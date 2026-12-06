@@ -1,4 +1,9 @@
-use lott_core::{Event, Exit, Key, Signal, State};
+use std::ffi::OsString;
+
+use lott_core::{
+    AgentCommand, AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, ProcessEnd,
+    Signal, State,
+};
 
 fn after(events: impl IntoIterator<Item = Event>) -> Option<Exit> {
     let mut state = State::default();
@@ -41,4 +46,106 @@ fn the_first_cause_of_the_end_stays() {
     let exit = after([Event::Signal(Signal::Terminate), Event::Key(Key::Ctrl('c'))]);
 
     assert_eq!(exit, Some(Exit::Signal(Signal::Terminate)));
+}
+
+fn failure(kind: FailureKind) -> AgentFailure {
+    AgentFailure {
+        kind,
+        error_output: Vec::new(),
+    }
+}
+
+fn connection_after(events: impl IntoIterator<Item = AgentEvent>) -> Connection {
+    let mut state = State::default();
+    for event in events {
+        state.update(Event::Agent(event));
+    }
+    state.connection().clone()
+}
+
+#[test]
+fn the_connection_starts_as_connecting() {
+    assert_eq!(State::default().connection(), &Connection::Connecting);
+}
+
+#[test]
+fn an_exit_replaces_connected() {
+    let exit = failure(FailureKind::Exit(ProcessEnd::Status(0)));
+
+    let connection = connection_after([
+        AgentEvent::Connected {
+            name: "fake".into(),
+        },
+        AgentEvent::Failed(exit.clone()),
+    ]);
+
+    assert_eq!(connection, Connection::Failed(exit));
+}
+
+#[test]
+fn a_handshake_failure_stays_after_an_exit() {
+    let handshake = failure(FailureKind::Handshake {
+        cause: "invalid message".into(),
+    });
+
+    let connection = connection_after([
+        AgentEvent::Failed(handshake.clone()),
+        AgentEvent::Failed(failure(FailureKind::Exit(ProcessEnd::Signal(9)))),
+    ]);
+
+    assert_eq!(connection, Connection::Failed(handshake));
+}
+
+// The state keeps no control character of agent text, also when the view lets one through.
+#[test]
+fn the_state_holds_no_control_character_of_the_agent_name() {
+    let connection = connection_after([AgentEvent::Connected {
+        name: "Evil\x1b]0;pwned\x07Agent".into(),
+    }]);
+
+    let Connection::Connected { name } = connection else {
+        panic!("the agent is connected");
+    };
+    assert!(!name.contains('\x1b') && !name.contains('\x07'), "{name:?}");
+    assert!(name.starts_with("Evil") && name.ends_with("Agent"));
+}
+
+// The same rule applies to the error output of the agent.
+#[test]
+fn the_state_holds_no_control_character_of_the_error_output() {
+    let connection = connection_after([AgentEvent::Failed(AgentFailure {
+        kind: FailureKind::Exit(ProcessEnd::Status(1)),
+        error_output: vec!["bad\x1b]0;pwned\x07line".into()],
+    })]);
+
+    let Connection::Failed(failure) = connection else {
+        panic!("the connection failed");
+    };
+    assert!(!failure.error_output[0].contains(char::is_control));
+}
+
+#[test]
+fn the_command_line_names_the_agent_after_the_separator() {
+    let args = ["--", "fake-agent", "--flag", "two words"].map(OsString::from);
+
+    let command = AgentCommand::from_args(args).expect("a valid command line");
+
+    assert_eq!(command.program, "fake-agent");
+    assert_eq!(command.args, ["--flag", "two words"]);
+}
+
+#[test]
+fn the_command_line_without_an_agent_is_refused() {
+    for args in [
+        &[][..],
+        &["--"],
+        &["--unknown", "--", "fake-agent"],
+        &["fake-agent"],
+    ] {
+        assert_eq!(
+            AgentCommand::from_args(args.iter().map(OsString::from)),
+            None,
+            "{args:?}"
+        );
+    }
 }

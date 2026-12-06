@@ -43,6 +43,15 @@ Each line shows a dependency that points down.
 Keep each type and rule of one protocol version inside `lott-acp`.
 The [protocol decision](docs/decisions/0002-acp-v1-behind-a-seam.md) names the version.
 
+`lott-core` defines the port to an agent: `AgentPort`, `AgentLink` and `AgentEvent`.
+The port holds no protocol type.
+`lott-acp` implements the port with the official ACP Rust SDK:
+
+- `process` starts, watches and stops the agent process. It does not depend on the protocol version.
+- `v1` holds each type and rule of ACP v1, behind the `Protocol` trait of `process`.
+
+A new protocol version adds a module beside `v1`. It changes no other crate.
+
 ## UI data flow
 
 The UI data flows in one direction:
@@ -54,5 +63,5 @@ The view does not change the state.
 A new input becomes a new event.
 
 `lott-core` holds the state and the events. `lott-tui` holds the view and the terminal loop.
-The keys and the signals each have a thread that sends events to the loop.
+The keys, the signals and the agent each have a thread that sends events to the loop.
 A new terminal size changes no state. The loop only draws again.

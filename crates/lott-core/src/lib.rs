@@ -1,6 +1,14 @@
 //! Core layer of lott. It depends on no other workspace crate.
 //!
-//! It holds the state of the user interface and the events that change it.
+//! It holds the state of the user interface, the events that change it and
+//! the port to an agent.
+
+mod agent;
+
+pub use agent::{
+    AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
+    ProcessEnd, USAGE, safe_text,
+};
 
 /// A key that the user presses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,10 +41,11 @@ impl Signal {
 }
 
 /// An input that can change the state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Key(Key),
     Signal(Signal),
+    Agent(AgentEvent),
 }
 
 /// The cause of the end of a run.
@@ -61,6 +70,7 @@ impl Exit {
 #[derive(Debug, Default)]
 pub struct State {
     exit: Option<Exit>,
+    connection: Connection,
 }
 
 impl State {
@@ -70,6 +80,10 @@ impl State {
             Event::Key(Key::Ctrl('c')) => Some(Exit::Quit),
             Event::Key(_) => None,
             Event::Signal(signal) => Some(Exit::Signal(signal)),
+            Event::Agent(event) => {
+                self.connection.update(event);
+                None
+            }
         };
         // The first cause of the end stays.
         self.exit = self.exit.or(exit);
@@ -78,5 +92,10 @@ impl State {
     /// The cause of the end, after an event ends the run.
     pub fn exit(&self) -> Option<Exit> {
         self.exit
+    }
+
+    /// The state of the connection to the agent.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
     }
 }

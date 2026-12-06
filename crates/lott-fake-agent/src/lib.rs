@@ -1,1 +1,239 @@
 //! Fake agent for tests. Other crates use it as a development dependency only.
+//!
+//! The fake agent speaks ACP v1 on stdio. A [`Script`] tells it each step.
+//! The steps can also break the protocol, so that tests can check failures.
+//! The agent reads the script from the file that [`SCRIPT_VARIABLE`] names.
+
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The environment variable that names the script file.
+pub const SCRIPT_VARIABLE: &str = "LOTT_FAKE_AGENT_SCRIPT";
+
+/// One step of a script.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Step {
+    /// Append a [`Record`] of this process as one JSON line to `path`.
+    Record {
+        path: PathBuf,
+    },
+    /// Read one line from standard input. Append it to `save`.
+    /// At the end of the input, exit with status 0.
+    Read {
+        save: Option<PathBuf>,
+    },
+    /// Read each line until the end of the input. Append each line to `save`.
+    ReadAll {
+        save: Option<PathBuf>,
+    },
+    /// Write `line` to standard output.
+    Write {
+        line: String,
+    },
+    /// Answer the last request that the agent read with `result`.
+    Respond {
+        result: Value,
+    },
+    /// Answer the last request that the agent read with an error.
+    RespondError {
+        code: i64,
+        message: String,
+    },
+    /// Write `line` to standard error.
+    Stderr {
+        line: String,
+    },
+    /// Write `count` bytes to standard error.
+    StderrBytes {
+        count: usize,
+    },
+    Sleep {
+        milliseconds: u64,
+    },
+    Exit {
+        status: u8,
+    },
+    /// Close standard output and continue.
+    CloseStdout,
+}
+
+/// What [`Step::Record`] writes about the agent process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub pid: u32,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+/// The steps of the fake agent. After the last step, the agent reads its
+/// input until the end, and then exits with status 0.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Script(pub Vec<Step>);
+
+impl Script {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn then(mut self, step: Step) -> Self {
+        self.0.push(step);
+        self
+    }
+
+    /// Read the `initialize` request and answer it with `result`.
+    #[must_use]
+    pub fn handshake(self, result: Value) -> Self {
+        self.then(Step::Read { save: None })
+            .then(Step::Respond { result })
+    }
+
+    /// Write the script to `path`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the file cannot be written.
+    pub fn write_to(&self, path: &Path) {
+        let text = serde_json::to_string(self).expect("a script is JSON");
+        std::fs::write(path, text).expect("the script file is written");
+    }
+}
+
+/// A valid ACP v1 `initialize` result, with the given agent information.
+pub fn initialize_result(name: Option<&str>, title: Option<&str>) -> Value {
+    let mut result = json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {},
+        "authMethods": [],
+    });
+    if let Some(name) = name {
+        let mut info = json!({ "name": name, "version": "0.0.0" });
+        if let Some(title) = title {
+            info["title"] = json!(title);
+        }
+        result["agentInfo"] = info;
+    }
+    result
+}
+
+/// Run the script that [`SCRIPT_VARIABLE`] names.
+pub fn run_from_env() -> ExitCode {
+    let Some(path) = std::env::var_os(SCRIPT_VARIABLE) else {
+        let _ = writeln!(io::stderr(), "fake-agent: set {SCRIPT_VARIABLE}");
+        return ExitCode::from(2);
+    };
+    let text = std::fs::read_to_string(path).expect("the script file is readable");
+    let script: Script = serde_json::from_str(&text).expect("the script is valid");
+    run(&script)
+}
+
+/// Run `script` on the standard streams of this process.
+pub fn run(script: &Script) -> ExitCode {
+    let mut input = io::stdin().lock();
+    let mut last_id = Value::Null;
+    for step in &script.0 {
+        match step {
+            Step::Record { path } => append(path, &serde_json::to_string(&record()).unwrap()),
+            Step::Read { save } => match read_line(&mut input) {
+                Some(line) => {
+                    if let Some(path) = save {
+                        append(path, &line);
+                    }
+                    if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                        last_id = message.get("id").cloned().unwrap_or(Value::Null);
+                    }
+                }
+                None => return ExitCode::SUCCESS,
+            },
+            Step::ReadAll { save } => read_all(&mut input, save.as_deref()),
+            Step::Write { line } => write_out(line),
+            Step::Respond { result } => {
+                write_out(&json!({ "jsonrpc": "2.0", "id": last_id, "result": result }).to_string())
+            }
+            Step::RespondError { code, message } => write_out(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": last_id,
+                    "error": { "code": code, "message": message },
+                })
+                .to_string(),
+            ),
+            Step::Stderr { line } => {
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+            Step::StderrBytes { count } => {
+                let mut error = io::stderr().lock();
+                let line = [b'x'; 1023];
+                let mut left = *count;
+                while left > 0 {
+                    let part = left.min(1024);
+                    let _ = error.write_all(&line[..part - 1]);
+                    let _ = error.write_all(b"\n");
+                    left -= part;
+                }
+            }
+            Step::Sleep { milliseconds } => thread::sleep(Duration::from_millis(*milliseconds)),
+            Step::Exit { status } => return ExitCode::from(*status),
+            Step::CloseStdout => close_stdout(),
+        }
+    }
+    read_all(&mut input, None);
+    ExitCode::SUCCESS
+}
+
+fn record() -> Record {
+    Record {
+        pid: std::process::id(),
+        args: std::env::args().skip(1).collect(),
+        cwd: std::env::current_dir().expect("the working directory is readable"),
+        env: std::env::vars().collect(),
+    }
+}
+
+fn read_line(input: &mut impl BufRead) -> Option<String> {
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_owned()),
+    }
+}
+
+fn read_all(input: &mut impl BufRead, save: Option<&Path>) {
+    while let Some(line) = read_line(input) {
+        if let Some(path) = save {
+            append(path, &line);
+        }
+    }
+}
+
+fn append(path: &Path, line: &str) {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("the file opens");
+    writeln!(file, "{line}").expect("the file takes the line");
+}
+
+fn write_out(line: &str) {
+    let mut output = io::stdout().lock();
+    // A closed output is a state that a test can make on purpose.
+    let _ = writeln!(output, "{line}");
+    let _ = output.flush();
+}
+
+/// Point standard output at the null device. The pipe to the client closes.
+fn close_stdout() {
+    let null = std::fs::File::create("/dev/null").expect("the null device opens");
+    let _ = io::stdout().flush();
+    rustix::stdio::dup2_stdout(&null).expect("standard output changes");
+}

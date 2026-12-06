@@ -8,15 +8,23 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lott_core::{Event, Key, Signal};
+use lott_core::{AgentEvent, Event, Key, Signal};
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 /// `None` tells that only the terminal changed, such as its size.
-type Message = io::Result<Option<Event>>;
+pub(crate) type Message = io::Result<Option<Event>>;
 
 pub(crate) struct Events(Receiver<Message>);
+
+/// A source of agent events for the loop.
+pub(crate) fn agent_events(sender: Sender<Message>) -> Box<dyn Fn(AgentEvent) + Send> {
+    // A send fails only after the loop ends. The event is then of no use.
+    Box::new(move |event| {
+        let _ = sender.send(Ok(Some(Event::Agent(event))));
+    })
+}
 
 impl Events {
     /// Wait for the next message of a source.
@@ -46,11 +54,14 @@ pub(crate) fn signals() -> io::Result<Signals> {
 }
 
 /// Start the sources. The terminal must be in raw mode.
-pub(crate) fn start(mut signals: Signals) -> io::Result<Events> {
+///
+/// The sender gives the loop the messages of one more source.
+pub(crate) fn start(mut signals: Signals) -> io::Result<(Events, Sender<Message>)> {
     // The first poll makes Crossterm listen for a new size. Do it before the
     // first draw, so that no change of the size is lost.
     event::poll(Duration::ZERO)?;
     let (sender, receiver) = mpsc::channel();
+    let other = sender.clone();
     let keys: Sender<Message> = sender.clone();
     thread::spawn(move || {
         loop {
@@ -76,7 +87,7 @@ pub(crate) fn start(mut signals: Signals) -> io::Result<Events> {
             }
         }
     });
-    Ok(Events(receiver))
+    Ok((Events(receiver), other))
 }
 
 fn key_of(key: KeyEvent) -> Key {

@@ -6,7 +6,14 @@ Its goal is to talk to coding agents through the [Agent Client Protocol](https:/
 ## Status
 
 `lott` is in early development. No release exists.
-`lott` draws a first screen and quits on `Ctrl+C`. It does not connect to an agent yet.
+`lott` starts one agent, does the ACP v1 handshake and shows the agent name.
+It quits on `Ctrl+C`. It does not open a session yet.
+
+Start `lott` with the agent command after `--`:
+
+```sh
+lott -- <program> [<argument>...]
+```
 
 ## Supported platforms
 
