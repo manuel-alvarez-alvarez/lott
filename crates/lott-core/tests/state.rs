@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 
 use lott_core::{
-    AgentCommand, AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, ProcessEnd,
-    Signal, State,
+    AgentCommand, AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, KeyCode,
+    Modifiers, ProcessEnd, Signal, State,
 };
 
 fn after(events: impl IntoIterator<Item = Event>) -> Option<Exit> {
@@ -15,7 +15,7 @@ fn after(events: impl IntoIterator<Item = Event>) -> Option<Exit> {
 
 #[test]
 fn ctrl_c_ends_the_run_with_status_0() {
-    let exit = after([Event::Key(Key::Ctrl('c'))]);
+    let exit = after([Event::Key(Key::ctrl('c'))]);
 
     assert_eq!(exit, Some(Exit::Quit));
     assert_eq!(Exit::Quit.status(), 0);
@@ -23,7 +23,12 @@ fn ctrl_c_ends_the_run_with_status_0() {
 
 #[test]
 fn no_other_key_ends_the_run() {
-    let keys = [Key::Char('q'), Key::Char('c'), Key::Ctrl('d'), Key::Other];
+    let keys = [
+        Key::plain(KeyCode::Char('q')),
+        Key::plain(KeyCode::Char('c')),
+        Key::ctrl('d'),
+        Key::new(Modifiers::ALT, KeyCode::Enter),
+    ];
 
     assert_eq!(after(keys.map(Event::Key)), None);
 }
@@ -43,7 +48,7 @@ fn each_signal_ends_the_run_with_128_plus_its_number() {
 
 #[test]
 fn the_first_cause_of_the_end_stays() {
-    let exit = after([Event::Signal(Signal::Terminate), Event::Key(Key::Ctrl('c'))]);
+    let exit = after([Event::Signal(Signal::Terminate), Event::Key(Key::ctrl('c'))]);
 
     assert_eq!(exit, Some(Exit::Signal(Signal::Terminate)));
 }

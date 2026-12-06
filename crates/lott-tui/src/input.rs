@@ -8,10 +8,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lott_core::{AgentEvent, Event, Key, Signal};
-use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
+use lott_core::{AgentEvent, Event, Signal};
+use ratatui::crossterm::event;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+
+use crate::keys::key_of;
 
 /// `None` tells that only the terminal changed, such as its size.
 pub(crate) type Message = io::Result<Option<Event>>;
@@ -66,7 +68,7 @@ pub(crate) fn start(mut signals: Signals) -> io::Result<(Events, Sender<Message>
     thread::spawn(move || {
         loop {
             let message = event::read().map(|input| match input {
-                event::Event::Key(key) if key.is_press() => Some(Event::Key(key_of(key))),
+                event::Event::Key(key) if key.is_press() => key_of(key).map(Event::Key),
                 _ => None,
             });
             let failed = message.is_err();
@@ -88,12 +90,4 @@ pub(crate) fn start(mut signals: Signals) -> io::Result<(Events, Sender<Message>
         }
     });
     Ok((Events(receiver), other))
-}
-
-fn key_of(key: KeyEvent) -> Key {
-    match key.code {
-        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => Key::Ctrl(c),
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Key::Char(c),
-        _ => Key::Other,
-    }
 }

@@ -367,8 +367,8 @@ A key that the user binds SHALL lose its default action in that context.
 The keys of the vim mode are not in the key map. The `vim-mode` capability fixes them.
 
 #### Scenario: Replace a key
-- **WHEN** the configuration has `[keys.global]` with `"app.palette" = ["ctrl+k"]`
-- **THEN** `Ctrl+K` opens the palette
+- **WHEN** the configuration has `[keys.global]` with `"app.palette" = ["f5"]`
+- **THEN** `F5` opens the palette
 - **AND** `Ctrl+P` does not open the palette
 
 #### Scenario: Remove a key

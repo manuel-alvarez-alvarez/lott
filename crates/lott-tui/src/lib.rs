@@ -4,6 +4,7 @@
 //! [`view`] draws the state.
 
 mod input;
+mod keys;
 mod screen;
 mod terminal;
 
@@ -13,6 +14,7 @@ use input::Events;
 use lott_core::{AgentCommand, AgentPort, Exit, State};
 use ratatui::DefaultTerminal;
 
+pub use keys::key_of;
 pub use screen::view;
 pub use terminal::with_terminal;
 
