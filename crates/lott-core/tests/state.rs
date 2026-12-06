@@ -12,14 +12,6 @@ fn after(events: impl IntoIterator<Item = Event>) -> Option<Exit> {
 }
 
 #[test]
-fn ctrl_c_ends_the_run_with_status_0() {
-    let exit = after([Event::Key(Key::ctrl('c'))]);
-
-    assert_eq!(exit, Some(Exit::Quit));
-    assert_eq!(Exit::Quit.status(), 0);
-}
-
-#[test]
 fn no_other_key_ends_the_run() {
     let keys = [
         Key::plain(KeyCode::Char('q')),

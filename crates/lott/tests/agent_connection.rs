@@ -15,13 +15,12 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::Terminal;
+use common::{QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
-const CTRL_C: &[u8] = b"\x03";
 
 fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
@@ -278,7 +277,7 @@ fn rows(terminal: &Terminal) -> Vec<String> {
 }
 
 fn quit(terminal: &mut Terminal) -> u32 {
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit().exit_code()
 }
 

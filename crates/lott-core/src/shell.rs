@@ -1,0 +1,125 @@
+//! The views of the app shell above the main screen: the overlay and the
+//! dialogs, and the rule of the focus.
+//!
+//! The `app-shell` capability owns the rules. The tasks of the other
+//! capabilities add their overlays and dialogs here.
+
+use std::time::Duration;
+
+use crate::action::Context;
+
+/// The time in which a second `app.cancel_or_quit` quits.
+pub const SECOND_CTRL_C: Duration = Duration::from_secs(2);
+
+/// A view that covers the transcript and the live area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    /// The session list of `sessions`.
+    SessionList,
+    /// The transcript viewer of `transcript`.
+    TranscriptViewer,
+}
+
+impl Overlay {
+    /// The context of the keys while the overlay has the focus.
+    pub fn context(self) -> Context {
+        match self {
+            Overlay::SessionList => Context::Sessions,
+            Overlay::TranscriptViewer => Context::Viewer,
+        }
+    }
+}
+
+/// A view that takes the keys until the user answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    /// The confirmation of `app.quit`, with the count of the live sessions
+    /// that still work.
+    Quit { working: usize },
+}
+
+impl Dialog {
+    /// The context of the keys while the dialog has the focus.
+    pub fn context(self) -> Context {
+        match self {
+            Dialog::Quit { .. } => Context::Confirm,
+        }
+    }
+}
+
+/// The view that has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Composer,
+    Overlay(Overlay),
+    Dialog(Dialog),
+}
+
+impl Focus {
+    /// The context of the keys of the view.
+    pub fn context(self) -> Context {
+        match self {
+            Focus::Composer => Context::Composer,
+            Focus::Overlay(overlay) => overlay.context(),
+            Focus::Dialog(dialog) => dialog.context(),
+        }
+    }
+}
+
+/// The open overlay and the open dialogs.
+///
+/// At most one overlay is open. A dialog that opens while the overlay is
+/// open waits for the focus until the overlay closes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Views {
+    overlay: Option<Overlay>,
+    /// The open dialogs, the oldest first.
+    dialogs: Vec<Dialog>,
+}
+
+impl Views {
+    /// The open overlay.
+    pub fn overlay(&self) -> Option<Overlay> {
+        self.overlay
+    }
+
+    /// The dialog that the screen shows: the dialog that opened last.
+    pub fn dialog(&self) -> Option<Dialog> {
+        self.dialogs.last().copied()
+    }
+
+    /// The view that has the focus.
+    pub fn focus(&self) -> Focus {
+        match (self.overlay, self.dialog()) {
+            (Some(overlay), _) => Focus::Overlay(overlay),
+            (None, Some(dialog)) => Focus::Dialog(dialog),
+            (None, None) => Focus::Composer,
+        }
+    }
+
+    /// Open `overlay`. A different open overlay closes first.
+    pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
+        self.overlay = Some(overlay);
+    }
+
+    /// Open `dialog`. An open dialog of the same kind closes first.
+    pub(crate) fn open_dialog(&mut self, dialog: Dialog) {
+        self.dialogs
+            .retain(|open| std::mem::discriminant(open) != std::mem::discriminant(&dialog));
+        self.dialogs.push(dialog);
+    }
+
+    /// Close the open overlay.
+    pub(crate) fn close_overlay(&mut self) {
+        self.overlay = None;
+    }
+
+    /// Close the view that has the focus. Return `false` when only the
+    /// composer is open.
+    pub(crate) fn close_focus(&mut self) -> bool {
+        if self.overlay.take().is_some() {
+            return true;
+        }
+        self.dialogs.pop().is_some()
+    }
+}

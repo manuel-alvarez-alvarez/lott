@@ -5,17 +5,20 @@
 
 mod input;
 mod keys;
+mod layout;
 mod screen;
 mod terminal;
 
 use std::io;
 
 use input::Events;
-use lott_core::{AgentCommand, AgentPort, Exit, State};
-use ratatui::DefaultTerminal;
+use lott_core::{AgentCommand, AgentPort, Event, Exit, State};
+use ratatui::backend::Backend;
+use ratatui::{DefaultTerminal, Terminal};
 
 pub use keys::key_of;
-pub use screen::view;
+pub use layout::{LIVE_ROWS, LiveArea, Regions};
+pub use screen::{QUIT_HINT, regions, view};
 pub use terminal::{require_terminal, with_terminal};
 
 /// Take the terminal, connect to the agent and run the user interface until
@@ -53,14 +56,44 @@ pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io
 
 /// Draw the state and apply the events, until an event ends the run.
 fn drive(terminal: &mut DefaultTerminal, state: &mut State, events: &Events) -> io::Result<Exit> {
+    let mut painter = Painter::default();
     loop {
-        terminal.draw(|frame| view(state, frame))?;
+        painter.draw(terminal, state)?;
         // A new size gives no event for the state. The next draw uses it.
-        if let Some(event) = events.next()? {
-            state.update(event);
+        match events.next(state.deadline())? {
+            Some(Some(event)) => state.update(event),
+            Some(None) => {}
+            None => state.update(Event::Tick),
         }
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
+    }
+}
+
+/// The drawer of the screen. It draws each cell again after `app.redraw`.
+#[derive(Debug, Default)]
+pub struct Painter {
+    redraws: u64,
+}
+
+impl Painter {
+    /// Draw `state`. After a new `app.redraw`, clear the terminal first, so
+    /// that the draw writes each cell.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the terminal gives an error.
+    pub fn draw<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        state: &State,
+    ) -> Result<(), B::Error> {
+        if state.redraws() != self.redraws {
+            self.redraws = state.redraws();
+            terminal.clear()?;
+        }
+        terminal.draw(|frame| view(state, frame))?;
+        Ok(())
     }
 }

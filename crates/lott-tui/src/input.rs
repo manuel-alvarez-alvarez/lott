@@ -4,7 +4,7 @@
 //! the keys, and the signal `SIGHUP` must still arrive.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,11 +29,19 @@ pub(crate) fn agent_events(sender: Sender<Message>) -> Box<dyn Fn(AgentEvent) + 
 }
 
 impl Events {
-    /// Wait for the next message of a source.
-    pub(crate) fn next(&self) -> Message {
-        self.0
-            .recv()
-            .unwrap_or_else(|_| Err(io::Error::other("the event sources stopped")))
+    /// Wait for the next message of a source, until `deadline`. `None`
+    /// tells that the deadline came first.
+    pub(crate) fn next(&self, deadline: Option<Instant>) -> io::Result<Option<Option<Event>>> {
+        let stopped = || io::Error::other("the event sources stopped");
+        let Some(deadline) = deadline else {
+            return self.0.recv().map_err(|_| stopped())?.map(Some);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.0.recv_timeout(left) {
+            Ok(message) => message.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
+        }
     }
 
     /// Wait a short time for a signal. Drop each other message.

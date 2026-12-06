@@ -7,7 +7,7 @@ Its goal is to talk to coding agents through the [Agent Client Protocol](https:/
 
 `lott` is in early development. No release exists.
 `lott` starts one agent, does the ACP v1 handshake and shows the agent name.
-It quits on `Ctrl+C`. It does not open a session yet.
+It quits when you press `Ctrl+C` two times within 2 seconds. It does not open a session yet.
 
 Start `lott` with the agent command after `--`:
 

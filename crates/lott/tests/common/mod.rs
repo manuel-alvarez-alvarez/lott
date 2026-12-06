@@ -15,6 +15,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 pub const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
+/// Two `Ctrl+C` within 2 seconds: the keys that quit when no session works.
+pub const QUIT: &[u8] = b"\x03\x03";
+/// The name and the version of `lott`, as the start view shows them.
+pub const NAME_AND_VERSION: &str = concat!("lott ", env!("CARGO_PKG_VERSION"));
 
 pub struct Terminal {
     // `None` after `close`.
@@ -93,7 +97,7 @@ impl Terminal {
     pub fn wait_for_first_screen(&self) {
         self.wait_until("the first screen appears", |terminal| {
             let screen = terminal.screen();
-            screen.alternate_screen() && screen.contents().contains("Ctrl+C: quit")
+            screen.alternate_screen() && screen.contents().contains(NAME_AND_VERSION)
         });
     }
 

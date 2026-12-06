@@ -1,0 +1,131 @@
+//! The regions of the main screen and the rows of the live area.
+
+use ratatui::layout::Rect;
+
+/// The most rows of the live area.
+pub const LIVE_ROWS: u16 = 8;
+
+/// The rows of the border of the composer.
+const COMPOSER_BORDER: u16 = 2;
+
+/// The rows that the capabilities give to the live area, before the fit.
+///
+/// Each later task fills the rows of its capability.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveArea {
+    pub status: Option<String>,
+    pub subagents: Option<String>,
+    pub background: Option<String>,
+    pub plan: Vec<String>,
+    pub queue: Vec<String>,
+}
+
+impl LiveArea {
+    /// The rows in their order, after the removal of rows until they fit in
+    /// `room` rows.
+    pub fn fit(&self, room: u16) -> Vec<&str> {
+        let room = usize::from(room.min(LIVE_ROWS));
+        let mut plan = self.plan.len();
+        let mut queue = self.queue.len();
+        let mut background = self.background.is_some();
+        let mut subagents = self.subagents.is_some();
+        let status = usize::from(self.status.is_some());
+        let count = |plan, queue, background: bool, subagents: bool| {
+            status + usize::from(subagents) + usize::from(background) + plan + queue
+        };
+        // The order of the removal.
+        if count(plan, queue, background, subagents) > room {
+            plan = plan.min(1);
+        }
+        if count(plan, queue, background, subagents) > room {
+            queue = queue.min(1);
+        }
+        if count(plan, queue, background, subagents) > room {
+            background = false;
+        }
+        if count(plan, queue, background, subagents) > room {
+            subagents = false;
+        }
+        if count(plan, queue, background, subagents) > room {
+            plan = 0;
+        }
+        if count(plan, queue, background, subagents) > room {
+            queue = 0;
+        }
+        let rows = self
+            .status
+            .iter()
+            .chain(self.subagents.iter().filter(|_| subagents))
+            .chain(self.background.iter().filter(|_| background))
+            .chain(self.plan.iter().take(plan))
+            .chain(self.queue.iter().take(queue))
+            .map(String::as_str);
+        rows.take(room).collect()
+    }
+}
+
+/// The four regions of the main screen, from the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Regions {
+    pub transcript: Rect,
+    pub live: Rect,
+    pub composer: Rect,
+    pub footer: Rect,
+}
+
+impl Regions {
+    /// The regions of `area` for a composer with `text_rows` rows of text and
+    /// a live area that asks for `live_rows` rows.
+    ///
+    /// The live area gets at most [`LIVE_ROWS`] rows, and leaves the
+    /// transcript one row or more.
+    pub fn new(area: Rect, text_rows: u16, live_rows: u16) -> Regions {
+        let footer = 1.min(area.height);
+        // The transcript keeps one row.
+        let composer = text_rows
+            .max(1)
+            .saturating_add(COMPOSER_BORDER)
+            .min(area.height.saturating_sub(footer + 1));
+        let left = area.height - footer - composer;
+        let live = live_rows.min(Regions::live_room(left));
+        let transcript = left - live;
+        let mut y = area.y;
+        let mut take = |height: u16| {
+            let rect = Rect::new(area.x, y, area.width, height);
+            y += height;
+            rect
+        };
+        Regions {
+            transcript: take(transcript),
+            live: take(live),
+            composer: take(composer),
+            footer: take(footer),
+        }
+    }
+
+    /// The most rows of the live area when `left` rows are free above the
+    /// composer.
+    pub fn live_room(left: u16) -> u16 {
+        left.saturating_sub(1).min(LIVE_ROWS)
+    }
+
+    /// The area of an overlay: the transcript and the live area.
+    pub fn overlay(&self) -> Rect {
+        self.transcript.union(self.live)
+    }
+
+    /// The area of a dialog of `rows` rows. It replaces the composer and takes
+    /// more rows from the transcript and the live area when it needs them.
+    pub fn dialog(&self, rows: u16) -> Rect {
+        let bottom = self.composer.bottom();
+        // The transcript keeps one row.
+        let top = self.transcript.y + 1.min(self.transcript.height);
+        let height = rows.max(self.composer.height).min(bottom - top);
+        Rect::new(
+            self.composer.x,
+            bottom - height,
+            self.composer.width,
+            height,
+        )
+    }
+}

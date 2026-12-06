@@ -10,11 +10,9 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{ENTER_ALTERNATE_SCREEN, Terminal};
+use common::{ENTER_ALTERNATE_SCREEN, QUIT, Terminal};
 use portable_pty::CommandBuilder;
 use tempfile::TempDir;
-
-const CTRL_C: &[u8] = b"\x03";
 
 /// A configuration directory and an agent that makes a file when it starts.
 struct Setup {
@@ -99,6 +97,6 @@ fn the_first_screen_shows_the_note_of_an_unknown_setting() {
             .contains("unknown setting ui.sparkle")
     });
 
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);
 }

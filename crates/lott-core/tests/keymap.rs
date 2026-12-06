@@ -681,6 +681,7 @@ fn ctrl_c_stays_when_the_user_removes_the_quit_key() {
     let mut state = State::new(settings, Vec::new());
 
     state.update(Event::Key(Key::ctrl('c')));
+    state.update(Event::Key(Key::ctrl('c')));
 
     assert_eq!(state.exit(), Some(Exit::Quit));
     assert_eq!(

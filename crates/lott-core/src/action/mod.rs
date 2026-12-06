@@ -97,6 +97,12 @@ impl Action {
 /// The ID of the action that clears, interrupts or quits.
 pub const CANCEL_OR_QUIT: &str = "app.cancel_or_quit";
 
+/// The ID of the action that quits `lott`.
+pub const QUIT: &str = "app.quit";
+
+/// The ID of the action that draws each cell of the screen again.
+pub const REDRAW: &str = "app.redraw";
+
 /// Each action, in the order of the tables of the specs.
 pub fn actions() -> &'static [Action] {
     ACTIONS

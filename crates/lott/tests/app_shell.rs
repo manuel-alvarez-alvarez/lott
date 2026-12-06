@@ -9,7 +9,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{ENTER_ALTERNATE_SCREEN, Terminal, screen_of};
+use common::{
+    ENTER_ALTERNATE_SCREEN, LEAVE_ALTERNATE_SCREEN, NAME_AND_VERSION, QUIT, Terminal, screen_of,
+};
+use lott_tui::QUIT_HINT;
 use portable_pty::CommandBuilder;
 
 const CTRL_C: &[u8] = b"\x03";
@@ -22,6 +25,19 @@ fn lott() -> Terminal {
     terminal
 }
 
+fn rows(terminal: &Terminal) -> Vec<String> {
+    let screen = terminal.screen();
+    let (_, columns) = screen.size();
+    screen
+        .rows(0, columns.get())
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+fn footer(terminal: &Terminal) -> String {
+    rows(terminal).pop().unwrap_or_default()
+}
+
 // Scenario: app-shell > First screen > Start in a terminal
 #[test]
 fn lott_draws_the_first_screen_on_the_alternate_screen() {
@@ -30,10 +46,9 @@ fn lott_draws_the_first_screen_on_the_alternate_screen() {
     assert!(terminal.output().contains(ENTER_ALTERNATE_SCREEN));
     let screen = terminal.screen();
     assert!(screen.alternate_screen());
-    assert!(screen.contents().starts_with("lott"));
-    assert!(screen.contents().contains("Ctrl+C: quit"));
+    assert!(screen.contents().starts_with(NAME_AND_VERSION));
 
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit();
 }
 
@@ -45,38 +60,79 @@ fn lott_draws_the_screen_again_when_the_terminal_shrinks() {
 
     terminal.resize(60, 20);
 
-    // The hint moves from the last of 30 rows to the last of 20 rows.
+    // The composer has rows 17 to 19 and the footer has row 20.
     terminal.wait_until("lott draws for 60x20", |terminal| {
         let new_output = &terminal.output().into_bytes()[seen..];
-        let rows: Vec<String> = screen_of(new_output, 60, 20).rows(0, 60).collect();
-        rows[0].starts_with("lott") && rows[19].starts_with("Ctrl+C: quit")
+        let screen = screen_of(new_output, 60, 20);
+        let rows: Vec<String> = screen.rows(0, 60).collect();
+        rows[16].starts_with('┌')
+            && rows[16].ends_with('┐')
+            && rows[18].starts_with('└')
+            && rows[19].trim().is_empty()
     });
+    // The parser of a 60-column screen keeps no wider row.
+    let new_output = &terminal.output().into_bytes()[seen..];
+    let wide = screen_of(new_output, 100, 20);
+    assert!(wide.rows(60, 40).all(|rest| rest.trim().is_empty()));
 
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit();
 }
 
 // Scenario: app-shell > Quit key > User presses Ctrl+C
 #[test]
-fn ctrl_c_quits_with_status_0() {
+fn two_ctrl_c_quit_with_status_0() {
     let mut terminal = lott();
 
+    terminal.press(CTRL_C);
     terminal.press(CTRL_C);
 
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);
 }
 
-// Scenario: app-shell > Quit key > User presses q
+#[test]
+fn one_ctrl_c_shows_the_hint_and_does_not_quit() {
+    let mut terminal = lott();
+
+    terminal.press(CTRL_C);
+    terminal.wait_until("the footer shows the hint", |t| footer(t) == QUIT_HINT);
+    thread::sleep(Duration::from_secs(3));
+
+    assert!(terminal.is_running());
+    // The hint ends with the 2 seconds of the second `Ctrl+C`.
+    assert_eq!(footer(&terminal), "");
+    terminal.press(QUIT);
+    terminal.wait_for_exit();
+}
+
 #[test]
 fn q_does_not_quit() {
     let mut terminal = lott();
 
     terminal.press(b"q");
-    thread::sleep(Duration::from_millis(500));
+    terminal.wait_until("the composer shows q", |t| {
+        rows(t).iter().any(|row| row.starts_with("│q "))
+    });
 
     assert!(terminal.is_running());
     terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit();
+}
+
+// Scenario: app-shell > Lines after the exit > No session with a prompt
+#[test]
+fn a_quit_before_a_prompt_writes_no_line_after_the_restore() {
+    let mut terminal = lott();
+
+    terminal.press(QUIT);
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+
+    terminal.assert_restored();
+    let output = terminal.output();
+    let after = &output[output.rfind(LEAVE_ALTERNATE_SCREEN).unwrap()..];
+    let screen = screen_of(after.as_bytes(), 80, 24);
+    assert_eq!(screen.contents().trim(), "");
 }
 
 // Scenario: app-shell > Terminal restore > Restore after the quit key
@@ -85,7 +141,7 @@ fn the_quit_key_restores_the_terminal() {
     let mut terminal = lott();
     assert!(terminal.input_mode_changed());
 
-    terminal.press(CTRL_C);
+    terminal.press(QUIT);
     terminal.wait_for_exit();
 
     terminal.assert_restored();
