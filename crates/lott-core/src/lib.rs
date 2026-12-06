@@ -5,6 +5,7 @@
 
 pub mod action;
 mod agent;
+pub mod commands;
 pub mod composer;
 pub mod diagnostics;
 mod editor;
@@ -21,6 +22,8 @@ pub use agent::{
     Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, QuestionAnswer, StoredSession,
     safe_text,
 };
+use commands::Slash;
+pub use commands::{HelpRow, HelpView, PaletteRow, PaletteView, SlashList, SlashRow};
 pub use composer::Draft;
 pub use composer::{Chip, ChipKind, History, HistoryEntry};
 use composer::{Fragment, KillRing, StashOutcome};
@@ -181,6 +184,33 @@ pub struct State {
     reload_requested: bool,
     /// Session notes emitted before the first live session opened.
     pending_session_notes: Vec<model::Note>,
+    palette: Palette,
+    help: Help,
+    slash: SlashState,
+}
+
+/// The filter and the selection of the palette.
+#[derive(Debug, Default)]
+struct Palette {
+    filter: String,
+    selected: usize,
+}
+
+/// The context that the help shows first, and its selection.
+#[derive(Debug, Default)]
+struct Help {
+    context: Option<Context>,
+    selected: usize,
+}
+
+/// The selection of the slash list for one text of the draft.
+#[derive(Debug, Default)]
+struct SlashState {
+    /// The draft that the selection and the dismissal belong to.
+    text: String,
+    selected: usize,
+    /// The user closed the popup with `Esc`.
+    dismissed: bool,
 }
 
 /// The text and the selection of the history search.
@@ -271,11 +301,14 @@ impl State {
             {
                 self.protocol_log_search_key(key, now);
             }
-            Event::Key(key) => match self.keymap.dispatch(self.focus().context(), key) {
+            Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) => self.run(action, now),
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
                     match self.focus() {
+                        Focus::Composer if text == '?' && self.composer().is_empty() => {
+                            self.run(registered("app.help"), now);
+                        }
                         Focus::Composer => {
                             self.edit_composer(|draft, _| draft.insert_char(text));
                             if let Some(session) = self.sessions.visible_mut() {
@@ -286,15 +319,26 @@ impl State {
                             self.search.query.push(text);
                             self.search.selected = 0;
                         }
+                        Focus::Overlay(Overlay::Palette) => {
+                            self.palette.filter.push(text);
+                            self.palette.selected = 0;
+                        }
                         _ => {}
                     }
                 }
                 Dispatch::Unbound => {
-                    if self.focus() == Focus::Overlay(Overlay::HistorySearch)
-                        && key == Key::plain(KeyCode::Backspace)
-                    {
-                        self.search.query.pop();
-                        self.search.selected = 0;
+                    if key == Key::plain(KeyCode::Backspace) {
+                        match self.focus() {
+                            Focus::Overlay(Overlay::HistorySearch) => {
+                                self.search.query.pop();
+                                self.search.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::Palette) => {
+                                self.palette.filter.pop();
+                                self.palette.selected = 0;
+                            }
+                            _ => {}
+                        }
                     }
                 }
             },
@@ -332,6 +376,7 @@ impl State {
                 self.pending_starts = self.pending_starts.saturating_sub(1);
             }
         }
+        self.sync_slash();
     }
 
     /// Change the state as an event of the agent tells.
@@ -472,6 +517,196 @@ impl State {
         }
     }
 
+    /// The context of the keys: the context of the focus, or `popup` while
+    /// the slash list is open.
+    fn input_context(&self) -> Context {
+        if self.slash_open() {
+            Context::Popup
+        } else {
+            self.focus().context()
+        }
+    }
+
+    /// The reason that `action` is not available now.
+    fn unavailable(&self, action: &Action) -> Option<&'static str> {
+        match action.id {
+            "session.fork" if !self.abilities.fork_session => {
+                Some("The agent cannot fork a session")
+            }
+            "session.rename" if !self.abilities.rename_session => {
+                Some("The agent cannot rename a session")
+            }
+            _ => None,
+        }
+    }
+
+    /// The commands of the visible session.
+    fn agent_commands(&self) -> &[model::AdvertisedCommand] {
+        self.sessions
+            .visible()
+            .map_or(&[], |session| session.commands.as_slice())
+    }
+
+    fn agent_name(&self) -> &str {
+        match &self.connection {
+            Connection::Connected { name } => name,
+            _ => "agent",
+        }
+    }
+
+    /// The text after `/` while the draft is a slash name.
+    fn slash_query(&self) -> Option<&str> {
+        let text = self.composer().text();
+        let query = text.strip_prefix('/')?;
+        (!query.contains([' ', '\n'])).then_some(query)
+    }
+
+    /// The rows of the slash list for the draft.
+    fn slash_matches(&self) -> Vec<SlashRow> {
+        self.slash_query().map_or_else(Vec::new, |query| {
+            commands::slash_rows(query, self.agent_name(), self.agent_commands())
+        })
+    }
+
+    /// Whether the slash list shows.
+    fn slash_open(&self) -> bool {
+        self.focus() == Focus::Composer && !self.slash.dismissed && !self.slash_matches().is_empty()
+    }
+
+    /// A new draft starts a new selection, and opens the popup again.
+    fn sync_slash(&mut self) {
+        let text = self.composer().text();
+        if self.slash.text != text {
+            self.slash = SlashState {
+                text: text.to_owned(),
+                ..SlashState::default()
+            };
+        }
+    }
+
+    /// The slash list, while it shows.
+    pub fn slash_list(&self) -> Option<SlashList> {
+        self.slash_open().then(|| {
+            let rows = self.slash_matches();
+            SlashList {
+                selected: self.slash.selected.min(rows.len() - 1),
+                rows,
+            }
+        })
+    }
+
+    /// The input hint of the agent command that the draft names, while the
+    /// draft has no argument.
+    pub fn input_hint(&self) -> Option<String> {
+        let text = self.composer().text();
+        let name = text.strip_prefix('/')?.trim_end_matches(' ');
+        self.agent_commands()
+            .iter()
+            .find(|command| command.name == name)
+            .and_then(|command| command.hint.clone())
+    }
+
+    fn run_popup(&mut self, id: &str, now: Instant) {
+        let rows = self.slash_matches();
+        let last = rows.len().saturating_sub(1);
+        let selected = self.slash.selected.min(last);
+        match id {
+            "list.up" => self.slash.selected = selected.saturating_sub(1),
+            "list.down" => self.slash.selected = (selected + 1).min(last),
+            "list.page_up" => self.slash.selected = selected.saturating_sub(commands::PAGE),
+            "list.page_down" => self.slash.selected = (selected + commands::PAGE).min(last),
+            "list.first" => self.slash.selected = 0,
+            "list.last" => self.slash.selected = last,
+            "list.cancel" => self.slash.dismissed = true,
+            "list.accept" => {
+                let text = format!("{} ", rows[selected].name);
+                self.edit_composer(|d, _| d.replace_text(&text));
+            }
+            "popup.submit" => {
+                let text = rows[selected].name.clone();
+                self.edit_composer(|d, _| d.replace_text(&text));
+                self.submit(now);
+            }
+            _ => {}
+        }
+    }
+
+    /// The palette, while its overlay is open.
+    pub fn palette(&self) -> Option<PaletteView> {
+        (self.views.overlay() == Some(Overlay::Palette)).then(|| {
+            let rows = self.palette_matches();
+            PaletteView {
+                filter: self.palette.filter.clone(),
+                selected: self.palette.selected.min(rows.len().saturating_sub(1)),
+                rows,
+            }
+        })
+    }
+
+    fn palette_matches(&self) -> Vec<PaletteRow> {
+        commands::palette_rows(&self.palette.filter, &self.keymap, |action| {
+            self.unavailable(action)
+        })
+    }
+
+    fn run_palette(&mut self, id: &str, now: Instant) {
+        let rows = self.palette_matches();
+        let last = rows.len().saturating_sub(1);
+        let selected = self.palette.selected.min(last);
+        match id {
+            "list.up" => self.palette.selected = selected.saturating_sub(1),
+            "list.down" => self.palette.selected = (selected + 1).min(last),
+            "list.page_up" => self.palette.selected = selected.saturating_sub(commands::PAGE),
+            "list.page_down" => self.palette.selected = (selected + commands::PAGE).min(last),
+            "list.first" => self.palette.selected = 0,
+            "list.last" => self.palette.selected = last,
+            "list.cancel" => {
+                self.views.close_focus();
+            }
+            "list.accept" => {
+                // A row that is not available shows its reason and runs nothing.
+                let Some(row) = rows.get(selected).filter(|row| row.unavailable.is_none()) else {
+                    return;
+                };
+                self.views.close_focus();
+                self.run(row.action, now);
+            }
+            _ => {}
+        }
+    }
+
+    /// The help, while its overlay is open.
+    pub fn help(&self) -> Option<HelpView> {
+        (self.views.overlay() == Some(Overlay::Help)).then(|| {
+            let context = self.help.context.unwrap_or(Context::Composer);
+            let rows = commands::help_rows(context, &self.keymap);
+            HelpView {
+                selected: self.help.selected.min(rows.len().saturating_sub(1)),
+                rows,
+            }
+        })
+    }
+
+    fn run_help(&mut self, id: &str) {
+        let context = self.help.context.unwrap_or(Context::Composer);
+        let last = commands::help_rows(context, &self.keymap)
+            .len()
+            .saturating_sub(1);
+        let selected = self.help.selected.min(last);
+        match id {
+            "list.up" => self.help.selected = selected.saturating_sub(1),
+            "list.down" => self.help.selected = (selected + 1).min(last),
+            "list.page_up" => self.help.selected = selected.saturating_sub(commands::PAGE),
+            "list.page_down" => self.help.selected = (selected + commands::PAGE).min(last),
+            "list.first" => self.help.selected = 0,
+            "list.last" => self.help.selected = last,
+            "list.cancel" => {
+                self.views.close_focus();
+            }
+            _ => {}
+        }
+    }
+
     /// Ask the terminal loop to stop the agent and start it again.
     fn start_again(&mut self) {
         // Each request that the loop takes gives one start event.
@@ -496,8 +731,26 @@ impl State {
 
     /// Run the action. An action that a later task implements does nothing.
     fn run(&mut self, action: &'static Action, now: Instant) {
+        self.run_with(action, "", now);
+    }
+
+    /// Run the action with the text that a client command took after its
+    /// slash name.
+    fn run_with(&mut self, action: &'static Action, argument: &str, now: Instant) {
         let armed = self.quit_armed.take();
+        if let Some(reason) = self.unavailable(action) {
+            self.footer_message = Some(reason.to_owned());
+            return;
+        }
         match action.id {
+            "session.rename" if !argument.is_empty() => {
+                if let Some(session) = self.sessions.visible() {
+                    self.commands.push(ModelCommand::SetTitle {
+                        session: session.id.clone(),
+                        title: safe_text(argument),
+                    });
+                }
+            }
             action::CANCEL_OR_QUIT => self.cancel_or_quit(armed, now),
             action::QUIT => self.quit(),
             action::REDRAW => {
@@ -524,6 +777,20 @@ impl State {
             "config.reload" => {
                 self.reload_requested = true;
             }
+            "app.palette" => {
+                if self.views.overlay() != Some(Overlay::Palette) {
+                    self.palette = Palette::default();
+                }
+                self.views.open_overlay(Overlay::Palette);
+            }
+            "app.help" => {
+                let context = self.input_context();
+                self.help = Help {
+                    context: Some(context),
+                    selected: 0,
+                };
+                self.views.open_overlay(Overlay::Help);
+            }
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
                 self.views.close_focus();
             }
@@ -535,6 +802,11 @@ impl State {
             }
             id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
                 self.run_history_search(id);
+            }
+            id if self.focus() == Focus::Overlay(Overlay::Palette) => self.run_palette(id, now),
+            id if self.focus() == Focus::Overlay(Overlay::Help) => self.run_help(id),
+            id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
+                self.run_popup(id, now);
             }
             "app.interrupt" => {
                 self.views.close_focus();
@@ -639,9 +911,11 @@ impl State {
             return;
         }
         // A client command runs its action. It stays out of the history.
-        if let Some(action) = client_command(self.composer().text()) {
+        let text = self.composer().text().to_owned();
+        let commands = self.agent_commands();
+        if let Slash::Client(action, argument) = commands::resolve(&text, commands) {
             self.composer_mut().clear();
-            self.run(action, now);
+            self.run_with(action, argument, now);
             return;
         }
         let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
@@ -1232,14 +1506,9 @@ impl State {
     }
 }
 
-/// The client command that a draft names: its slash name alone.
-///
-/// The `commands` capability owns the slash list and the arguments.
-fn client_command(draft: &str) -> Option<&'static Action> {
-    let name = draft.trim();
-    action::actions()
-        .iter()
-        .find(|action| action.command && action.argument.is_none() && action.slash == Some(name))
+/// The action with `id`. The ID is one of the registry.
+fn registered(id: &str) -> &'static Action {
+    action::action(id).expect("the action is in the registry")
 }
 
 /// Whether a live session still works: it is not idle, or it has a queued

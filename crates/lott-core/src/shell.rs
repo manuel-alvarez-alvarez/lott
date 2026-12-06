@@ -22,6 +22,10 @@ pub enum Overlay {
     HistorySearch,
     /// The protocol log of `diagnostics`.
     ProtocolLog,
+    /// The command palette of `commands`.
+    Palette,
+    /// The help of `commands`.
+    Help,
 }
 
 impl Overlay {
@@ -30,7 +34,7 @@ impl Overlay {
         match self {
             Overlay::SessionList => Context::Sessions,
             Overlay::TranscriptViewer | Overlay::ProtocolLog => Context::Viewer,
-            Overlay::HistorySearch => Context::List,
+            Overlay::HistorySearch | Overlay::Palette | Overlay::Help => Context::List,
         }
     }
 }

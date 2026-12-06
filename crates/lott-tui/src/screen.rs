@@ -8,7 +8,10 @@ use lott_core::safety::{
 };
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
-use lott_core::{AgentFailure, Connection, HistorySearchView, Note, NoteLevel, State};
+use lott_core::{
+    AgentFailure, Connection, HelpView, HistorySearchView, Note, NoteLevel, PaletteView, SlashList,
+    State,
+};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
@@ -71,6 +74,10 @@ pub fn view(state: &State, frame: &mut Frame) {
             frame.render_widget(block, area);
             if let Some(search) = state.history_search() {
                 draw_history_search(state, &search, inner, frame);
+            } else if let Some(palette) = state.palette() {
+                draw_palette(state, &palette, inner, frame);
+            } else if let Some(help) = state.help() {
+                draw_help(state, &help, inner, frame);
             }
         }
     } else if let Some(dialog) = state.views().dialog() {
@@ -85,6 +92,9 @@ pub fn view(state: &State, frame: &mut Frame) {
                 .block(Block::bordered().title(title)),
             area,
         );
+    }
+    if let Some(list) = state.slash_list() {
+        draw_slash_list(state, &list, regions.composer, frame);
     }
     // The status line task draws the rest of the footer.
     if state.quit_hint() {
@@ -141,6 +151,18 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         .collect();
     frame.render_widget(Text::from(lines), inner);
 
+    // The input hint of an agent command shows after the draft.
+    if let Some(hint) = state.input_hint()
+        && layout.rows.len() == 1
+        && layout.cursor_col < text_width
+    {
+        let x = inner.x + u16::try_from(layout.cursor_col).unwrap_or(0);
+        let room = text_width - layout.cursor_col;
+        let cut = truncate_to_width_ellipsis(&hint, room, options);
+        let area = Rect::new(x, inner.y, u16::try_from(room).unwrap_or(0), 1);
+        frame.render_widget(Line::from(cut).dim(), area);
+    }
+
     if state.focus() == Focus::Composer {
         let rel_y = layout.cursor_row.saturating_sub(top);
         let rel_x = layout.cursor_col.min(text_width.saturating_sub(1));
@@ -192,6 +214,99 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
     frame.render_widget(Text::from(lines), area);
 }
 
+/// Draw `lines`, with the selected one reversed, so that the selection shows.
+fn draw_rows(lines: Vec<Line<'static>>, selected: usize, area: Rect, frame: &mut Frame) {
+    let room = usize::from(area.height);
+    let top = (selected + 1).saturating_sub(room);
+    let shown: Vec<Line> = lines
+        .into_iter()
+        .enumerate()
+        .skip(top)
+        .take(room)
+        .map(|(index, line)| {
+            if index == selected {
+                line.reversed()
+            } else {
+                line
+            }
+        })
+        .collect();
+    frame.render_widget(Text::from(shown), area);
+}
+
+/// Draw the filter and the rows of the command palette.
+fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height < 2 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let query = truncate_to_width(&format!("> {}", palette.filter), width);
+    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
+    let lines = palette
+        .rows
+        .iter()
+        .map(|row| {
+            let tail = match (row.unavailable, &row.key) {
+                (Some(reason), _) => format!("  {reason}"),
+                (None, Some(key)) => format!("  {key}"),
+                (None, None) => String::new(),
+            };
+            let text = format!("{}  {}{tail}", row.action.description, row.action.id);
+            let line = Line::from(truncate_to_width_ellipsis(&text, width, options));
+            if row.unavailable.is_some() {
+                line.dim()
+            } else {
+                line
+            }
+        })
+        .collect();
+    let rows = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    draw_rows(lines, palette.selected, rows, frame);
+}
+
+/// Draw the keys and the description of each row of the help.
+fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let lines = help
+        .rows
+        .iter()
+        .map(|row| {
+            let text = format!("{}  {}", row.keys.join(", "), row.description);
+            Line::from(truncate_to_width_ellipsis(&text, width, options))
+        })
+        .collect();
+    draw_rows(lines, help.selected, area, frame);
+}
+
+/// Draw the slash list above the composer.
+fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
+    let height = u16::try_from(list.rows.len())
+        .unwrap_or(u16::MAX)
+        .min(composer.y)
+        .min(8);
+    if height == 0 || composer.width == 0 {
+        return;
+    }
+    let area = Rect::new(composer.x, composer.y - height, composer.width, height);
+    frame.render_widget(Clear, area);
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let lines = list
+        .rows
+        .iter()
+        .map(|row| {
+            let text = format!("{}  {}  {}", row.name, row.description, row.source);
+            Line::from(truncate_to_width_ellipsis(&text, width, options))
+        })
+        .collect();
+    draw_rows(lines, list.selected, area, frame);
+}
+
 /// The rows of text of the composer.
 fn text_rows(state: &State, area: Rect) -> u16 {
     let limit = composer::row_limit(state.settings().composer.max_rows, area.height);
@@ -236,6 +351,8 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::TranscriptViewer => "Transcript",
         Overlay::HistorySearch => "History",
         Overlay::ProtocolLog => "Protocol log",
+        Overlay::Palette => "Commands",
+        Overlay::Help => "Help",
     }
 }
 
