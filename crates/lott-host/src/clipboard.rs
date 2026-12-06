@@ -161,12 +161,11 @@ pub fn read_clipboard_image_linux(env: &Environment, timeout: Duration) -> Clipb
 #[cfg(target_os = "macos")]
 fn read_clipboard_image_macos(env: &Environment, timeout: Duration) -> ClipboardImageOutcome {
     let deadline = Instant::now() + timeout;
-    if let Some(pngpaste) = find_in_path(env, "pngpaste") {
-        if let Ok(bytes) = run_with_timeout(&pngpaste, &["-"], deadline)
-            && !bytes.is_empty()
-        {
-            return ClipboardImageOutcome::Image(bytes.into());
-        }
+    if let Some(pngpaste) = find_in_path(env, "pngpaste")
+        && let Ok(bytes) = run_with_timeout(&pngpaste, &["-"], deadline)
+        && !bytes.is_empty()
+    {
+        return ClipboardImageOutcome::Image(bytes.into());
     }
     let Some(osascript) = find_in_path(env, "osascript") else {
         return ClipboardImageOutcome::NoImage;
