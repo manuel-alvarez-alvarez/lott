@@ -3,6 +3,7 @@
 //! An adapter implements [`AgentPort`] for one protocol version. The types here
 //! hold no protocol type, so a new protocol version changes only its adapter.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -13,13 +14,16 @@ use crate::model::{
     FormValue, LocalId, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
 };
 
-/// The command that starts the agent: a program and its arguments.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The command that starts the agent: a program, its arguments and environment
+/// entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentCommand {
     /// A program name without `/` is found in `PATH`.
     pub program: OsString,
     /// Each argument goes to the program without change and without a shell.
     pub args: Vec<OsString>,
+    /// Environment entries added to the environment of `lott`.
+    pub env: BTreeMap<String, String>,
 }
 
 /// The port to an agent.
@@ -250,6 +254,8 @@ pub enum FailureKind {
         program: String,
         /// The error of the system.
         error: String,
+        /// `true` when the program did not exist (`NotFound`).
+        not_found: bool,
     },
     /// The agent did not complete the handshake.
     Handshake {
@@ -264,7 +270,7 @@ impl fmt::Display for FailureKind {
     /// The failure for the user: the summary line of the screen and of a note.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FailureKind::Start { program, error } => {
+            FailureKind::Start { program, error, .. } => {
                 write!(f, "Agent failed to start: {program}: {error}")
             }
             FailureKind::Handshake { cause } => write!(f, "Handshake failed: {cause}"),
@@ -294,6 +300,8 @@ impl fmt::Display for ProcessEnd {
 /// The state of the connection to the agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Connection {
+    /// No agent has been selected yet (the agent picker is open).
+    Unselected,
     /// The handshake has not ended.
     #[default]
     Connecting,
@@ -331,9 +339,14 @@ pub fn safe_text(text: &str) -> String {
 
 fn safe_failure(failure: AgentFailure) -> AgentFailure {
     let kind = match failure.kind {
-        FailureKind::Start { program, error } => FailureKind::Start {
+        FailureKind::Start {
+            program,
+            error,
+            not_found,
+        } => FailureKind::Start {
             program: safe_text(&program),
             error: safe_text(&error),
+            not_found,
         },
         FailureKind::Handshake { cause } => FailureKind::Handshake {
             cause: safe_text(&cause),

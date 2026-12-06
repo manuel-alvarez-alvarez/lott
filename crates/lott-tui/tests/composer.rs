@@ -342,6 +342,7 @@ fn connection_states_show_their_reason_as_dim_placeholder() {
                 kind: FailureKind::Start {
                     program: "fake-agent".into(),
                     error: "not found".into(),
+                    not_found: true,
                 },
                 error_output: Vec::new(),
             }))],

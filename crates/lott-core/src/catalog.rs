@@ -1,0 +1,278 @@
+//! The `agent-catalog` model: named agent validation, command construction,
+//! agent identity, readiness, and the agent picker.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::agent::{AgentCommand, safe_text};
+use crate::settings::AgentSettings;
+
+/// Whether `name` matches `^[a-z][a-z0-9-]*$`.
+pub fn is_valid_agent_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    matches!(bytes.first(), Some(b'a'..=b'z'))
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// Build the [`AgentCommand`] for a named agent, without splitting `command`,
+/// using a shell, or expanding `~` or variables.
+pub fn named_agent_command(agent: &AgentSettings) -> Option<AgentCommand> {
+    let command = agent.command.as_deref().filter(|c| !c.is_empty())?;
+    Some(AgentCommand {
+        program: OsString::from(command),
+        args: agent.args.iter().map(OsString::from).collect(),
+        env: agent.env.clone(),
+    })
+}
+
+/// How the agent of the run was chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectedAgent {
+    Named { name: String },
+    Registry { id: String },
+    Program { identity: String },
+}
+
+impl SelectedAgent {
+    /// The identity of the agent for its state files.
+    pub fn identity(&self) -> String {
+        match self {
+            SelectedAgent::Named { name } => name.clone(),
+            SelectedAgent::Registry { id } => format!("registry:{id}"),
+            SelectedAgent::Program { identity } => identity.clone(),
+        }
+    }
+
+    /// The name shown on the start view before the handshake completes, if known.
+    pub fn display_name(&self) -> Option<&str> {
+        match self {
+            SelectedAgent::Named { name } => Some(name),
+            SelectedAgent::Registry { id } => Some(id),
+            SelectedAgent::Program { .. } => None,
+        }
+    }
+
+    /// Whether the agent is a named agent from the configuration.
+    pub fn is_named(&self) -> bool {
+        matches!(self, SelectedAgent::Named { .. })
+    }
+}
+
+/// Format the identity for a program given after `--`.
+///
+/// `resolved` is the absolute path of `command.program` when found, or `None`
+/// when not found (in which case the program text of the command line is used).
+pub fn program_identity(command: &AgentCommand, resolved: Option<&Path>) -> String {
+    let mut identity = match resolved {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => command.program.to_string_lossy().into_owned(),
+    };
+    for arg in &command.args {
+        identity.push(' ');
+        identity.push_str(&arg.to_string_lossy());
+    }
+    identity
+}
+
+/// Whether a registry entry can run on this system, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryAvailability {
+    /// Ready to run through `npx` or `uvx`.
+    Package,
+    /// Uses a `binary` target; `installed_version` is the version in the cache, if any.
+    Binary { installed_version: Option<String> },
+    /// No kind can run here, with the reasons in `registry.prefer` order.
+    Unavailable(Vec<String>),
+}
+
+/// One registry entry shown in the agent picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub quarantine: Option<String>,
+    pub availability: RegistryAvailability,
+}
+
+impl RegistryEntry {
+    /// The first readiness of the readiness table that applies to this entry.
+    pub fn readiness(&self) -> String {
+        if let Some(reason) = &self.quarantine {
+            return format!("quarantined: {}", safe_text(reason));
+        }
+        match &self.availability {
+            RegistryAvailability::Unavailable(reasons) => match reasons.first().map(String::as_str)
+            {
+                Some("needs npx") => "needs npx".to_owned(),
+                Some("needs uvx") => "needs uvx".to_owned(),
+                _ => "not available here".to_owned(),
+            },
+            RegistryAvailability::Package => "ready".to_owned(),
+            RegistryAvailability::Binary {
+                installed_version: Some(installed),
+            } if installed == &self.version => "ready".to_owned(),
+            RegistryAvailability::Binary {
+                installed_version: Some(_),
+            } => format!("update {}", safe_text(&self.version)),
+            RegistryAvailability::Binary {
+                installed_version: None,
+            } => "not installed".to_owned(),
+        }
+    }
+}
+
+/// The status of the registry in the agent picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RegistryStatus {
+    /// No status line (registry off or fresh).
+    #[default]
+    Idle,
+    /// An index request is in flight.
+    Loading,
+    /// The request failed and a cached index from `date` (`YYYY-MM-DD`) is used.
+    Cached { date: String },
+    /// The request failed and no cache exists.
+    Unreachable,
+}
+
+impl RegistryStatus {
+    /// The status line shown in the agent picker, if any.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            RegistryStatus::Idle => None,
+            RegistryStatus::Loading => Some("Loading the registry".to_owned()),
+            RegistryStatus::Cached { date } => Some(format!("Registry from {}", safe_text(date))),
+            RegistryStatus::Unreachable => Some("Registry not reachable".to_owned()),
+        }
+    }
+}
+
+/// What kind of agent a row of the agent picker represents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentRowKind {
+    Named {
+        command: String,
+    },
+    Registry {
+        version: String,
+        description: Option<String>,
+    },
+}
+
+/// One row of the agent picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPickerRow {
+    /// The agent name (for a named agent) or ID (for a registry agent).
+    pub id: String,
+    /// The display name: the agent name (named) or `name` (registry).
+    pub name: String,
+    /// The readiness text from the readiness table.
+    pub readiness: String,
+    pub kind: AgentRowKind,
+}
+
+/// The agent picker view state, read by `lott-tui`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPickerView {
+    pub filter: String,
+    pub rows: Vec<AgentPickerRow>,
+    pub selected: usize,
+    pub status: RegistryStatus,
+    /// Whether there is at least one agent before filtering.
+    pub has_any_agent: bool,
+}
+
+impl AgentPickerView {
+    /// The empty-state text shown when `rows` is empty, if any.
+    pub fn empty_message(&self) -> Option<&'static str> {
+        if !self.rows.is_empty() {
+            return None;
+        }
+        if self.has_any_agent || !self.filter.is_empty() {
+            Some("No agent matches")
+        } else if self.status == RegistryStatus::Loading {
+            None
+        } else {
+            Some("No agents. Add [agents.<name>] to the configuration.")
+        }
+    }
+}
+
+/// Build the ordered, filtered rows of the agent picker, along with whether any
+/// agent exists before filtering.
+pub(crate) fn picker_rows(
+    agents: &BTreeMap<String, AgentSettings>,
+    registry: &[RegistryEntry],
+    filter: &str,
+) -> (Vec<AgentPickerRow>, bool) {
+    let query = filter.to_lowercase();
+
+    // Named agents in alphabetical order (BTreeMap keys).
+    let named: Vec<(&String, &str)> = agents
+        .iter()
+        .filter(|(name, _)| is_valid_agent_name(name))
+        .filter_map(|(name, settings)| {
+            let cmd = settings.command.as_deref().filter(|c| !c.is_empty())?;
+            Some((name, cmd))
+        })
+        .collect();
+
+    // Registry agents not hidden by a named agent, ordered by name case-insensitively.
+    let mut reg: Vec<&RegistryEntry> = registry
+        .iter()
+        .filter(|entry| !named.iter().any(|(name, _)| *name == &entry.id))
+        .collect();
+    reg.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let has_any = !named.is_empty() || !reg.is_empty();
+
+    let mut rows = Vec::new();
+    for (name, cmd) in named {
+        if query.is_empty() || name.to_lowercase().contains(&query) {
+            rows.push(AgentPickerRow {
+                id: name.clone(),
+                name: name.clone(),
+                readiness: "ready".to_owned(),
+                kind: AgentRowKind::Named {
+                    command: safe_text(cmd),
+                },
+            });
+        }
+    }
+    for entry in reg {
+        let name = safe_text(&entry.name);
+        let id = safe_text(&entry.id);
+        if query.is_empty()
+            || name.to_lowercase().contains(&query)
+            || id.to_lowercase().contains(&query)
+        {
+            let description = entry
+                .description
+                .as_deref()
+                .and_then(|d| d.lines().next())
+                .map(safe_text)
+                .filter(|s| !s.is_empty());
+            rows.push(AgentPickerRow {
+                id,
+                name,
+                readiness: entry.readiness(),
+                kind: AgentRowKind::Registry {
+                    version: safe_text(&entry.version),
+                    description,
+                },
+            });
+        }
+    }
+
+    (rows, has_any)
+}

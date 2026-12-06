@@ -3,6 +3,7 @@
 //!
 //! It depends on `lott-core` only.
 
+mod catalog;
 mod clipboard;
 mod config;
 mod editor;
@@ -12,6 +13,7 @@ mod history;
 mod log;
 mod parse;
 
+pub use catalog::{program_identity, resolve_program};
 pub use clipboard::{NativeCopy, has_ssh, in_tmux, write_native_clipboard};
 pub use config::{Config, ConfigError, ConfigFile, FAULT_STATUS, Loaded};
 pub use editor::ProcessEditor;

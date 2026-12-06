@@ -71,7 +71,7 @@ pub trait Host: HostPort {
 pub fn run(
     mut state: State,
     agent: &dyn AgentPort,
-    command: AgentCommand,
+    command: Option<AgentCommand>,
     host: &mut dyn Host,
 ) -> io::Result<Exit> {
     // Without a terminal, no agent starts.
@@ -84,8 +84,9 @@ pub fn run(
         let (probes, early, decoder) = input::probe(program_status)?;
         terminal::enable_modes(&probes)?;
         let (events, sender, control) = input::start(signals, decoder, early)?;
-        // The connection does not wait for the agent.
-        let connection = connection.insert(AgentConnection::start(agent, command, sender));
+        // The connection does not wait for the agent, and starts none when the
+        // agent picker opens first.
+        let connection = connection.insert(AgentConnection::new(agent, command, sender));
         drive(
             terminal, &mut state, &events, &control, &probes, host, connection,
         )
@@ -108,18 +109,21 @@ pub fn run(
 /// The link to the one agent process of the run, and what starts it again.
 struct AgentConnection<'a> {
     agent: &'a dyn AgentPort,
-    command: AgentCommand,
+    command: Option<AgentCommand>,
     sender: Sender<input::Message>,
     link: Box<dyn AgentLink>,
 }
 
 impl<'a> AgentConnection<'a> {
-    fn start(
+    fn new(
         agent: &'a dyn AgentPort,
-        command: AgentCommand,
+        command: Option<AgentCommand>,
         sender: Sender<input::Message>,
     ) -> Self {
-        let link = agent.connect(command.clone(), input::agent_events(sender.clone()));
+        let link = match &command {
+            Some(cmd) => agent.connect(cmd.clone(), input::agent_events(sender.clone())),
+            None => Box::new(Stopped),
+        };
         AgentConnection {
             agent,
             command,
@@ -128,18 +132,28 @@ impl<'a> AgentConnection<'a> {
         }
     }
 
+    /// Start an agent chosen from the agent picker.
+    fn start_selected(&mut self, command: AgentCommand) {
+        self.command = Some(command.clone());
+        self.link = self
+            .agent
+            .connect(command, input::agent_events(self.sender.clone()));
+    }
+
     /// Stop the agent process, then start the same command again. At most
     /// one agent process runs at a time.
     fn restart(&mut self) {
+        let Some(command) = self.command.clone() else {
+            return;
+        };
         let stopped = Box::new(Stopped);
         std::mem::replace(&mut self.link, stopped).stop();
         // The old link sent each of its events before its stop returned.
         // Each agent event after this one comes from the new process.
         let _ = self.sender.send(Ok(Some(Event::AgentStarting)));
-        self.link = self.agent.connect(
-            self.command.clone(),
-            input::agent_events(self.sender.clone()),
-        );
+        self.link = self
+            .agent
+            .connect(command, input::agent_events(self.sender.clone()));
     }
 
     fn stop(self) {
@@ -221,6 +235,9 @@ fn drive(
         }
         if let Some(exit) = state.exit() {
             return Ok(exit);
+        }
+        if let Some(command) = state.take_start_agent() {
+            connection.start_selected(command);
         }
         for command in state.take_commands() {
             connection.link.send(command);

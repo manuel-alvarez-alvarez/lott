@@ -278,10 +278,32 @@ impl Reader {
         };
         for (name, value) in table {
             let path = format!("agents.{name}");
+            if !lott_core::catalog::is_valid_agent_name(name) {
+                self.note(&path, "name is not valid");
+                continue;
+            }
+            let Some(entry_table) = self.table(&path, value) else {
+                continue;
+            };
             let mut agent = AgentSettings::default();
-            self.section(&path, value, &mut agent, Self::agent);
-            if value.is_table() {
-                agents.insert(name.clone(), agent);
+            for (key, field_value) in entry_table {
+                let field_path = format!("{path}.{key}");
+                if !self.agent(key, field_value, &field_path, &mut agent) {
+                    self.unknown(&field_path);
+                }
+            }
+            match agent.command.as_deref() {
+                Some(cmd) if !cmd.is_empty() => {
+                    agents.insert(name.clone(), agent);
+                }
+                Some(_) => {
+                    self.note(&path, "no command");
+                }
+                None => {
+                    if !entry_table.contains_key("command") {
+                        self.note(&path, "no command");
+                    }
+                }
             }
         }
     }

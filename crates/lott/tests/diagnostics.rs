@@ -607,6 +607,7 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
     let cmd = AgentCommand {
         program: fixture.agent().into_os_string(),
         args: Vec::new(),
+        ..AgentCommand::default()
     };
     // `Acp` inherits the test process env; pass the script path via a tiny wrapper script.
     let wrapper = fixture.path("run-agent.sh");
@@ -625,6 +626,7 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
         AgentCommand {
             program: wrapper.into_os_string(),
             args: Vec::new(),
+            ..AgentCommand::default()
         },
         Box::new(move |event| s.lock().unwrap().update(Event::Agent(event))),
     );

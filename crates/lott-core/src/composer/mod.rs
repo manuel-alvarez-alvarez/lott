@@ -978,6 +978,7 @@ pub fn remove_invisible(text: &str) -> (String, usize) {
 /// The placeholder text of an empty composer for `connection`.
 pub fn placeholder(connection: &Connection) -> String {
     match connection {
+        Connection::Unselected => String::new(),
         Connection::Connecting => "Connecting".to_owned(),
         Connection::Connected { name } => format!("Ask {name}"),
         Connection::Failed(failure) => match failure.kind {

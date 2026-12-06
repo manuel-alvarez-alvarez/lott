@@ -5,6 +5,7 @@
 
 pub mod action;
 mod agent;
+pub mod catalog;
 pub mod commands;
 pub mod composer;
 pub mod diagnostics;
@@ -23,6 +24,10 @@ pub use agent::{
     Abilities, AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, AuthKind, AuthMethod,
     Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, QuestionAnswer, StoredSession,
     safe_text,
+};
+pub use catalog::{
+    AgentPickerRow, AgentPickerView, AgentRowKind, RegistryAvailability, RegistryEntry,
+    RegistryStatus, SelectedAgent,
 };
 use commands::Slash;
 pub use commands::{HelpRow, HelpView, PaletteRow, PaletteView, SlashList, SlashRow};
@@ -192,6 +197,21 @@ pub struct State {
     palette: Palette,
     help: Help,
     slash: SlashState,
+    selected_agent: Option<SelectedAgent>,
+    agent_started: bool,
+    picker_active: bool,
+    pending_start: Option<AgentCommand>,
+    pending_registry_selection: Option<String>,
+    agent_picker: AgentPickerState,
+}
+
+/// The filter, selection and registry data of the agent picker.
+#[derive(Debug, Default)]
+struct AgentPickerState {
+    filter: String,
+    selected: usize,
+    registry_entries: Vec<RegistryEntry>,
+    registry_status: RegistryStatus,
 }
 
 /// The filter and the selection of the palette.
@@ -347,6 +367,10 @@ impl State {
                             self.palette.filter.push(text);
                             self.palette.selected = 0;
                         }
+                        Focus::Overlay(Overlay::AgentPicker) => {
+                            self.agent_picker.filter.push(text);
+                            self.agent_picker.selected = 0;
+                        }
                         _ => {}
                     }
                 }
@@ -360,6 +384,10 @@ impl State {
                             Focus::Overlay(Overlay::Palette) => {
                                 self.palette.filter.pop();
                                 self.palette.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::AgentPicker) => {
+                                self.agent_picker.filter.pop();
+                                self.agent_picker.selected = 0;
                             }
                             _ => {}
                         }
@@ -543,6 +571,9 @@ impl State {
 
     /// Start the agent again, or ask first when a live session still works.
     fn restart(&mut self) {
+        if matches!(self.connection, Connection::Unselected) {
+            return;
+        }
         let working = self.sessions.live().filter(|s| works(s)).count();
         if working == 0 {
             self.start_again();
@@ -696,14 +727,14 @@ impl State {
             "list.first" => self.palette.selected = 0,
             "list.last" => self.palette.selected = last,
             "list.cancel" => {
-                self.views.close_focus();
+                self.close_overlay();
             }
             "list.accept" => {
                 // A row that is not available shows its reason and runs nothing.
                 let Some(row) = rows.get(selected).filter(|row| row.unavailable.is_none()) else {
                     return;
                 };
-                self.views.close_focus();
+                self.close_overlay();
                 self.run(row.action, now);
             }
             _ => {}
@@ -736,7 +767,207 @@ impl State {
             "list.first" => self.help.selected = 0,
             "list.last" => self.help.selected = last,
             "list.cancel" => {
-                self.views.close_focus();
+                self.close_overlay();
+            }
+            _ => {}
+        }
+    }
+
+    /// Open the agent picker at the start, when no agent has started yet.
+    pub fn open_agent_picker(&mut self) {
+        if self.agent_started {
+            return;
+        }
+        self.connection = Connection::Unselected;
+        self.picker_active = true;
+        self.views.open_overlay(Overlay::AgentPicker);
+    }
+
+    /// Record the agent selected for this run (from the command line or
+    /// `default_agent`). Once set, the agent picker cannot open.
+    pub fn set_selected_agent(&mut self, agent: SelectedAgent) {
+        self.selected_agent = Some(agent);
+        self.agent_started = true;
+        self.picker_active = false;
+        if self.views.overlay() == Some(Overlay::AgentPicker) {
+            self.views.close_overlay();
+        }
+        if matches!(self.connection, Connection::Unselected) {
+            self.connection = Connection::Connecting;
+        }
+    }
+
+    /// The agent chosen for this run, if one has been selected.
+    pub fn selected_agent(&self) -> Option<&SelectedAgent> {
+        self.selected_agent.as_ref()
+    }
+
+    /// The identity of the agent for its state files, once an agent is chosen.
+    pub fn agent_identity(&self) -> Option<String> {
+        self.selected_agent.as_ref().map(SelectedAgent::identity)
+    }
+
+    /// Update the registry status shown in the agent picker.
+    pub fn set_registry_status(&mut self, status: RegistryStatus) {
+        self.agent_picker.registry_status = status;
+    }
+
+    /// Update the registry entries shown in the agent picker, keeping the
+    /// user's filter and selection.
+    pub fn set_registry_entries(&mut self, entries: Vec<RegistryEntry>) {
+        let current_key = self
+            .agent_picker_rows()
+            .0
+            .get(self.agent_picker.selected)
+            .map(|row| {
+                (
+                    matches!(row.kind, AgentRowKind::Named { .. }),
+                    row.id.clone(),
+                )
+            });
+        self.agent_picker.registry_entries = entries;
+        let (rows, _) = self.agent_picker_rows();
+        if let Some(key) = current_key
+            && let Some(pos) = rows.iter().position(|row| {
+                (matches!(row.kind, AgentRowKind::Named { .. }), &row.id) == (key.0, &key.1)
+            })
+        {
+            self.agent_picker.selected = pos;
+        } else {
+            self.agent_picker.selected =
+                self.agent_picker.selected.min(rows.len().saturating_sub(1));
+        }
+    }
+
+    fn agent_picker_rows(&self) -> (Vec<AgentPickerRow>, bool) {
+        catalog::picker_rows(
+            &self.settings.agents,
+            &self.agent_picker.registry_entries,
+            &self.agent_picker.filter,
+        )
+    }
+
+    /// The agent picker view, while its overlay is open.
+    pub fn agent_picker(&self) -> Option<AgentPickerView> {
+        (self.views.overlay() == Some(Overlay::AgentPicker)).then(|| {
+            let (rows, has_any_agent) = self.agent_picker_rows();
+            AgentPickerView {
+                filter: self.agent_picker.filter.clone(),
+                selected: self.agent_picker.selected.min(rows.len().saturating_sub(1)),
+                rows,
+                status: self.agent_picker.registry_status.clone(),
+                has_any_agent,
+            }
+        })
+    }
+
+    /// Take a pending command to start an agent selected from the picker.
+    pub fn take_start_agent(&mut self) -> Option<AgentCommand> {
+        self.pending_start.take()
+    }
+
+    /// Take a pending registry agent ID accepted from the picker (for consent
+    /// and install in task 7.2).
+    pub fn take_selected_registry_agent(&mut self) -> Option<String> {
+        self.pending_registry_selection.take()
+    }
+
+    /// Hint lines shown below `Agent failed to start` on the start view.
+    pub fn failure_hints(&self) -> Vec<String> {
+        let Connection::Failed(failure) = &self.connection else {
+            return Vec::new();
+        };
+        let FailureKind::Start {
+            program,
+            not_found: true,
+            ..
+        } = &failure.kind
+        else {
+            return Vec::new();
+        };
+        if self
+            .selected_agent
+            .as_ref()
+            .is_some_and(SelectedAgent::is_named)
+        {
+            if program.contains('/') {
+                vec![format!("Looked for {program}")]
+            } else {
+                vec![format!("Looked for {program} in PATH")]
+            }
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn close_overlay(&mut self) {
+        self.views.close_focus();
+        if self.picker_active && !self.agent_started && self.views.overlay().is_none() {
+            self.views.open_overlay(Overlay::AgentPicker);
+        }
+    }
+
+    fn run_agent_picker(&mut self, id: &str) {
+        let (rows, _) = self.agent_picker_rows();
+        let last = rows.len().saturating_sub(1);
+        let selected = self.agent_picker.selected.min(last);
+        match id {
+            "list.up" => self.agent_picker.selected = selected.saturating_sub(1),
+            "list.down" => self.agent_picker.selected = (selected + 1).min(last),
+            "list.page_up" => {
+                self.agent_picker.selected = selected.saturating_sub(commands::PAGE);
+            }
+            "list.page_down" => {
+                self.agent_picker.selected = (selected + commands::PAGE).min(last);
+            }
+            "list.first" => self.agent_picker.selected = 0,
+            "list.last" => self.agent_picker.selected = last,
+            "list.cancel" => self.end(Exit::Quit),
+            "list.accept" => {
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                match row.kind {
+                    AgentRowKind::Named { .. } => {
+                        let Some(command) = self
+                            .settings
+                            .agents
+                            .get(&row.id)
+                            .and_then(catalog::named_agent_command)
+                        else {
+                            return;
+                        };
+                        self.selected_agent = Some(SelectedAgent::Named {
+                            name: row.id.clone(),
+                        });
+                        self.agent_started = true;
+                        self.picker_active = false;
+                        self.connection = Connection::Connecting;
+                        self.views.close_overlay();
+                        self.pending_start = Some(command);
+                    }
+                    AgentRowKind::Registry { .. } => {
+                        let Some(entry) = self
+                            .agent_picker
+                            .registry_entries
+                            .iter()
+                            .find(|e| e.id == row.id)
+                        else {
+                            return;
+                        };
+                        if let Some(reason) = &entry.quarantine {
+                            self.footer_message =
+                                Some(format!("This agent is quarantined: {}", safe_text(reason)));
+                        } else if let RegistryAvailability::Unavailable(reasons) =
+                            &entry.availability
+                        {
+                            self.footer_message =
+                                Some(format!("Not available here: {}", reasons.join("; ")));
+                        } else {
+                            self.pending_registry_selection = Some(entry.id.clone());
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -803,7 +1034,7 @@ impl State {
             "app.protocol_log" => {
                 if self.views.overlay() == Some(Overlay::ProtocolLog) {
                     self.protocol_log.cancel_search();
-                    self.views.close_overlay();
+                    self.close_overlay();
                 } else {
                     self.protocol_log.open();
                     self.views.open_overlay(Overlay::ProtocolLog);
@@ -827,19 +1058,22 @@ impl State {
                 self.views.open_overlay(Overlay::Help);
             }
             "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
-                self.views.close_focus();
+                self.close_overlay();
             }
             id if self.focus() == Focus::Overlay(Overlay::ProtocolLog) => {
                 self.run_protocol_log(id);
             }
             "list.cancel" if matches!(self.focus(), Focus::Overlay(Overlay::SessionList)) => {
-                self.views.close_focus();
+                self.close_overlay();
             }
             id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
                 self.run_history_search(id);
             }
             id if self.focus() == Focus::Overlay(Overlay::Palette) => self.run_palette(id, now),
             id if self.focus() == Focus::Overlay(Overlay::Help) => self.run_help(id),
+            id if self.focus() == Focus::Overlay(Overlay::AgentPicker) => {
+                self.run_agent_picker(id);
+            }
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
             }
@@ -1151,14 +1385,14 @@ impl State {
             "list.first" => self.search.selected = 0,
             "list.last" => self.search.selected = rows.saturating_sub(1),
             "list.cancel" => {
-                self.views.close_focus();
+                self.close_overlay();
             }
             "list.accept" => {
                 let Some(text) = self.search_entries().into_iter().nth(self.search.selected) else {
                     return;
                 };
                 if self.edit_composer(|d, _| d.use_history_entry(&text)) {
-                    self.views.close_focus();
+                    self.close_overlay();
                 } else {
                     self.footer_message = Some(STASH_FULL.to_owned());
                 }
@@ -1328,7 +1562,14 @@ impl State {
             self.quit();
             return;
         }
+        if self.views.overlay() == Some(Overlay::AgentPicker) {
+            self.quit_armed = Some(now);
+            return;
+        }
         if self.views.close_focus() {
+            if self.picker_active && !self.agent_started && self.views.overlay().is_none() {
+                self.views.open_overlay(Overlay::AgentPicker);
+            }
             return;
         }
         if self.composer().is_empty() {
@@ -1578,7 +1819,7 @@ impl State {
         match id {
             "view.close" => {
                 self.protocol_log.cancel_search();
-                self.views.close_focus();
+                self.close_overlay();
             }
             "view.up" => self.protocol_log.move_up(1, viewport, ascii),
             "view.down" => self.protocol_log.move_down(1, viewport, ascii),

@@ -33,6 +33,10 @@ fn main() -> ExitCode {
     }
     let tests: &[(&str, fn())] = &[
         (
+            "agent_name_starts_the_configured_program",
+            agent_name_starts_the_configured_program,
+        ),
+        (
             "program_after_the_separator_starts_the_agent",
             program_after_the_separator_starts_the_agent,
         ),
@@ -49,8 +53,20 @@ fn main() -> ExitCode {
             option_names_after_the_separator_reach_the_agent,
         ),
         (
+            "default_agent_from_configuration_starts_its_program",
+            default_agent_from_configuration_starts_its_program,
+        ),
+        (
+            "agent_name_on_command_line_wins_over_default_agent",
+            agent_name_on_command_line_wins_over_default_agent,
+        ),
+        (
             "missing_default_agent_reports_unknown_agent_and_exits_2",
             missing_default_agent_reports_unknown_agent_and_exits_2,
+        ),
+        (
+            "no_agent_in_a_terminal_opens_the_agent_picker_without_starting_an_agent",
+            no_agent_in_a_terminal_opens_the_agent_picker_without_starting_an_agent,
         ),
         (
             "no_agent_on_a_pipe_exits_1_without_usage",
@@ -315,6 +331,17 @@ fn stderr_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+// Scenario: command-line > Command forms > Agent name
+fn agent_name_starts_the_configured_program() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config("[agents.fake]\ncommand = \"fake-agent\"\n");
+
+    let mut terminal = fixture.lott(&os_args(&["fake"]));
+
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert_eq!(quit(&mut terminal), 0);
+}
+
 // Scenario: command-line > Command forms > Program after the separator
 fn program_after_the_separator_starts_the_agent() {
     let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
@@ -338,6 +365,7 @@ fn option_before_the_separator_passes_no_argument_to_the_agent() {
         Target::Program(AgentCommand {
             program: "fake-agent".into(),
             args: Vec::new(),
+            ..AgentCommand::default()
         })
     );
     let env: Environment = [("XDG_CONFIG_HOME", fixture.path("config").as_os_str())]
@@ -384,6 +412,31 @@ fn option_names_after_the_separator_reach_the_agent() {
     quit(&mut terminal);
 }
 
+// Scenario: command-line > Default agent > Default agent from the configuration
+fn default_agent_from_configuration_starts_its_program() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config("default_agent = \"fake\"\n[agents.fake]\ncommand = \"fake-agent\"\n");
+
+    let mut terminal = fixture.lott(&[]);
+
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert_eq!(quit(&mut terminal), 0);
+}
+
+// Scenario: command-line > Default agent > Agent name wins over the default
+fn agent_name_on_command_line_wins_over_default_agent() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config(
+        "default_agent = \"fake\"\n[agents.fake]\ncommand = \"fake-agent\"\nargs = [\"--fake\"]\n[agents.other]\ncommand = \"fake-agent\"\nargs = [\"--other\"]\n",
+    );
+
+    let mut terminal = fixture.lott(&os_args(&["other"]));
+
+    fixture.wait_for_lines("start.jsonl", 1);
+    assert_eq!(fixture.records("start.jsonl")[0].args, ["--other"]);
+    assert_eq!(quit(&mut terminal), 0);
+}
+
 // Scenario: command-line > Default agent > Default agent that does not exist
 fn missing_default_agent_reports_unknown_agent_and_exits_2() {
     let fixture = Fixture::new(Script::new());
@@ -398,6 +451,20 @@ fn missing_default_agent_reports_unknown_agent_and_exits_2() {
     });
     assert!(!terminal.output().contains(ENTER_ALTERNATE_SCREEN));
     assert!(!terminal.input_mode_changed());
+}
+
+// Scenario: command-line > Run with no agent > No agent in a terminal
+fn no_agent_in_a_terminal_opens_the_agent_picker_without_starting_an_agent() {
+    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+    fixture.write_config("");
+
+    let mut terminal = fixture.lott_without_wait(&[]);
+    wait_for_text(&terminal, "Agents");
+    assert!(fixture.records("start.jsonl").is_empty());
+
+    terminal.press(b"\x1b");
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    assert!(fixture.records("start.jsonl").is_empty());
 }
 
 // Scenario: command-line > Run with no agent > No agent and output on a pipe
@@ -517,6 +584,7 @@ fn long_option_accepts_value_with_equals_sign() {
         Target::Program(AgentCommand {
             program: "fake-agent".into(),
             args: Vec::new(),
+            ..AgentCommand::default()
         })
     );
 }
@@ -548,6 +616,7 @@ fn resume_takes_session_id_before_the_separator() {
         Target::Program(AgentCommand {
             program: "fake-agent".into(),
             args: Vec::new(),
+            ..AgentCommand::default()
         })
     );
 }
@@ -564,6 +633,7 @@ fn resume_has_no_session_id_before_the_separator() {
         Target::Program(AgentCommand {
             program: "fake-agent".into(),
             args: Vec::new(),
+            ..AgentCommand::default()
         })
     );
 }

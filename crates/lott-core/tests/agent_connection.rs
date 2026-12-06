@@ -122,6 +122,7 @@ fn a_start_failure_after_a_restart_writes_a_note_and_keeps_the_timeline() {
             failed(FailureKind::Start {
                 program: "fake-agent".into(),
                 error: "No such file or directory (os error 2)".into(),
+                not_found: true,
             }),
         ],
     );
@@ -146,6 +147,7 @@ fn a_restart_runs_again_after_a_failed_restart() {
             failed(FailureKind::Start {
                 program: "fake-agent".into(),
                 error: "gone".into(),
+                not_found: false,
             }),
         ],
     );

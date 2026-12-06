@@ -24,6 +24,11 @@ vt100 = "0.18"
 
 # This test has its own `main`, because its binary is also the fake agent.
 [[test]]
+name = "agent_catalog"
+harness = false
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
 name = "agent_connection"
 harness = false
 

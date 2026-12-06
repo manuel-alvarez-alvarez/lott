@@ -5,10 +5,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use lott::cli::{self, Action, ResolvedTarget, UnknownAgent};
+use lott_core::catalog::{SelectedAgent, named_agent_command};
 use lott_core::settings::Clipboard;
 use lott_core::{EditorOutcome, HistoryEntry, HostPort, Note, Settings, State, WireTap};
 use lott_host::{
-    Config, Environment, Host, NativeCopy, SharedLogFile, has_ssh, in_tmux, write_native_clipboard,
+    Config, Environment, Host, NativeCopy, SharedLogFile, has_ssh, in_tmux, program_identity,
+    write_native_clipboard,
 };
 use lott_tui::CopyOutcome;
 
@@ -121,30 +123,24 @@ fn main() -> ExitCode {
 
     // 4. Find the agent of a name before taking the terminal.
     let settings = loaded.config.settings();
-    let command = match command_line.resolve_target(settings.default_agent.as_deref()) {
-        ResolvedTarget::Program(command) => command,
-        ResolvedTarget::Agent(name) => {
-            if !settings.agents.contains_key(&name) && !settings.registry.enabled {
-                let unknown = UnknownAgent::new(name, settings.agents.keys().cloned(), false);
-                let _ = writeln!(std::io::stderr(), "{unknown}");
-                return ExitCode::from(unknown.status());
+    let (command, selected_agent) =
+        match command_line.resolve_target(settings.default_agent.as_deref()) {
+            ResolvedTarget::Program(command) => {
+                let identity = program_identity(&command, &cwd, &env);
+                (Some(command), Some(SelectedAgent::Program { identity }))
             }
-            // Named agents and the registry are owned by `agent-catalog` (tasks 7.1 and 7.2).
-            let _ = writeln!(
-                std::io::stderr(),
-                "lott: named agents are not implemented yet; use -- <program>"
-            );
-            return ExitCode::from(cli::UNKNOWN_AGENT_STATUS);
-        }
-        ResolvedTarget::Picker => {
-            // The agent picker is owned by `agent-catalog` (task 7.1).
-            let _ = writeln!(
-                std::io::stderr(),
-                "lott: the agent picker is not implemented yet; use -- <program>"
-            );
-            return ExitCode::from(cli::UNKNOWN_AGENT_STATUS);
-        }
-    };
+            ResolvedTarget::Agent(name) => {
+                if let Some(command) = settings.agents.get(&name).and_then(named_agent_command) {
+                    (Some(command), Some(SelectedAgent::Named { name }))
+                } else {
+                    // Registry lookup is owned by `agent-catalog` task 7.2.
+                    let unknown = UnknownAgent::new(name, settings.agents.keys().cloned(), false);
+                    let _ = writeln!(std::io::stderr(), "{unknown}");
+                    return ExitCode::from(unknown.status());
+                }
+            }
+            ResolvedTarget::Picker => (None, None),
+        };
 
     // 5. Open the log file before starting the agent.
     let home = env.path("HOME");
@@ -159,6 +155,10 @@ fn main() -> ExitCode {
         state.note_log_file_fault(fault);
     }
     state.set_directory(cwd);
+    match selected_agent {
+        Some(selected) => state.set_selected_agent(selected),
+        None => state.open_agent_picker(),
+    }
 
     // 6. Take the terminal and run the UI.
     let host = Host::new(&env);

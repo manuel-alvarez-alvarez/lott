@@ -232,6 +232,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Act
             cli.target = Target::Program(AgentCommand {
                 program,
                 args: iter.collect(),
+                ..AgentCommand::default()
             });
             break;
         }

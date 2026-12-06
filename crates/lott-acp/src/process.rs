@@ -128,6 +128,7 @@ pub(crate) fn start(
 ) -> Box<dyn AgentLink> {
     let spawned = Command::new(&command.program)
         .args(&command.args)
+        .envs(&command.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -139,6 +140,7 @@ pub(crate) fn start(
                 kind: FailureKind::Start {
                     program: command.program.to_string_lossy().into_owned(),
                     error: error.to_string(),
+                    not_found: error.kind() == std::io::ErrorKind::NotFound,
                 },
                 error_output: Vec::new(),
             }));

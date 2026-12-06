@@ -9,8 +9,8 @@ use lott_core::safety::{
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
-    AgentFailure, Connection, HelpView, HistorySearchView, Note, NoteLevel, PaletteView,
-    SPINNER_FRAME, SlashList, State,
+    AgentFailure, AgentPickerView, AgentRowKind, Connection, HelpView, HistorySearchView, Note,
+    NoteLevel, PaletteView, SPINNER_FRAME, SelectedAgent, SlashList, State,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -84,6 +84,8 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
                 draw_palette(state, &palette, inner, frame);
             } else if let Some(help) = state.help() {
                 draw_help(state, &help, inner, frame);
+            } else if let Some(picker) = state.agent_picker() {
+                draw_agent_picker(state, &picker, inner, frame);
             }
         }
     } else if let Some(dialog) = state.views().dialog() {
@@ -333,6 +335,93 @@ fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
     draw_rows(lines, help.selected, area, frame);
 }
 
+/// Draw the filter, status, rows and configuration notes of the agent picker.
+fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let mut y = area.y;
+    let bottom = area.y + area.height;
+
+    let query = truncate_to_width(&format!("> {}", picker.filter), width);
+    frame.render_widget(Line::from(query), Rect::new(area.x, y, area.width, 1));
+    y += 1;
+
+    if y < bottom
+        && let Some(status) = picker.status.line()
+    {
+        let text = truncate_to_width_ellipsis(&status, width, options);
+        frame.render_widget(Line::from(text).dim(), Rect::new(area.x, y, area.width, 1));
+        y += 1;
+    }
+
+    // Reserve rows at the bottom for configuration notes when there is room
+    // beyond at least one body row.
+    let available = bottom.saturating_sub(y);
+    let notes_count = if available > 1 && !state.notes().is_empty() {
+        u16::try_from(state.notes().len())
+            .unwrap_or(u16::MAX)
+            .min(available - 1)
+    } else {
+        0
+    };
+    let body_height = available.saturating_sub(notes_count);
+
+    if body_height > 0 {
+        let body_area = Rect::new(area.x, y, area.width, body_height);
+        if let Some(message) = picker.empty_message() {
+            frame.render_widget(
+                Paragraph::new(Line::from(message).dim()).wrap(Wrap { trim: false }),
+                body_area,
+            );
+        } else {
+            let lines = picker
+                .rows
+                .iter()
+                .map(|row| {
+                    let text = match &row.kind {
+                        AgentRowKind::Named { command } => {
+                            format!("{}  {}  {}", row.name, command, row.readiness)
+                        }
+                        AgentRowKind::Registry {
+                            version,
+                            description,
+                        } => {
+                            let base = format!("{}  {}  {}", row.name, version, row.readiness);
+                            match description {
+                                Some(desc) if !desc.is_empty() => format!("{base}  {desc}"),
+                                _ => base,
+                            }
+                        }
+                    };
+                    Line::from(truncate_to_width_ellipsis(&text, width, options))
+                })
+                .collect();
+            draw_rows(lines, picker.selected, body_area, frame);
+        }
+    }
+
+    if notes_count > 0 {
+        let notes_y = y + body_height;
+        let lines: Vec<Line> = state
+            .notes()
+            .iter()
+            .take(usize::from(notes_count))
+            .map(|n| {
+                let text =
+                    truncate_to_width_ellipsis(&format!("Warning: {}", n.text), width, options);
+                Line::from(text).yellow()
+            })
+            .collect();
+        frame.render_widget(
+            Text::from(lines),
+            Rect::new(area.x, notes_y, area.width, notes_count),
+        );
+    }
+}
+
 /// Draw the slash list above the composer.
 fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
     let height = u16::try_from(list.rows.len())
@@ -425,6 +514,7 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::ProtocolLog => "Protocol log",
         Overlay::Palette => "Commands",
         Overlay::Help => "Help",
+        Overlay::AgentPicker => "Agents",
     }
 }
 
@@ -518,7 +608,7 @@ fn dialog_text(dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
 /// The name and the version, the connection state, then each note.
 fn start_view(state: &State) -> Text<'_> {
     let mut text = Text::from(Line::from(format!("lott {VERSION}")).bold());
-    text.lines.extend(connection(state.connection()).lines);
+    text.lines.extend(connection(state).lines);
     if let Some(error) = state.setup_failure() {
         text.lines.push(Line::from("Session failed").red());
         text.lines.push(Line::from(error));
@@ -545,17 +635,26 @@ fn note(note: &Note) -> Line<'_> {
 }
 
 /// The text of the connection state. The state holds only safe agent text.
-fn connection(connection: &Connection) -> Text<'_> {
-    match connection {
-        Connection::Connecting => Text::from("Connecting"),
+fn connection(state: &State) -> Text<'_> {
+    match state.connection() {
+        Connection::Unselected => Text::default(),
+        Connection::Connecting => {
+            match state.selected_agent().and_then(SelectedAgent::display_name) {
+                Some(name) => Text::from(format!("Connecting: {name}")),
+                None => Text::from("Connecting"),
+            }
+        }
         Connection::Connected { name } => Text::from(format!("Connected: {name}")),
-        Connection::Failed(failure) => failed(failure),
+        Connection::Failed(failure) => failed(failure, &state.failure_hints()),
     }
 }
 
-fn failed(failure: &AgentFailure) -> Text<'_> {
+fn failed<'a>(failure: &'a AgentFailure, hints: &[String]) -> Text<'a> {
     let summary = failure.kind.to_string();
     let mut lines = vec![Line::from(summary).red()];
+    for hint in hints {
+        lines.push(Line::from(hint.clone()));
+    }
     if !failure.error_output.is_empty() {
         lines.push(Line::default());
         lines.push(Line::from("Agent error output:").dim());

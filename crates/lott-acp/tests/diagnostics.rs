@@ -76,6 +76,7 @@ fn fake_agent_command(dir: &tempfile::TempDir, name: &str, script: &Script) -> A
     AgentCommand {
         program: std::env::current_exe().unwrap().into_os_string(),
         args: vec![FAKE_AGENT.into(), path.into_os_string()],
+        ..AgentCommand::default()
     }
 }
 

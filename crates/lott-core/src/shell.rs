@@ -26,6 +26,8 @@ pub enum Overlay {
     Palette,
     /// The help of `commands`.
     Help,
+    /// The agent picker of `agent-catalog`.
+    AgentPicker,
 }
 
 impl Overlay {
@@ -34,7 +36,9 @@ impl Overlay {
         match self {
             Overlay::SessionList => Context::Sessions,
             Overlay::TranscriptViewer | Overlay::ProtocolLog => Context::Viewer,
-            Overlay::HistorySearch | Overlay::Palette | Overlay::Help => Context::List,
+            Overlay::HistorySearch | Overlay::Palette | Overlay::Help | Overlay::AgentPicker => {
+                Context::List
+            }
         }
     }
 }
