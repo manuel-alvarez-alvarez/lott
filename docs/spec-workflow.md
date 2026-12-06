@@ -1,0 +1,149 @@
+# Spec workflow
+
+Specs state what `lott` must do.
+Each behavior change starts as an OpenSpec change.
+The tree is in `openspec/`.
+
+## OpenSpec CLI
+
+The setup of `openspec/` used OpenSpec CLI version **2.3.0**.
+The CLI needs Node.js 22.20.0 or later.
+The CLI sends usage data by default. Set `OPENSPEC_TELEMETRY=0` to stop it.
+Run that version from the repository root:
+
+```sh
+npx -y @fission-ai/openspec@2.3.0 validate --all --strict
+```
+
+With no change and no spec, the command prints `No items found to validate.` and passes.
+The commands below use the short name `openspec` for `npx -y @fission-ai/openspec@2.3.0`.
+
+## Workflow
+
+1. A spec task writes one change in `openspec/changes/<change-id>/`, with a proposal and delta specs.
+2. The user accepts the change before it lands.
+3. Each code task implements one part of the change. Its tests cite the scenarios.
+4. The last code task archives the change. The deltas then merge into `openspec/specs/`.
+
+## Stages
+
+Each task goes through three stages: develop, review and merge.
+
+| Task | Develop | Review | Merge |
+| --- | --- | --- | --- |
+| Spec task | Write the change. Validate it. | Check the proposal, the requirements and the scenarios. | Land the change only after the user accepts it. |
+| Code task | Implement one part of the change. Cite the scenarios in the tests. | Check that each cited scenario exists and that its test proves it. | Land the code and its tests. |
+| Last code task | Also archive the change. | Also check the merged specs in `openspec/specs/`. | Land the archive with the code. |
+
+## Write a change
+
+Use a `<change-id>` in lowercase kebab-case, such as `add-quit-key`.
+A change has these files:
+
+```text
+openspec/changes/add-quit-key/
+├── proposal.md
+└── specs/
+    └── app-shell/
+        └── spec.md
+```
+
+`app-shell` is the name of a capability.
+These files show the format. They are an example, not a spec of `lott`.
+
+`proposal.md` says why the change is necessary and what it changes:
+
+```markdown
+## Why
+
+The user needs a safe way to leave the application from the keyboard.
+
+## What Changes
+
+- Add a key that quits the application.
+```
+
+`specs/app-shell/spec.md` is a delta spec:
+
+```markdown
+## Purpose
+
+The app shell controls the start, the layout and the exit of the application.
+
+## ADDED Requirements
+
+### Requirement: Quit key
+The application SHALL exit when the user presses `q`.
+
+#### Scenario: User presses q
+- **WHEN** the user presses `q`
+- **THEN** the application exits
+```
+
+### Requirements and scenarios
+
+**Each requirement has one or more scenarios.**
+
+- Write a requirement as `### Requirement: <name>`, then a sentence with `SHALL` or `MUST`.
+- Write a scenario as `#### Scenario: <name>`, with `**WHEN**` and `**THEN**` items.
+- Put each delta under `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements` or `## RENAMED Requirements`.
+- In a `MODIFIED` delta, write the full new requirement with all its scenarios.
+- Add `## Purpose` to the delta of a new capability. Without it, the archive writes a `TBD` placeholder.
+
+### Validate the change
+
+```sh
+openspec validate add-quit-key --strict
+```
+
+| Message | Meaning | Correction |
+| --- | --- | --- |
+| `ADDED "<name>" must include at least one scenario` | A requirement has no scenario. | Add a `#### Scenario:` block. |
+| `Purpose section is still a placeholder` | A spec in `openspec/specs/` has the `TBD` purpose. | Write the purpose in that spec. |
+
+## Cite a scenario in a test
+
+Put one comment line above the test for each scenario that it proves:
+
+```rust
+// Scenario: app-shell > Quit key > User presses q
+#[test]
+fn q_exits_the_application() {
+    // ...
+}
+```
+
+The line has the form `// Scenario: <capability> > <requirement name> > <scenario name>`.
+
+- Copy the three names exactly from the spec.
+- Do not cite a file path. The archive moves the change, but the names stay the same.
+- Find the scenario in `openspec/changes/<change-id>/specs/<capability>/spec.md` before the archive.
+- Find it in `openspec/specs/<capability>/spec.md` after the archive.
+- When a change renames a requirement or a scenario, update each comment that cites it.
+
+## Archive the change
+
+The last code task runs these steps:
+
+1. Make sure that tests cite the scenarios of the change.
+2. If the change has a `tasks.md`, mark each completed item.
+3. Archive the change:
+
+   ```sh
+   openspec archive add-quit-key --yes
+   ```
+
+4. Validate the tree:
+
+   ```sh
+   openspec validate --all --strict
+   ```
+
+5. Commit the changes in `openspec/` with the code.
+
+The command moves the change to `openspec/changes/archive/<date>-<change-id>/`.
+It merges the deltas into `openspec/specs/<capability>/spec.md`.
+
+`--yes` skips each confirmation prompt.
+It also archives a change that has incomplete items in `tasks.md`.
+Read the `Task status` line in the output.
