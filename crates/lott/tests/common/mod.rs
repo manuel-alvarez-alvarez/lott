@@ -1,0 +1,207 @@
+//! A pseudo-terminal for the tests that need a real process and a real terminal.
+
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use portable_pty::{
+    Child, CommandBuilder, ExitStatus, MasterPty, PtySize, SlavePty, native_pty_system,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
+pub const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
+
+pub struct Terminal {
+    // `None` after `close`.
+    master: Option<Box<dyn MasterPty + Send>>,
+    input: Option<Box<dyn Write + Send>>,
+    reader: Option<JoinHandle<()>>,
+    closing: Arc<AtomicBool>,
+    // The slave stays open, so the terminal modes stay readable after the exit.
+    _slave: Box<dyn SlavePty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    output: Arc<Mutex<Vec<u8>>>,
+    modes_before_start: String,
+}
+
+impl Terminal {
+    /// Start `command` as the owner of a new terminal of 100x30.
+    pub fn start(command: CommandBuilder) -> Self {
+        let pty = native_pty_system()
+            .openpty(size(100, 30))
+            .expect("a pseudo-terminal opens");
+        let modes_before_start = modes(pty.master.as_ref());
+        let mut reader = pty.master.try_clone_reader().expect("the reader opens");
+        let input = pty.master.take_writer().expect("the writer opens");
+        let child = pty
+            .slave
+            .spawn_command(command)
+            .expect("the process starts");
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&output);
+        let closing = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&closing);
+        let reader = thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                sink.lock().unwrap().extend_from_slice(&buffer[..count]);
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        });
+        Terminal {
+            master: Some(pty.master),
+            input: Some(input),
+            reader: Some(reader),
+            closing,
+            _slave: pty.slave,
+            child,
+            output,
+            modes_before_start,
+        }
+    }
+
+    /// Everything that the process wrote to the terminal.
+    pub fn output(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
+    }
+
+    /// What a terminal of the present size shows after all the output.
+    pub fn screen(&self) -> vt100::Screen {
+        let size = self.master().get_size().expect("the size is readable");
+        screen_of(&self.output.lock().unwrap(), size.cols, size.rows)
+    }
+
+    pub fn wait_until(&self, claim: &str, holds: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        while !holds(self) {
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "timeout: {claim}\noutput: {:?}",
+                self.output()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn wait_for_first_screen(&self) {
+        self.wait_until("the first screen appears", |terminal| {
+            let screen = terminal.screen();
+            screen.alternate_screen() && screen.contents().contains("Ctrl+C: quit")
+        });
+    }
+
+    pub fn press(&mut self, keys: &[u8]) {
+        let input = self.input.as_mut().expect("the terminal is open");
+        input.write_all(keys).expect("the terminal takes keys");
+        input.flush().expect("the terminal takes keys");
+    }
+
+    /// Change the terminal size. The process receives `SIGWINCH`.
+    pub fn resize(&self, columns: u16, rows: u16) {
+        self.master()
+            .resize(size(columns, rows))
+            .expect("the terminal changes its size");
+    }
+
+    /// Send a signal from another process.
+    pub fn signal(&self, name: &str) {
+        let process = self.child.process_id().expect("the process has an id");
+        let status = std::process::Command::new("kill")
+            .args(["-s", name, &process.to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(status.success());
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.child
+            .try_wait()
+            .expect("the state is readable")
+            .is_none()
+    }
+
+    pub fn wait_for_exit(&mut self) -> ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the state is readable") {
+                return status;
+            }
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "timeout: the process exits\noutput: {:?}",
+                self.output()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Close the terminal, as a closed window does.
+    pub fn close(mut self) -> ExitStatus {
+        // The reader holds the terminal open until it reads again and stops.
+        // A new size makes the process write.
+        self.closing.store(true, Ordering::SeqCst);
+        self.resize(90, 25);
+        let reader = self.reader.take().expect("the terminal is open");
+        reader.join().expect("the reader stops");
+        self.input = None;
+        self.master = None;
+        self.wait_for_exit()
+    }
+
+    fn master(&self) -> &(dyn MasterPty + Send) {
+        self.master.as_deref().expect("the terminal is open")
+    }
+
+    /// Whether the input mode differs from the mode before the start.
+    pub fn input_mode_changed(&self) -> bool {
+        modes(self.master()) != self.modes_before_start
+    }
+
+    /// Wait for the primary screen, then check the cursor and the input mode.
+    pub fn assert_restored(&self) {
+        self.wait_until("the terminal has the primary screen", |terminal| {
+            terminal.output().contains(LEAVE_ALTERNATE_SCREEN)
+                && !terminal.screen().alternate_screen()
+                && !terminal.screen().hide_cursor()
+        });
+        assert_eq!(modes(self.master()), self.modes_before_start);
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        // A failed test must not leave a process behind.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+        }
+    }
+}
+
+/// What a new terminal of the given size shows after `output`.
+pub fn screen_of(output: &[u8], columns: u16, rows: u16) -> vt100::Screen {
+    let nonzero = |number| NonZeroU16::new(number).expect("the size is not zero");
+    let mut parser = vt100::Parser::new(nonzero(rows), nonzero(columns), 0);
+    parser.process(output);
+    parser.screen().clone()
+}
+
+fn size(columns: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols: columns,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn modes(master: &(dyn MasterPty + Send)) -> String {
+    let modes = master.get_termios().expect("the modes are readable");
+    format!("{modes:?}")
+}

@@ -1,1 +1,82 @@
 //! Core layer of lott. It depends on no other workspace crate.
+//!
+//! It holds the state of the user interface and the events that change it.
+
+/// A key that the user presses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// A character without `Ctrl`.
+    Char(char),
+    /// A character with `Ctrl` and no other modifier.
+    Ctrl(char),
+    /// Each other key.
+    Other,
+}
+
+/// A signal that asks `lott` to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Interrupt,
+    Terminate,
+    Hangup,
+}
+
+impl Signal {
+    /// The number of the signal. It is the same on Linux and macOS.
+    pub fn number(self) -> u8 {
+        match self {
+            Signal::Hangup => 1,
+            Signal::Interrupt => 2,
+            Signal::Terminate => 15,
+        }
+    }
+}
+
+/// An input that can change the state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Key(Key),
+    Signal(Signal),
+}
+
+/// The cause of the end of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The user pressed the quit key.
+    Quit,
+    Signal(Signal),
+}
+
+impl Exit {
+    /// The exit status of the process.
+    pub fn status(self) -> u8 {
+        match self {
+            Exit::Quit => 0,
+            Exit::Signal(signal) => 128 + signal.number(),
+        }
+    }
+}
+
+/// The state of the user interface. Only an event changes it.
+#[derive(Debug, Default)]
+pub struct State {
+    exit: Option<Exit>,
+}
+
+impl State {
+    /// Change the state as `event` tells.
+    pub fn update(&mut self, event: Event) {
+        let exit = match event {
+            Event::Key(Key::Ctrl('c')) => Some(Exit::Quit),
+            Event::Key(_) => None,
+            Event::Signal(signal) => Some(Exit::Signal(signal)),
+        };
+        // The first cause of the end stays.
+        self.exit = self.exit.or(exit);
+    }
+
+    /// The cause of the end, after an event ends the run.
+    pub fn exit(&self) -> Option<Exit> {
+        self.exit
+    }
+}

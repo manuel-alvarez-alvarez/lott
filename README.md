@@ -5,7 +5,8 @@ Its goal is to talk to coding agents through the [Agent Client Protocol](https:/
 
 ## Status
 
-`lott` is in early development. No release exists, and no feature is ready for use.
+`lott` is in early development. No release exists.
+`lott` draws a first screen and quits on `Ctrl+C`. It does not connect to an agent yet.
 
 ## Supported platforms
 

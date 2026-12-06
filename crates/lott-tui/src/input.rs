@@ -1,0 +1,88 @@
+//! The sources of events: the keys of the terminal and the signals.
+//!
+//! Each source has its own thread. A closed terminal can block the reader of
+//! the keys, and the signal `SIGHUP` must still arrive.
+
+use std::io;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lott_core::{Event, Key, Signal};
+use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+/// `None` tells that only the terminal changed, such as its size.
+type Message = io::Result<Option<Event>>;
+
+pub(crate) struct Events(Receiver<Message>);
+
+impl Events {
+    /// Wait for the next message of a source.
+    pub(crate) fn next(&self) -> Message {
+        self.0
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("the event sources stopped")))
+    }
+
+    /// Wait a short time for a signal. Drop each other message.
+    pub(crate) fn late_signal(&self) -> Option<Event> {
+        let end = Instant::now() + Duration::from_millis(200);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.0.recv_timeout(left) {
+                Ok(Ok(Some(event @ Event::Signal(_)))) => return Some(event),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+/// Catch the signals that end a run. From here on they do not kill the process.
+pub(crate) fn signals() -> io::Result<Signals> {
+    Signals::new([SIGINT, SIGTERM, SIGHUP])
+}
+
+/// Start the sources. The terminal must be in raw mode.
+pub(crate) fn start(mut signals: Signals) -> io::Result<Events> {
+    // The first poll makes Crossterm listen for a new size. Do it before the
+    // first draw, so that no change of the size is lost.
+    event::poll(Duration::ZERO)?;
+    let (sender, receiver) = mpsc::channel();
+    let keys: Sender<Message> = sender.clone();
+    thread::spawn(move || {
+        loop {
+            let message = event::read().map(|input| match input {
+                event::Event::Key(key) if key.is_press() => Some(Event::Key(key_of(key))),
+                _ => None,
+            });
+            let failed = message.is_err();
+            if keys.send(message).is_err() || failed {
+                break;
+            }
+        }
+    });
+    thread::spawn(move || {
+        for number in signals.forever() {
+            let signal = match number {
+                SIGINT => Signal::Interrupt,
+                SIGTERM => Signal::Terminate,
+                _ => Signal::Hangup,
+            };
+            if sender.send(Ok(Some(Event::Signal(signal)))).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Events(receiver))
+}
+
+fn key_of(key: KeyEvent) -> Key {
+    match key.code {
+        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => Key::Ctrl(c),
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Key::Char(c),
+        _ => Key::Other,
+    }
+}

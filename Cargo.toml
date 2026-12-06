@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 lott-core = { path = "crates/lott-core" }
+lott-tui = { path = "crates/lott-tui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

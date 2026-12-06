@@ -52,3 +52,7 @@ The UI data flows in one direction:
 
 The view does not change the state.
 A new input becomes a new event.
+
+`lott-core` holds the state and the events. `lott-tui` holds the view and the terminal loop.
+The keys and the signals each have a thread that sends events to the loop.
+A new terminal size changes no state. The loop only draws again.
