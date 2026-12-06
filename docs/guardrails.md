@@ -83,6 +83,16 @@ It ignores merge commits. It fails a `fixup!` or `squash!` commit.
 - To reword the last commit, run `git commit --amend`.
 - To reword an older commit, run `git rebase -i main`.
 
+## Continuous integration
+
+The workflow `.github/workflows/check.yml` runs `just check` on Linux and macOS.
+It runs on each pull request and on each push to `main`.
+It installs the tools that `mise.toml` names, and the Rust toolchain that `rust-toolchain.toml` pins.
+Each outside action in the workflow is pinned to one commit.
+
+Each pull request uses `.github/pull_request_template.md`.
+It asks for the OpenSpec change, its scenarios and the result of `just check`.
+
 ## Guardrail tests
 
 `scripts/guardrails.test.mjs` runs the recipes on small fixtures.

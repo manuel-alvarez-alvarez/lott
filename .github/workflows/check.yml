@@ -1,0 +1,42 @@
+# Runs `just check` on each pull request and on each push to `main`.
+# `docs/guardrails.md` describes the checks.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: just check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # Trust the mise.toml of this checkout, so mise reads its tools.
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # The commit check reads the history of the branch.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Installs the tools that mise.toml names.
+      # rustup installs the Rust toolchain that rust-toolchain.toml pins.
+      - name: Install the tools of mise.toml
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+
+      - name: Cache the Cargo build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run just check
+        run: mise exec -- just check
