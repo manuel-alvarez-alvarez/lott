@@ -395,6 +395,8 @@ impl State {
             width: usize::from(width),
             ascii: self.settings.ui.ascii,
             syntax_highlight: self.settings.transcript.syntax_highlight,
+            tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)
+                .unwrap_or(5),
         }
     }
 

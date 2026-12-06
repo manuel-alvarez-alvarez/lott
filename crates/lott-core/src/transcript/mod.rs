@@ -451,6 +451,7 @@ pub(crate) fn render_session_frame(
         width: text_width,
         ascii: settings.ui.ascii,
         syntax_highlight: settings.transcript.syntax_highlight,
+        tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
     };
 
     let items = session.timeline.items();

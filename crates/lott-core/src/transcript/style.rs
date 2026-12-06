@@ -1,6 +1,6 @@
 //! Semantic row and span types of the transcript view.
 
-use crate::safety::DisplayOptions;
+use crate::safety::{DisplayOptions, TerminalColor};
 
 /// Background role of a transcript row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub enum SpanRole {
     SyntaxConstant,
     SyntaxOperator,
     SyntaxPunctuation,
+    /// A shell command of the user and its mark (`shell`).
+    Shell,
 }
 
 /// Inline style attributes of one span.
@@ -51,6 +53,13 @@ pub struct SpanStyle {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// Colours of command output. They override the colour of the role.
+    pub fg: Option<TerminalColor>,
+    pub bg: Option<TerminalColor>,
+    pub reverse: bool,
+    /// The span is the spinner of a command that runs. The terminal layer
+    /// draws the frame of the time in place of its text.
+    pub spinner: bool,
 }
 
 impl SpanStyle {
@@ -63,6 +72,10 @@ impl SpanStyle {
             italic: false,
             underline: false,
             strike: false,
+            fg: None,
+            bg: None,
+            reverse: false,
+            spinner: false,
         }
     }
 
@@ -75,6 +88,10 @@ impl SpanStyle {
             italic: false,
             underline: false,
             strike: false,
+            fg: None,
+            bg: None,
+            reverse: false,
+            spinner: false,
         }
     }
 
@@ -164,6 +181,8 @@ pub(crate) struct RenderOptions {
     pub width: usize,
     pub ascii: bool,
     pub syntax_highlight: bool,
+    /// The lines of command output that compact detail shows.
+    pub tool_output_lines: usize,
 }
 
 impl RenderOptions {

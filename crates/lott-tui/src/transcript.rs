@@ -1,6 +1,10 @@
 //! Ratatui rendering of the transcript region from [`lott_core::transcript`].
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use lott_core::State;
+use lott_core::safety::{AnsiColor, TerminalColor};
 use lott_core::settings::{Background, Colors};
 use lott_core::transcript::{RowBg, SpanRole, SpanStyle, TranscriptRow};
 use ratatui::Frame;
@@ -9,7 +13,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// Render the visible session's transcript into `area`.
-pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame) {
+pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now: Instant) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -40,7 +44,13 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame) {
             }
             frame.buffer_mut().set_style(row_rect, bg_style);
         }
-        let line = to_ratatui_line(row, row_bg, colors_enabled, &theme);
+        let line = to_ratatui_line(
+            row,
+            row_bg,
+            colors_enabled,
+            &theme,
+            spinner_frame(state, now),
+        );
         frame.render_widget(line, row_rect);
     }
 }
@@ -56,7 +66,7 @@ pub(crate) fn styled_lines(state: &State, rows: Vec<TranscriptRow>) -> Vec<Line<
             } else {
                 None
             };
-            to_ratatui_line(row, row_bg, colors_enabled, &theme)
+            to_ratatui_line(row, row_bg, colors_enabled, &theme, " ")
         })
         .collect()
 }
@@ -66,6 +76,7 @@ fn to_ratatui_line(
     row_bg: Option<Color>,
     colors_enabled: bool,
     theme: &ThemePalette,
+    spinner: &str,
 ) -> Line<'static> {
     let dimmed = row.dimmed;
     let spans: Vec<Span<'static>> = row
@@ -73,7 +84,12 @@ fn to_ratatui_line(
         .into_iter()
         .map(|s| {
             let style = span_style(s.style, dimmed, row_bg, colors_enabled, theme);
-            Span::styled(s.text, style)
+            let text = if s.style.spinner {
+                spinner.to_owned()
+            } else {
+                s.text
+            };
+            Span::styled(text, style)
         })
         .collect();
     Line::from(spans)
@@ -88,13 +104,13 @@ fn span_style(
 ) -> Style {
     let mut style = Style::new();
     if colors_enabled {
-        if let Some(fg) = theme.fg(s.role) {
+        if let Some(fg) = s.fg.and_then(terminal_colour).or_else(|| theme.fg(s.role)) {
             style = style.fg(fg);
         }
         let bg = if s.code_bg {
             theme.code_bg.or(row_bg)
         } else {
-            row_bg
+            s.bg.and_then(terminal_colour).or(row_bg)
         };
         if let Some(bg) = bg {
             style = style.bg(bg);
@@ -115,6 +131,9 @@ fn span_style(
     }
     if s.strike {
         mods |= Modifier::CROSSED_OUT;
+    }
+    if s.reverse {
+        mods |= Modifier::REVERSED;
     }
     if !mods.is_empty() {
         style = style.add_modifier(mods);
@@ -178,6 +197,7 @@ impl ThemePalette {
             | SpanRole::SyntaxOperator
             | SpanRole::SyntaxPunctuation => None,
             SpanRole::Accent | SpanRole::Link => Some(Color::Cyan),
+            SpanRole::Shell => Some(Color::Magenta),
             SpanRole::Success => Some(Color::Green),
             SpanRole::Warning => Some(Color::Yellow),
             SpanRole::Error => Some(Color::Red),
@@ -209,4 +229,51 @@ impl ThemePalette {
             }),
         }
     }
+}
+
+/// The frames of the spinner.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The frames of the spinner with `ui.ascii`.
+const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// The frame of the spinner at `now`.
+fn spinner_frame(state: &State, now: Instant) -> &'static str {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| now);
+    let frames: &[&str] = if state.settings().ui.ascii {
+        &SPINNER_ASCII
+    } else {
+        &SPINNER
+    };
+    let step = usize::try_from(
+        now.saturating_duration_since(epoch).as_millis() / lott_core::SPINNER_FRAME.as_millis(),
+    )
+    .unwrap_or(0);
+    frames[step % frames.len()]
+}
+
+fn terminal_colour(colour: TerminalColor) -> Option<Color> {
+    Some(match colour {
+        TerminalColor::Default => return None,
+        TerminalColor::Indexed(index) => Color::Indexed(index),
+        TerminalColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+        TerminalColor::Ansi(ansi) => match ansi {
+            AnsiColor::Black => Color::Black,
+            AnsiColor::Red => Color::Red,
+            AnsiColor::Green => Color::Green,
+            AnsiColor::Yellow => Color::Yellow,
+            AnsiColor::Blue => Color::Blue,
+            AnsiColor::Magenta => Color::Magenta,
+            AnsiColor::Cyan => Color::Cyan,
+            AnsiColor::White => Color::Gray,
+            AnsiColor::BrightBlack => Color::DarkGray,
+            AnsiColor::BrightRed => Color::LightRed,
+            AnsiColor::BrightGreen => Color::LightGreen,
+            AnsiColor::BrightYellow => Color::LightYellow,
+            AnsiColor::BrightBlue => Color::LightBlue,
+            AnsiColor::BrightMagenta => Color::LightMagenta,
+            AnsiColor::BrightCyan => Color::LightCyan,
+            AnsiColor::BrightWhite => Color::White,
+        },
+    })
 }

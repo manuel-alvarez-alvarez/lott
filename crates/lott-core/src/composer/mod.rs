@@ -22,7 +22,7 @@ use crate::safety::{
 };
 
 pub use chip::{Chip, ChipKind, count_lines, is_chip_char};
-pub use history::{History, HistoryEntry, KIND_PROMPT, rfc3339_utc};
+pub use history::{History, HistoryEntry, KIND_PROMPT, KIND_SHELL, rfc3339_utc};
 pub use kill::{Fragment, KILL_RING_SIZE, KillRing};
 pub(crate) use vim::VimReply;
 pub use vim::{CursorShape, VimMode};
@@ -42,6 +42,8 @@ struct Snapshot {
     text: String,
     cursor: usize,
     chips: Vec<Arc<Chip>>,
+    /// Whether the draft was in shell mode. Only the stash restores it.
+    shell: bool,
 }
 
 /// The kind of a run of changes that make one edit group.
@@ -108,6 +110,8 @@ pub struct Draft {
     hold: Option<bool>,
     /// The mode and the pending keys of the vim mode.
     vim: vim::Vim,
+    /// Whether the draft is a shell command (the `shell-commands` capability).
+    shell: bool,
 }
 
 /// One visual row produced by wrapping a logical line of a [`Draft`].
@@ -284,6 +288,15 @@ impl Draft {
         self.text.is_empty()
     }
 
+    /// Whether the draft is a shell command.
+    pub fn shell_mode(&self) -> bool {
+        self.shell
+    }
+
+    pub(crate) fn set_shell_mode(&mut self, shell: bool) {
+        self.shell = shell;
+    }
+
     /// Whether the stash slot holds a draft.
     pub fn has_stash(&self) -> bool {
         self.stash.is_some()
@@ -308,6 +321,7 @@ impl Draft {
     /// Remove all text and chips and reset the cursor, the scroll position
     /// and the undo and redo lists. The stash stays.
     pub fn clear(&mut self) {
+        self.shell = false;
         self.text.clear();
         self.chips.clear();
         self.cursor = 0;
@@ -326,6 +340,7 @@ impl Draft {
     /// Take the text and chips of the draft (keeping the stash) and clear the
     /// draft.
     pub fn take_draft(&mut self) -> Draft {
+        self.shell = false;
         let taken = Draft {
             text: std::mem::take(&mut self.text),
             chips: std::mem::take(&mut self.chips),
@@ -365,6 +380,7 @@ impl Draft {
             text: self.text.clone(),
             cursor: self.cursor,
             chips: self.chips.clone(),
+            shell: self.shell,
         }
     }
 
@@ -858,7 +874,9 @@ impl Draft {
             (true, false) => StashOutcome::Nothing,
             (true, true) => {
                 if let Some(stashed) = self.stash.take() {
+                    let shell = stashed.shell;
                     self.restore(*stashed);
+                    self.shell = shell;
                     self.reset_edits();
                 }
                 StashOutcome::Restored

@@ -14,6 +14,13 @@ pub const FOOTER_MESSAGE_TIME: Duration = Duration::from_secs(5);
 /// The time in which a second `app.cancel_or_quit` quits.
 pub const SECOND_CTRL_C: Duration = Duration::from_secs(2);
 
+/// The time that a `!` command has after the `SIGINT`, before the `SIGKILL`.
+/// It is the time of the agent shutdown.
+pub const SHELL_KILL_TIME: Duration = Duration::from_secs(2);
+
+/// The most characters of command output in one prompt.
+pub const MAX_ATTACHED_CHARS: u64 = 30_000;
+
 /// A view that covers the transcript and the live area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {

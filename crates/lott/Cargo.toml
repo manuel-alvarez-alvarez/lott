@@ -73,5 +73,10 @@ harness = false
 name = "session_config"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "shell_commands"
+harness = false
+
 [lints]
 workspace = true

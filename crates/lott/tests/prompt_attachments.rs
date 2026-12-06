@@ -152,6 +152,10 @@ fn mention_popup_embeds_file_and_records_history_on_submit() {
     assert_eq!(entry["kind"], "prompt");
     assert_eq!(entry["text"], "Explain @notes.md ");
 
+    // The turn must end first. A busy session asks before the quit.
+    terminal.wait_until("the turn ended", |t| {
+        t.screen().contents().contains("Done in")
+    });
     terminal.press(QUIT);
     terminal.wait_for_exit();
 }
@@ -201,6 +205,10 @@ fn dropped_png_file_attaches_image_chip_and_sends_base64_block() {
         })]
     );
 
+    // The turn must end first. A busy session asks before the quit.
+    terminal.wait_until("the turn ended", |t| {
+        t.screen().contents().contains("Done in")
+    });
     terminal.press(QUIT);
     terminal.wait_for_exit();
 }

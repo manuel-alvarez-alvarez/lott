@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use super::content::{
     CompactionId, ContentBlock, MessageId, PromptId, SessionId, TerminalId, ToolCallId,
 };
+use super::shell::ShellCommand;
 
 /// The ordered items of one session.
 ///
@@ -382,15 +383,6 @@ pub enum Severity {
     Error,
     /// A severity that `lott` does not know. It keeps the text.
     Unknown(String),
-}
-
-/// A local `!` command of the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShellCommand {
-    pub command: String,
-    pub output: String,
-    /// No exit code: the command runs.
-    pub exit_code: Option<i32>,
 }
 
 /// A line that `lott` writes.

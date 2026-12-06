@@ -11,6 +11,7 @@
 mod content;
 mod field;
 mod session;
+mod shell;
 mod timeline;
 
 use std::collections::HashMap;
@@ -31,10 +32,14 @@ pub use session::{
     TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
 pub(crate) use session::{DeferredTurnEnd, SendingPrompt, complete_question};
+pub use shell::{
+    CUT_LINE, DROPPED_LINE, KEPT_OUTPUT_BYTES, ShellCommand, ShellEvent, ShellExit, ShellOutput,
+    ShellRequest, ShellState, format_duration,
+};
 pub use timeline::{
     Compaction, CompactionStatus, Diff, Item, ItemKey, Location, Message, MessageKind, Note,
-    NoteKind, Notice, PermissionOutcome, SentPrompt, SessionMessage, Severity, ShellCommand,
-    Timeline, ToolCall, ToolContent, ToolKind, ToolStatus,
+    NoteKind, Notice, PermissionOutcome, SentPrompt, SessionMessage, Severity, Timeline, ToolCall,
+    ToolContent, ToolKind, ToolStatus,
 };
 
 /// A change of the sessions.
@@ -111,6 +116,16 @@ impl Sessions {
     /// The session with this ID: a live session or a child session.
     pub fn get(&self, id: &SessionId) -> Option<&Session> {
         self.sessions.get(id)
+    }
+
+    /// Each session, ready or starting, for mutation by [`crate::State`].
+    pub(crate) fn all_mut(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.sessions.values_mut().chain(self.starting.values_mut())
+    }
+
+    /// Each session, ready or starting.
+    pub fn all(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.values().chain(self.starting.values())
     }
 
     /// The session with this ID, for mutation by [`crate::State`].
@@ -340,6 +355,13 @@ impl Sessions {
                 session.queue_drafts = starting.queue_drafts;
                 session.queue_paused = starting.queue_paused;
                 session.transcript = starting.transcript;
+                // The `!` commands that started during the setup stay.
+                session.shell_chips = starting.shell_chips;
+                for item in starting.timeline.items() {
+                    if let Item::ShellCommand(_) = item {
+                        session.timeline.push(item.clone());
+                    }
+                }
                 let old = Place::Starting(local);
                 if known {
                     self.live.retain(|live| *live != old);

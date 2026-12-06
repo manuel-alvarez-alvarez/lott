@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use crate::model::{
-    ContentBlock, Item, Message, MessageKind, Note, NoteKind, ResourceBody, ToolCall, ToolStatus,
+    ContentBlock, DROPPED_LINE, Item, Message, MessageKind, Note, NoteKind, ResourceBody,
+    ShellCommand, ToolCall, ToolStatus,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
@@ -15,6 +16,7 @@ use super::markdown::render_markdown;
 use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
 use super::syntax::{Language, highlight_code};
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
+use crate::safety::{StyledSpan, TerminalStyle};
 
 /// Format a byte count with binary units: `512 B`, `2.0 KiB`, `4.5 MiB`.
 pub fn format_binary_size(bytes: u64) -> String {
@@ -59,13 +61,12 @@ pub(crate) fn render_item(
         },
         Item::Note(note) => render_note(note, options),
         Item::ToolCall(call) => render_tool_call(call, options),
-        // Subagents (8.2), session messages (8.2), compaction (4.4), notices (4.4),
-        // and shell commands (9.3) gain their full views in later tasks.
-        Item::Subagent(_)
-        | Item::SessionMessage(_)
-        | Item::Compaction(_)
-        | Item::Notice(_)
-        | Item::ShellCommand(_) => Vec::new(),
+        Item::ShellCommand(command) => render_shell_command(command, detail, options),
+        // Subagents (8.2), session messages (8.2), compaction (4.4) and notices (4.4)
+        // gain their full views in later tasks.
+        Item::Subagent(_) | Item::SessionMessage(_) | Item::Compaction(_) | Item::Notice(_) => {
+            Vec::new()
+        }
     };
     if dimmed {
         for row in &mut rows {
@@ -79,12 +80,10 @@ pub(crate) fn render_item(
 pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
     match item {
         Item::Message(msg) if msg.kind == MessageKind::Thought => thoughts_mode != Thoughts::Hidden,
-        Item::Message(_) | Item::Note(_) | Item::ToolCall(_) => true,
-        Item::Subagent(_)
-        | Item::SessionMessage(_)
-        | Item::Compaction(_)
-        | Item::Notice(_)
-        | Item::ShellCommand(_) => false,
+        Item::Message(_) | Item::Note(_) | Item::ToolCall(_) | Item::ShellCommand(_) => true,
+        Item::Subagent(_) | Item::SessionMessage(_) | Item::Compaction(_) | Item::Notice(_) => {
+            false
+        }
     }
 }
 
@@ -579,4 +578,146 @@ fn render_tool_call(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptRo
         vec![TranscriptSpan::new(cut, SpanStyle::role(mark_role))]
     };
     vec![TranscriptRow::from_spans(spans, RowBg::None, 0)]
+}
+
+/// The rows of a Shell command item: the command with its state, then the
+/// output. The `shell-commands` capability owns the rules.
+fn render_shell_command(
+    command: &ShellCommand,
+    detail: Detail,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let full = detail == Detail::Full;
+    let ellipsis = if options.ascii { "..." } else { "\u{2026}" };
+    let user = SpanStyle::role(SpanRole::User);
+    let shell = SpanStyle::role(SpanRole::Shell);
+    let mut rows = Vec::new();
+
+    // The first row: `$ ` and the command, then the state.
+    let mut lines = command.command.lines();
+    let first = clean_single_line_with(lines.next().unwrap_or_default(), TextPlace::Plain, display);
+    let more = lines.clone().next().is_some();
+    let mut head = format!("$ {first}");
+    if more && !full {
+        head.push_str(ellipsis);
+    }
+    let mut spans = vec![TranscriptSpan::new(head, user)];
+    match command.state_text(options.ascii) {
+        Some(text) => {
+            let text = clean_single_line_with(&text, TextPlace::Plain, display);
+            spans.push(TranscriptSpan::new(format!("  {text}"), shell));
+        }
+        None => {
+            spans.push(TranscriptSpan::new("  ", shell));
+            // The frame of the spinner comes at the draw.
+            let mut spinner = shell;
+            spinner.spinner = true;
+            spans.push(TranscriptSpan::new(" ", spinner));
+        }
+    }
+    if let Some(duration) = command.duration_text() {
+        spans.push(TranscriptSpan::new(
+            format!("  {duration}"),
+            SpanStyle::dim(),
+        ));
+    }
+    rows.extend(wrap_plain(&spans, options.width));
+    if full {
+        for rest in lines {
+            let line = clean_single_line_with(rest, TextPlace::Plain, display);
+            rows.extend(wrap_plain(
+                &[TranscriptSpan::new(format!("  {line}"), user)],
+                options.width,
+            ));
+        }
+    }
+
+    // The output.
+    let mut output: Vec<Vec<TranscriptSpan>> = Vec::new();
+    if command.output.dropped() {
+        output.push(vec![TranscriptSpan::new(
+            format!("  {DROPPED_LINE}"),
+            SpanStyle::dim(),
+        )]);
+    }
+    for line in command.output.lines() {
+        let mut spans = vec![TranscriptSpan::plain("  ")];
+        spans.extend(line.display_spans(display).iter().map(terminal_span));
+        output.push(spans);
+    }
+    if !full && output.len() > options.tool_output_lines {
+        let earlier = output.len() - options.tool_output_lines;
+        output.drain(..earlier);
+        rows.extend(wrap_plain(
+            &[TranscriptSpan::new(
+                format!("  {ellipsis} +{earlier} lines"),
+                SpanStyle::dim(),
+            )],
+            options.width,
+        ));
+    }
+    for spans in &output {
+        rows.extend(wrap_plain(spans, options.width));
+    }
+    let ended = matches!(
+        command.state,
+        crate::model::ShellState::Exited(_) | crate::model::ShellState::Signaled(_)
+    );
+    if command.output.is_empty() && ended {
+        rows.push(TranscriptRow::from_spans(
+            vec![TranscriptSpan::new("  (no output)", SpanStyle::dim())],
+            RowBg::None,
+            0,
+        ));
+    }
+    rows
+}
+
+/// Cut `spans` into rows of at most `width` columns, with no background.
+fn wrap_plain(spans: &[TranscriptSpan], width: usize) -> Vec<TranscriptRow> {
+    let mut rows = wrap_code_line(spans, width, 0).0;
+    for row in &mut rows {
+        row.bg = RowBg::None;
+    }
+    if rows.is_empty() {
+        rows.push(TranscriptRow::empty());
+    }
+    rows
+}
+
+fn terminal_span(span: &StyledSpan) -> TranscriptSpan {
+    let TerminalStyle {
+        fg,
+        bg,
+        bold,
+        dim,
+        italic,
+        underline,
+        reverse,
+        strike_through,
+    } = span.style;
+    let colour = |colour| match colour {
+        crate::safety::TerminalColor::Default => None,
+        other => Some(other),
+    };
+    TranscriptSpan::new(
+        span.text.clone(),
+        SpanStyle {
+            role: SpanRole::Text,
+            code_bg: false,
+            bold,
+            dim,
+            italic,
+            underline,
+            strike: strike_through,
+            fg: colour(fg),
+            bg: colour(bg),
+            reverse,
+            spinner: false,
+        },
+    )
 }

@@ -58,6 +58,7 @@ use model::{
     PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
     Sessions, Setup, StateReport, StopReason,
 };
+pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
@@ -126,6 +127,8 @@ pub enum Event {
     PastedPath(PastedPathOutcome),
     /// Result of resolving mention chips on disk at submit time.
     PromptResolved(Box<ResolvedPrompt>),
+    /// News of a local `!` command.
+    Shell(ShellEvent),
 }
 
 /// The terminal dimensions known to [`State`].
@@ -266,6 +269,14 @@ pub struct State {
     pending_delivery: PendingDelivery,
     queue_overlay: QueueOverlayState,
     registry_flow: start::Flow,
+    /// The count of the `!` commands that `lott` started.
+    shell_ids: u64,
+    /// The shell blocks of the prompt that waits for its mentions.
+    pending_shell_blocks: Vec<ContentBlock>,
+    /// The requests for the host about `!` commands that the loop has not taken.
+    shell_requests: Vec<ShellRequest>,
+    /// The time when `SIGKILL` follows the `SIGINT` of a command.
+    shell_kills: HashMap<u64, Instant>,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -411,6 +422,12 @@ const WAITING_TO_STOP: &str = "Waiting for the agent to stop";
 const CLEAR_DRAFT_FIRST: &str = "Clear the draft first";
 /// The footer message when a second send-now arrives while one prompt waits.
 const WAIT_FOR_LAST_PROMPT: &str = "The agent has not taken the last prompt";
+/// The footer message of a second `!` command.
+const COMMAND_RUNS: &str = "A command still runs";
+/// The reason that `prompt.paste_image` gives in shell mode.
+const NO_IMAGES_IN_SHELL: &str = "No images in shell mode";
+/// The placeholder of the composer in shell mode.
+const SHELL_PLACEHOLDER: &str = "Run a shell command";
 
 /// The time between two frames of the spinner.
 pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
@@ -522,12 +539,20 @@ impl State {
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
                     match self.focus() {
-                        Focus::Composer if text == '?' && self.composer().is_empty() => {
+                        Focus::Composer if text == '!' && self.starts_shell_mode() => {
+                            self.start_shell_mode();
+                        }
+                        Focus::Composer
+                            if text == '?'
+                                && self.composer().is_empty()
+                                && !self.composer().shell_mode() =>
+                        {
                             self.run(registered("app.help"), now);
                         }
                         Focus::Composer => {
                             let cursor_before = self.composer().cursor();
                             let mention_trigger = text == '@'
+                                && !self.composer().shell_mode()
                                 && (cursor_before == 0
                                     || self.composer().text()[..cursor_before]
                                         .chars()
@@ -618,7 +643,10 @@ impl State {
                 } else if self.focus() == Focus::Composer && !self.vim_paste(&text) {
                     self.quit_armed = None;
                     self.mention.active = None;
-                    if let Some(path) = attachments::clean_pasted_path(&text) {
+                    // A paste in shell mode is only text or a paste chip.
+                    if !self.composer().shell_mode()
+                        && let Some(path) = attachments::clean_pasted_path(&text)
+                    {
                         self.paste_request = Some(PasteRequest {
                             raw: text,
                             path,
@@ -651,6 +679,7 @@ impl State {
                     self.footer_message = None;
                     self.footer_since = None;
                 }
+                self.kill_late_commands(now);
             }
             Event::Signal(signal) => self.end(Exit::Signal(signal)),
             // The old agent of a restart can report its end. It is of no use.
@@ -662,11 +691,13 @@ impl State {
             Event::Index(event) => self.apply_index_event(event, now),
             Event::ClipboardImage(outcome) => self.apply_clipboard_image(outcome),
             Event::PastedPath(outcome) => self.apply_pasted_path(outcome),
+            Event::Shell(event) => self.apply_shell(event),
             Event::PromptResolved(resolved) => {
                 let delivery = std::mem::take(&mut self.pending_delivery);
                 let built =
                     attachments::build_prompt_content(&resolved.draft, &resolved.resolutions);
-                self.finish_submit(resolved.session, resolved.draft, built, delivery);
+                let shell = std::mem::take(&mut self.pending_shell_blocks);
+                self.finish_submit(resolved.session, resolved.draft, built, delivery, shell);
             }
             Event::RegistryIndex(load) => self.index_loaded(load),
             Event::Install { run, event } => self.install_event(run, event, now),
@@ -687,6 +718,7 @@ impl State {
                 self.setup_failed(local, &text, login);
             }
             AgentEvent::Session(SessionEvent::Closed { id }) => {
+                self.kill_session_commands(&id);
                 self.pending_options.remove(&id);
                 self.pending_defaults.remove(&id);
                 if self.child_view.as_ref() == Some(&id) {
@@ -937,6 +969,7 @@ impl State {
     /// The reason that `action` is not available now.
     fn unavailable(&self, action: &Action) -> Option<&'static str> {
         match action.id {
+            "prompt.paste_image" if self.composer().shell_mode() => Some(NO_IMAGES_IN_SHELL),
             "session.fork" if !self.abilities.fork_session => {
                 Some("The agent cannot fork a session")
             }
@@ -995,6 +1028,9 @@ impl State {
 
     /// The text after `/` while the draft is a slash name.
     fn slash_query(&self) -> Option<&str> {
+        if self.composer().shell_mode() {
+            return None;
+        }
         let text = self.composer().text();
         let query = text.strip_prefix('/')?;
         (!query.contains([' ', '\n'])).then_some(query)
@@ -1037,6 +1073,9 @@ impl State {
     /// The input hint of the agent command that the draft names, while the
     /// draft has no argument.
     pub fn input_hint(&self) -> Option<String> {
+        if self.composer().shell_mode() {
+            return None;
+        }
         let text = self.composer().text();
         let name = text.strip_prefix('/')?.trim_end_matches(' ');
         self.agent_commands()
@@ -1975,7 +2014,7 @@ impl State {
             "edit.line_end" => self.edit_composer(|d, _| d.line_end()),
             "edit.up" => self.up(self.composer_text_width()),
             "edit.down" => self.down(self.composer_text_width()),
-            "edit.delete_back" => self.edit_composer(|d, _| d.delete_back()),
+            "edit.delete_back" => self.delete_back(),
             "edit.delete_forward" => self.edit_composer(|d, _| d.delete_forward()),
             "edit.delete_forward_or_quit" => {
                 if self.composer().is_empty() {
@@ -2005,6 +2044,8 @@ impl State {
             "edit.undo" => self.edit_composer(|d, _| d.undo()),
             "edit.redo" => self.edit_composer(|d, _| d.redo()),
             "prompt.newline" => self.edit_composer(|d, _| d.insert_newline()),
+            "prompt.submit" if self.composer().shell_mode() => self.run_shell_draft(now),
+            "prompt.send_now" if self.composer().shell_mode() => self.run_shell_draft(now),
             "prompt.submit" => {
                 let continued = self.edit_composer(|d, _| d.continue_backslash());
                 if !continued {
@@ -2169,11 +2210,15 @@ impl State {
     fn begin_submit(&mut self, session: SessionId, delivery: PendingDelivery) {
         let run_dir = self.effective_run_dir();
         let taken = self.composer_mut().take_draft();
+        // The shell chips of this moment belong to this prompt. A command that
+        // ends while the mentions resolve belongs to the next prompt.
+        let shell = self.take_shell_blocks(&session);
         let targets = attachments::mention_targets(&taken, &run_dir);
         if targets.is_empty() {
             let built = attachments::build_prompt_content(&taken, &[]);
-            self.finish_submit(session, taken, built, delivery);
+            self.finish_submit(session, taken, built, delivery, shell);
         } else {
+            self.pending_shell_blocks = shell;
             self.pending_delivery = delivery;
             self.pending_prompt = Some(Box::new(PendingPrompt {
                 session,
@@ -2198,9 +2243,14 @@ impl State {
         &mut self,
         session: SessionId,
         draft: Draft,
-        built: attachments::BuiltPrompt,
+        mut built: attachments::BuiltPrompt,
         delivery: PendingDelivery,
+        shell: Vec<ContentBlock>,
     ) {
+        // The output of the ended `!` commands comes before the other blocks.
+        let mut blocks = shell;
+        blocks.append(&mut built.blocks);
+        built.blocks = blocks;
         if let Some(message) = attachments::missing_files_message(&built.missing_files) {
             self.say(message);
         } else if built.invisible_removed > 0 {
@@ -2654,6 +2704,14 @@ impl State {
         if self.views.close_focus() {
             return;
         }
+        if self.composer().shell_mode() {
+            self.composer_mut().set_shell_mode(false);
+            return;
+        }
+        if let Some(id) = self.visible().and_then(|s| s.running_shell()).map(|c| c.id) {
+            self.interrupt_shell(id);
+            return;
+        }
         let Some(session) = self.visible() else {
             return;
         };
@@ -2704,12 +2762,237 @@ impl State {
     /// name, the vim mode label, then `stash`.
     pub fn border_labels(&self) -> Vec<String> {
         let mut labels = Vec::new();
-        labels.extend(self.visible().and_then(composer::mode_label));
+        if self.composer().shell_mode() {
+            labels.push("shell".to_owned());
+        } else {
+            labels.extend(self.visible().and_then(composer::mode_label));
+        }
         labels.extend(vim_keys::label(self));
         if self.composer().has_stash() {
             labels.push("stash".to_owned());
         }
         labels
+    }
+
+    /// Whether a typed `!` starts shell mode or shows a footer message: the
+    /// setting is on and the draft is empty and not yet in shell mode.
+    fn starts_shell_mode(&self) -> bool {
+        self.settings.shell.enabled
+            && !self.in_child_view()
+            && !self.composer().shell_mode()
+            && self.composer().is_empty()
+    }
+
+    fn start_shell_mode(&mut self) {
+        if self.visible().is_none() {
+            self.footer_message = Some(NO_SESSION.to_owned());
+            return;
+        }
+        self.composer_mut().set_shell_mode(true);
+        if let Some(session) = self.sessions.visible_mut() {
+            session.suggestions.clear();
+        }
+    }
+
+    /// `edit.delete_back`: in an empty shell draft it ends shell mode. At
+    /// the start of a draft that is not in shell mode it removes the newest
+    /// shell chip.
+    fn delete_back(&mut self) {
+        let draft = self.composer();
+        if draft.shell_mode() && draft.is_empty() {
+            self.composer_mut().set_shell_mode(false);
+            return;
+        }
+        if !draft.shell_mode()
+            && draft.cursor() == 0
+            && let Some(session) = self.sessions.visible_mut()
+            && session.shell_chips.pop().is_some()
+        {
+            return;
+        }
+        self.edit_composer(|d, _| d.delete_back());
+    }
+
+    /// `prompt.submit` and `prompt.send_now` in shell mode: run the draft as
+    /// a command of the visible session.
+    fn run_shell_draft(&mut self, now: Instant) {
+        self.composer_mut().vim_reset();
+        let command = self.composer().entry_text();
+        if command.trim().is_empty() {
+            return;
+        }
+        let Some(session) = self.visible() else {
+            self.footer_message = Some(NO_SESSION.to_owned());
+            return;
+        };
+        if session.running_shell().is_some() {
+            self.footer_message = Some(COMMAND_RUNS.to_owned());
+            return;
+        }
+        self.add_history_of_kind(composer::KIND_SHELL, &command);
+        self.composer_mut().clear();
+        self.shell_ids += 1;
+        let id = self.shell_ids;
+        let directory = self.effective_run_dir();
+        if let Some(session) = self.sessions.visible_mut() {
+            session
+                .timeline
+                .push(model::Item::ShellCommand(ShellCommand::new(
+                    id,
+                    command.clone(),
+                    now,
+                )));
+        }
+        self.shell_requests.push(ShellRequest::Start {
+            id,
+            command,
+            directory,
+        });
+    }
+
+    /// Send `SIGINT` to the command. A second request within the kill time
+    /// sends `SIGKILL` at once.
+    fn interrupt_shell(&mut self, id: u64) {
+        if self.shell_kills.remove(&id).is_some() {
+            self.shell_requests.push(ShellRequest::Kill(id));
+        } else {
+            self.shell_requests.push(ShellRequest::Interrupt(id));
+            self.shell_kills
+                .insert(id, self.clock() + shell::SHELL_KILL_TIME);
+        }
+    }
+
+    /// Send `SIGKILL` to each command whose time after the `SIGINT` is over.
+    fn kill_late_commands(&mut self, now: Instant) {
+        let late: Vec<u64> = self
+            .shell_kills
+            .iter()
+            .filter(|(_, at)| now >= **at)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            self.shell_kills.remove(&id);
+            self.shell_requests.push(ShellRequest::Kill(id));
+        }
+    }
+
+    /// Send `SIGKILL` to each command that runs in a session that closes, or
+    /// in one of its child sessions.
+    fn kill_session_commands(&mut self, id: &SessionId) {
+        let mut ids: Vec<&SessionId> = vec![id];
+        ids.extend(self.sessions.children(id).map(|child| &child.id));
+        let running: Vec<u64> = ids
+            .into_iter()
+            .filter_map(|id| self.sessions.get(id))
+            .filter_map(Session::running_shell)
+            .map(|command| command.id)
+            .collect();
+        for id in running {
+            self.shell_kills.remove(&id);
+            self.shell_requests.push(ShellRequest::Kill(id));
+        }
+    }
+
+    /// Apply the news of a command to its item and, at its end, add its chip.
+    fn apply_shell(&mut self, event: ShellEvent) {
+        let id = match &event {
+            ShellEvent::Output { id, .. }
+            | ShellEvent::Ended { id, .. }
+            | ShellEvent::NotStarted { id, .. } => *id,
+        };
+        let attach = self.settings.shell.attach_output;
+        for session in self.sessions.all_mut() {
+            let Some(command) = session.shell_command_mut(id) else {
+                continue;
+            };
+            // News after the end of a command has no effect.
+            if !command.running() {
+                return;
+            }
+            match event {
+                ShellEvent::Output { bytes, .. } => command.output.push(&bytes),
+                ShellEvent::Ended { exit, duration, .. } => {
+                    command.output.finish();
+                    command.duration = Some(duration);
+                    command.state = match exit {
+                        ShellExit::Code(code) => ShellState::Exited(code),
+                        ShellExit::Signal(name) => ShellState::Signaled(name),
+                    };
+                    self.shell_kills.remove(&id);
+                    if attach {
+                        session.shell_chips.push(id);
+                    }
+                }
+                ShellEvent::NotStarted { error, .. } => {
+                    command.state = ShellState::NotStarted(safe_text(&error));
+                    self.shell_kills.remove(&id);
+                }
+            }
+            return;
+        }
+    }
+
+    /// The `text` blocks of the shell chips of `session`. The chips go.
+    fn take_shell_blocks(&mut self, session: &SessionId) -> Vec<ContentBlock> {
+        // Each command keeps at most `shell.attach_max_chars` characters. The
+        // output of all the commands of one prompt has at most
+        // `MAX_ATTACHED_CHARS` characters. The newest commands come first.
+        let each = self
+            .settings
+            .shell
+            .attach_max_chars
+            .min(shell::MAX_ATTACHED_CHARS);
+        let mut left = shell::MAX_ATTACHED_CHARS;
+        // A starting session has an empty ID, and it is the visible session.
+        let Some(session) = self.submit_target_mut(session) else {
+            return Vec::new();
+        };
+        let mut blocks: Vec<ContentBlock> = std::mem::take(&mut session.shell_chips)
+            .into_iter()
+            .rev()
+            .filter_map(|id| session.shell_command(id))
+            .map(|command| {
+                let size = command.output.plain_text().chars().count() as u64;
+                let share = each.min(size).min(left);
+                left -= share;
+                ContentBlock::Text(command.prompt_text(share))
+            })
+            .collect();
+        blocks.reverse();
+        blocks
+    }
+
+    /// The shell chips of the visible session, the oldest first, as
+    /// `[Shell: <command>]`. A command line of more than 30 characters shows
+    /// as its first 30 characters and an ellipsis.
+    pub fn shell_chips(&self) -> Vec<String> {
+        let Some(session) = self.visible() else {
+            return Vec::new();
+        };
+        let ellipsis = if self.settings.ui.ascii {
+            "..."
+        } else {
+            "\u{2026}"
+        };
+        session
+            .shell_chips
+            .iter()
+            .filter_map(|id| session.shell_command(*id))
+            .map(|command| {
+                let line = safe_text(command.first_line());
+                let text = if line.chars().count() > 30 {
+                    format!("{}{ellipsis}", line.chars().take(30).collect::<String>())
+                } else {
+                    line
+                };
+                format!("[Shell: {text}]")
+            })
+            .collect()
+    }
+
+    /// Take the requests for the host about `!` commands.
+    pub fn take_shell_requests(&mut self) -> Vec<ShellRequest> {
+        std::mem::take(&mut self.shell_requests)
     }
 
     fn kill(&mut self, killed: Option<Fragment>) {
@@ -2753,7 +3036,15 @@ impl State {
             return;
         }
         let history = std::mem::take(&mut self.history);
-        self.edit_composer(|d, width| d.history_up(&history.prompts(), width));
+        let shell = self.composer().shell_mode();
+        self.edit_composer(|d, width| {
+            let entries = if shell {
+                history.shells()
+            } else {
+                history.prompts()
+            };
+            d.history_up(&entries, width);
+        });
         self.history = history;
     }
 
@@ -2764,7 +3055,15 @@ impl State {
             return;
         }
         let history = std::mem::take(&mut self.history);
-        self.edit_composer(|d, _| d.history_down(&history.prompts()));
+        let shell = self.composer().shell_mode();
+        self.edit_composer(|d, _| {
+            let entries = if shell {
+                history.shells()
+            } else {
+                history.prompts()
+            };
+            d.history_down(&entries);
+        });
         self.history = history;
     }
 
@@ -2802,8 +3101,12 @@ impl State {
     /// The texts of the entries that match the query, the newest first.
     fn search_entries(&self) -> Vec<String> {
         let query = self.search.query.to_lowercase();
-        self.history
-            .prompts()
+        let entries = if self.composer().shell_mode() {
+            self.history.shells()
+        } else {
+            self.history.prompts()
+        };
+        entries
             .into_iter()
             .filter(|text| text.to_lowercase().contains(&query))
             .map(str::to_owned)
@@ -2843,13 +3146,21 @@ impl State {
     /// of now. The submit path calls it for each draft that it takes.
     /// Return whether the history took the entry.
     pub fn add_history(&mut self, text: &str) -> bool {
+        self.add_history_of_kind(composer::KIND_PROMPT, text)
+    }
+
+    fn add_history_of_kind(&mut self, kind: &str, text: &str) -> bool {
         let cwd = self
             .visible()
             .and_then(|session| session.cwd.clone())
             .or_else(|| std::env::current_dir().ok())
             .map(|path| safe_text(&path.to_string_lossy()))
             .unwrap_or_default();
-        let entry = HistoryEntry::prompt(text, &cwd, SystemTime::now());
+        let entry = if kind == composer::KIND_SHELL {
+            HistoryEntry::shell(text, &cwd, SystemTime::now())
+        } else {
+            HistoryEntry::prompt(text, &cwd, SystemTime::now())
+        };
         let added = self.history.add(entry);
         self.history_dirty |= added;
         added
@@ -2869,6 +3180,9 @@ impl State {
     /// The prompt suggestion that the composer shows: the text of the first
     /// usable suggestion of the visible session.
     pub fn suggestion(&self) -> Option<String> {
+        if self.composer().shell_mode() {
+            return None;
+        }
         // The placeholder shows a suggestion only while the agent is connected.
         if !matches!(self.connection, Connection::Connected { .. }) {
             return None;
@@ -2970,8 +3284,18 @@ impl State {
             }
             return;
         }
-        if self.composer().is_empty() {
+        if let Some(id) = self.visible().and_then(|s| s.running_shell()).map(|c| c.id) {
+            self.interrupt_shell(id);
+            return;
+        }
+        let shell = self.composer().shell_mode();
+        if self.composer().is_empty() && !shell {
             self.quit_armed = Some(now);
+        } else if shell {
+            let text = self.composer().entry_text();
+            self.add_history_of_kind(composer::KIND_SHELL, &text);
+            self.composer_mut().clear();
+            self.composer_mut().vim_reset();
         } else {
             let (text, _) = composer::remove_invisible(&self.composer().entry_text());
             self.add_history(&text);
@@ -3012,7 +3336,16 @@ impl State {
             .filter(|row| row.spinner)
             .map(|_| self.clock() + SPINNER_FRAME);
         let message = self.footer_since.map(|since| since + FOOTER_MESSAGE_TIME);
-        [quit, status, message].into_iter().flatten().min()
+        let kill = self.shell_kills.values().copied().min();
+        // The spinner of a `!` command changes on time.
+        let command = self
+            .visible()
+            .filter(|session| session.running_shell().is_some())
+            .map(|_| self.clock() + SPINNER_FRAME);
+        [quit, status, message, kill, command]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether the footer shows `Ctrl+C again to quit`.
@@ -3052,6 +3385,12 @@ impl State {
     /// The placeholder text of the composer, or `None` while the draft is not
     /// empty.
     pub fn placeholder(&self) -> Option<String> {
+        if self.composer().shell_mode() {
+            return self
+                .composer()
+                .is_empty()
+                .then(|| SHELL_PLACEHOLDER.to_owned());
+        }
         self.composer().is_empty().then(|| match &self.connection {
             Connection::Connected { .. } => self
                 .suggestion()
@@ -3892,6 +4231,8 @@ impl State {
 
     fn transcript_render_options(&self, width: u16) -> transcript::style::RenderOptions {
         transcript::style::RenderOptions {
+            tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)
+                .unwrap_or(5),
             width: transcript::effective_text_width(width, self.settings.ui.max_width),
             ascii: self.settings.ui.ascii,
             syntax_highlight: self.settings.transcript.syntax_highlight,
@@ -4125,7 +4466,9 @@ fn registered(id: &str) -> &'static Action {
 /// Whether a live session still works: it is not idle, or it has a queued
 /// prompt.
 fn works(session: &Session) -> bool {
-    session.activity() != Activity::Idle || !session.queue.is_empty()
+    session.activity() != Activity::Idle
+        || !session.queue.is_empty()
+        || session.running_shell().is_some()
 }
 
 /// The footer message when the stash cannot take a draft.

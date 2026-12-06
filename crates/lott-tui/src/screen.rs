@@ -59,7 +59,7 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 
     match state.visible() {
         Some(session) if !session.is_starting() => {
-            draw_transcript(state, regions.transcript, frame);
+            draw_transcript(state, regions.transcript, frame, now);
         }
         _ => {
             frame.render_widget(
@@ -184,14 +184,38 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     // The role `mode_other` shows while a mode name shows. The label gives the
     // state without the colour.
     let mode_shown = state.visible().and_then(composer::mode_label).is_some();
-    if mode_shown && state.settings().ui.colors != Colors::None {
-        block = block.border_style(Style::new().magenta());
+    if state.settings().ui.colors != Colors::None {
+        if state.composer().shell_mode() {
+            // The colour role `shell`.
+            block = block.border_style(Style::new().magenta());
+        } else if mode_shown {
+            block = block.border_style(Style::new().magenta());
+        }
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
+    // The shell chips are rows of their own above the text of the draft.
+    let chips = state.shell_chips();
+    let chip_rows = chips.len().min(usize::from(inner.height) - 1);
+    let first_chip = chips.len() - chip_rows;
+    let chip_lines: Vec<Line> = chips[first_chip..]
+        .iter()
+        .map(|chip| Line::from(chip.clone()).magenta())
+        .collect();
+    let chip_height = u16::try_from(chip_rows).unwrap_or(0);
+    frame.render_widget(
+        Text::from(chip_lines),
+        Rect::new(inner.x, inner.y, inner.width, chip_height),
+    );
+    let inner = Rect::new(
+        inner.x,
+        inner.y + chip_height,
+        inner.width,
+        inner.height - chip_height,
+    );
 
     let text_width = usize::from(inner.width);
     let visible_rows = usize::from(inner.height);
@@ -774,12 +798,14 @@ fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &
 /// The rows of text of the composer.
 fn text_rows(state: &State, area: Rect) -> u16 {
     let limit = composer::row_limit(state.settings().composer.max_rows, area.height);
-    let rows = if state.composer().is_empty() {
+    let draft_rows = if state.composer().is_empty() {
         1
     } else {
         let width = usize::from(area.width.saturating_sub(2)).max(1);
-        state.composer().layout(width).rows.len().clamp(1, limit)
+        state.composer().layout(width).rows.len()
     };
+    // The rows of the shell chips count as text rows.
+    let rows = (draft_rows + state.shell_chips().len()).clamp(1, limit);
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 

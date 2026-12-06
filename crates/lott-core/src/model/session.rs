@@ -14,10 +14,10 @@ use super::content::{
     TerminalId, ToolCallId,
 };
 use super::field::Field;
+use super::shell::ShellCommand;
 use super::timeline::{
     Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, NoteKind,
-    Notice, SentPrompt, SessionMessage, ShellCommand, Timeline, ToolCall, ToolContent, ToolKind,
-    ToolStatus,
+    Notice, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent, ToolKind, ToolStatus,
 };
 
 /// One conversation with the agent.
@@ -79,6 +79,9 @@ pub struct Session {
     /// drain or pause the queue once the steering reply arrives.
     pub(crate) deferred_turn_end: Option<DeferredTurnEnd>,
     pub draft: Draft,
+    /// The IDs of the ended `!` commands whose shell chips wait in the
+    /// composer, oldest first.
+    pub shell_chips: Vec<u64>,
     pub suggestions: Vec<PromptContent>,
     /// The background work. `None`: the agent did not report it.
     pub background: Option<Vec<BackgroundWork>>,
@@ -199,6 +202,32 @@ impl Session {
         self.newest_item
     }
 
+    /// The `!` command with this ID.
+    pub fn shell_command(&self, id: u64) -> Option<&ShellCommand> {
+        self.timeline.items().iter().find_map(|item| match item {
+            Item::ShellCommand(command) if command.id == id => Some(command),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn shell_command_mut(&mut self, id: u64) -> Option<&mut ShellCommand> {
+        let place = self
+            .timeline
+            .position(|item| matches!(item, Item::ShellCommand(command) if command.id == id))?;
+        match self.timeline.at_mut(place) {
+            Item::ShellCommand(command) => Some(command),
+            _ => None,
+        }
+    }
+
+    /// The `!` command of this session that runs.
+    pub fn running_shell(&self) -> Option<&ShellCommand> {
+        self.timeline.items().iter().find_map(|item| match item {
+            Item::ShellCommand(command) if command.running() => Some(command),
+            _ => None,
+        })
+    }
+
     /// A child session. Its state is unknown until the agent reports one.
     pub(crate) fn child(id: SessionId, parent: SessionId) -> Self {
         let mut session = Session::empty(id, ReportedState::Unknown);
@@ -238,6 +267,7 @@ impl Session {
             send_on_end: false,
             deferred_turn_end: None,
             draft: Draft::default(),
+            shell_chips: Vec::new(),
             suggestions: Vec::new(),
             background: None,
             setup: Setup::Ready,
@@ -572,7 +602,7 @@ impl Session {
                 self.newest_item = Some(place);
             }
             SessionUpdate::ShellCommand(command) => {
-                let place = self.timeline.push(Item::ShellCommand(command));
+                let place = self.timeline.push(Item::ShellCommand(*command));
                 self.newest_item = Some(place);
             }
             // A child session shows no suggestion.
@@ -1326,7 +1356,7 @@ pub enum SessionUpdate {
     },
     Notice(Notice),
     Note(Note),
-    ShellCommand(ShellCommand),
+    ShellCommand(Box<ShellCommand>),
     /// The list replaces the whole list of prompt suggestions.
     Suggestions(Vec<PromptContent>),
     RequestWaiting(PendingRequest),

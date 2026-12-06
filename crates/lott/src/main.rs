@@ -13,12 +13,12 @@ use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
     CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, HistoryEntry, HostPort, IndexEvent,
     IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome, RegistryStatus,
-    Settings, State, StatusContext, WireTap,
+    Settings, ShellEvent, State, StatusContext, WireTap,
 };
 use lott_host::{
-    Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, build_file_index, has_ssh,
-    in_tmux, inspect_pasted_path, program_identity, read_clipboard_image, read_directory_at_limit,
-    resolve_mention_target, write_native_clipboard,
+    Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, ShellRunner, build_file_index,
+    has_ssh, in_tmux, inspect_pasted_path, program_identity, read_clipboard_image,
+    read_directory_at_limit, resolve_mention_target, write_native_clipboard,
 };
 use lott_tui::CopyOutcome;
 
@@ -30,6 +30,7 @@ struct ProcessHost {
     log_file: SharedLogFile,
     env: Environment,
     catalog: Option<Arc<Catalog>>,
+    shell: ShellRunner,
 }
 
 impl HostPort for ProcessHost {
@@ -84,6 +85,28 @@ impl lott_tui::Host for ProcessHost {
 
     fn in_tmux(&self) -> bool {
         in_tmux(&self.env)
+    }
+
+    fn start_shell(
+        &self,
+        id: u64,
+        command: &str,
+        directory: &Path,
+        emit: Box<dyn Fn(ShellEvent) + Send + Sync>,
+    ) {
+        self.shell.start(id, command, directory, emit);
+    }
+
+    fn interrupt_shell(&self, id: u64) {
+        self.shell.interrupt(id);
+    }
+
+    fn kill_shell(&self, id: u64) {
+        self.shell.kill(id);
+    }
+
+    fn kill_shells(&self) {
+        self.shell.kill_all();
     }
 
     fn request_index(&self, request: IndexRequest, emit: Box<dyn Fn(IndexEvent) + Send>) {
@@ -288,6 +311,7 @@ fn main() -> ExitCode {
         host,
         config: loaded.config,
         log_file,
+        shell: ShellRunner::new(&env),
         env,
         catalog,
     };

@@ -8,6 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The kind of an entry that a sent prompt makes.
 pub const KIND_PROMPT: &str = "prompt";
 
+/// The kind of an entry that a `!` command makes.
+pub const KIND_SHELL: &str = "shell";
+
 /// One entry of the history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -22,8 +25,17 @@ pub struct HistoryEntry {
 impl HistoryEntry {
     /// A prompt entry for `text`, with the time `time`.
     pub fn prompt(text: &str, cwd: &str, time: SystemTime) -> Self {
+        Self::of_kind(KIND_PROMPT, text, cwd, time)
+    }
+
+    /// An entry of a `!` command.
+    pub fn shell(text: &str, cwd: &str, time: SystemTime) -> Self {
+        Self::of_kind(KIND_SHELL, text, cwd, time)
+    }
+
+    fn of_kind(kind: &str, text: &str, cwd: &str, time: SystemTime) -> Self {
         HistoryEntry {
-            kind: KIND_PROMPT.to_owned(),
+            kind: kind.to_owned(),
             text: text.to_owned(),
             cwd: cwd.to_owned(),
             time: rfc3339_utc(time),
@@ -85,10 +97,19 @@ impl History {
 
     /// The texts of the entries of the kind `prompt`, the newest first.
     pub fn prompts(&self) -> Vec<&str> {
+        self.of_kind(KIND_PROMPT)
+    }
+
+    /// The texts of the entries of the kind `shell`, the newest first.
+    pub fn shells(&self) -> Vec<&str> {
+        self.of_kind(KIND_SHELL)
+    }
+
+    fn of_kind(&self, kind: &str) -> Vec<&str> {
         self.entries
             .iter()
             .rev()
-            .filter(|entry| entry.kind == KIND_PROMPT)
+            .filter(|entry| entry.kind == kind)
             .map(|entry| entry.text.as_str())
             .collect()
     }

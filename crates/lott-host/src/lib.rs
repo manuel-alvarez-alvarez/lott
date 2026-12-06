@@ -17,6 +17,7 @@ mod log;
 mod parse;
 mod registry;
 mod registry_index;
+mod shell;
 
 pub use catalog::{program_identity, resolve_program};
 pub use clipboard::{
@@ -84,3 +85,4 @@ impl HostPort for Host {
     }
 }
 pub use log::{LogFile, SharedLogFile, resolve_log_path};
+pub use shell::{DEFAULT_SHELL, ShellRunner};

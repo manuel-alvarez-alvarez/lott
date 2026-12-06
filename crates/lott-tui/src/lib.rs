@@ -23,7 +23,7 @@ use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
     AgentCommand, AgentLink, AgentPort, CatalogPort, ClipboardImageOutcome, Event, Exit, HostPort,
     IndexEvent, IndexRequest, InstallHandle, MentionResolution, MentionTarget, ModelCommand, Note,
-    PastedPathOutcome, ResolvedPrompt, Settings, State,
+    PastedPathOutcome, ResolvedPrompt, Settings, ShellEvent, ShellRequest, State,
 };
 use lott_core::{EditorOutcome, StatusContext};
 use ratatui::backend::{Backend, ClearType};
@@ -93,6 +93,31 @@ pub trait Host: HostPort {
         }
     }
 
+    /// Start the `!` command `id` in `directory`, as `<shell> -c <command>`.
+    /// Report its output and its end through `emit`. The default host has no
+    /// shell, so the command does not start.
+    fn start_shell(
+        &self,
+        id: u64,
+        _command: &str,
+        _directory: &Path,
+        emit: Box<dyn Fn(ShellEvent) + Send + Sync>,
+    ) {
+        emit(ShellEvent::NotStarted {
+            id,
+            error: "No shell".to_owned(),
+        });
+    }
+
+    /// Send `SIGINT` to the process group of the command `id`.
+    fn interrupt_shell(&self, _id: u64) {}
+
+    /// Send `SIGKILL` to the process group of the command `id`.
+    fn kill_shell(&self, _id: u64) {}
+
+    /// Send `SIGKILL` to the process group of each command that runs.
+    fn kill_shells(&self) {}
+
     /// Resolve one mention chip on disk at submit time.
     fn resolve_mention(
         &self,
@@ -144,6 +169,9 @@ pub fn run(
                 .ok_or_else(|| io::Error::other("the signal did not end the run"))
         })
     });
+    // Each command that runs ends with the program. This applies to each exit
+    // that restored the terminal.
+    host.kill_shells();
     // The terminal is back. The stop of the agent can take some time.
     if let Some(connection) = connection {
         connection.stop();
@@ -364,6 +392,27 @@ fn drive(
             host.read_clipboard_image(Box::new(move |outcome| {
                 let _ = tx.send(Ok(Some(Event::ClipboardImage(outcome))));
             }));
+        }
+        for request in state.take_shell_requests() {
+            match request {
+                ShellRequest::Start {
+                    id,
+                    command,
+                    directory,
+                } => {
+                    let tx = connection.sender.clone();
+                    host.start_shell(
+                        id,
+                        &command,
+                        &directory,
+                        Box::new(move |event| {
+                            let _ = tx.send(Ok(Some(Event::Shell(event))));
+                        }),
+                    );
+                }
+                ShellRequest::Interrupt(id) => host.interrupt_shell(id),
+                ShellRequest::Kill(id) => host.kill_shell(id),
+            }
         }
         if state.take_history_dirty() {
             host.save_history(state.history().entries());
