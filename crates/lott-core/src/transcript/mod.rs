@@ -609,7 +609,7 @@ fn render_scrolled(
     let mut top_item_idx = first_item;
     let mut user_first_row_lookup: Option<usize> = None;
 
-    for idx in first_item..items.len() {
+    for (idx, item) in items.iter().enumerate().skip(first_item) {
         let count = cache.items[idx].row_offsets.len();
         if count == 0 {
             continue;
@@ -632,7 +632,6 @@ fn render_scrolled(
             rows.push(TranscriptRow::empty());
         }
 
-        let item = &items[idx];
         let streaming = running
             && newest == Some(idx)
             && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
