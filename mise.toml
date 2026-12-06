@@ -1,0 +1,3 @@
+# Outside tools that `just check` needs. `rust-toolchain.toml` pins Rust.
+[tools]
+just = "1.59.0"
