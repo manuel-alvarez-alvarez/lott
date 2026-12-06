@@ -14,7 +14,7 @@ pub mod settings;
 pub use action::{Action, Context};
 pub use agent::{
     AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
-    ProcessEnd, USAGE, safe_text,
+    ProcessEnd, safe_text,
 };
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};

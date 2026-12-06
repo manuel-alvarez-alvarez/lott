@@ -17,25 +17,6 @@ pub struct AgentCommand {
     pub args: Vec<OsString>,
 }
 
-/// The usage of the command line.
-pub const USAGE: &str = "usage: lott -- <program> [<argument>...]";
-
-impl AgentCommand {
-    /// Read the agent command from the arguments of `lott`, without the name
-    /// of `lott`. The arguments must be `--`, the program and its arguments.
-    pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Option<Self> {
-        let mut args = args.into_iter();
-        if args.next()? != "--" {
-            return None;
-        }
-        let program = args.next()?;
-        Some(AgentCommand {
-            program,
-            args: args.collect(),
-        })
-    }
-}
-
 /// The port to an agent.
 pub trait AgentPort {
     /// Start the agent and its handshake, and return at once.

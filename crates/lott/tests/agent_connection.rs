@@ -15,40 +15,19 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{ENTER_ALTERNATE_SCREEN, Terminal};
+use common::Terminal;
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 const CTRL_C: &[u8] = b"\x03";
-const USAGE: &str = "lott -- <program> [<argument>...]";
 
 fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
     let tests: &[(&str, fn())] = &[
-        (
-            "command_arguments_reach_the_agent_unchanged",
-            command_arguments_reach_the_agent_unchanged,
-        ),
-        (
-            "no_arguments_give_the_usage_and_status_2",
-            no_arguments_give_the_usage_and_status_2,
-        ),
-        (
-            "nothing_after_the_separator_gives_the_usage",
-            nothing_after_the_separator_gives_the_usage,
-        ),
-        (
-            "an_argument_before_the_separator_starts_no_agent",
-            an_argument_before_the_separator_starts_no_agent,
-        ),
-        (
-            "the_usage_comes_also_with_output_on_a_pipe",
-            the_usage_comes_also_with_output_on_a_pipe,
-        ),
         (
             "output_on_a_pipe_starts_no_agent",
             output_on_a_pipe_starts_no_agent,
@@ -327,70 +306,6 @@ fn write(line: impl Into<String>) -> Step {
 
 fn connected_agent() -> Value {
     initialize_result(Some("fake"), Some("Fake Agent"))
-}
-
-// Scenario: agent-connection > Agent command > Command with arguments
-fn command_arguments_reach_the_agent_unchanged() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
-
-    let args = ["--", "fake-agent", "--flag", "two words", "$HOME"];
-    let mut terminal = fixture.lott(&args.map(OsStr::new));
-
-    fixture.wait_for_lines("start.jsonl", 1);
-    assert_eq!(
-        fixture.records("start.jsonl")[0].args,
-        ["--flag", "two words", "$HOME"]
-    );
-    quit(&mut terminal);
-}
-
-/// Run `lott` with `args` in a terminal. Check the usage, the status 2 and
-/// the unchanged terminal.
-fn assert_usage_in_a_terminal(args: &[&str]) {
-    let fixture = Fixture::new(Script::new());
-    let mut terminal = fixture.lott_without_wait(&args.iter().map(OsStr::new).collect::<Vec<_>>());
-
-    let status = terminal.wait_for_exit();
-
-    assert_eq!(status.exit_code(), 2);
-    terminal.wait_until("the usage appears", |terminal| {
-        terminal.output().contains(USAGE)
-    });
-    assert!(!terminal.output().contains(ENTER_ALTERNATE_SCREEN));
-    assert!(!terminal.input_mode_changed());
-}
-
-// Scenario: agent-connection > Command line error > No arguments
-fn no_arguments_give_the_usage_and_status_2() {
-    assert_usage_in_a_terminal(&[]);
-}
-
-// Scenario: agent-connection > Command line error > Nothing after the separator
-fn nothing_after_the_separator_gives_the_usage() {
-    assert_usage_in_a_terminal(&["--"]);
-}
-
-// Scenario: agent-connection > Command line error > Argument before the separator
-fn an_argument_before_the_separator_starts_no_agent() {
-    assert_usage_in_a_terminal(&["--unknown", "--", "fake-agent"]);
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
-
-    let mut terminal =
-        fixture.lott_without_wait(&["--unknown", "--", "fake-agent"].map(OsStr::new));
-
-    assert_eq!(terminal.wait_for_exit().exit_code(), 2);
-    thread::sleep(Duration::from_millis(300));
-    assert!(fixture.records("start.jsonl").is_empty());
-}
-
-// Scenario: agent-connection > Command line error > No agent command and output on a pipe
-fn the_usage_comes_also_with_output_on_a_pipe() {
-    let fixture = Fixture::new(Script::new());
-
-    let output = fixture.lott_on_a_pipe(&[]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains(USAGE));
 }
 
 // Scenario: agent-connection > No agent without a terminal > Output goes to a pipe

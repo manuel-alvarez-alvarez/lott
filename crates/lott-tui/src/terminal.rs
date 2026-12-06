@@ -13,7 +13,12 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::{DefaultTerminal, Terminal};
 
-pub(crate) fn require_terminal() -> io::Result<()> {
+/// Check that standard input and standard output are terminals.
+///
+/// # Errors
+///
+/// Fails when standard input or standard output is not a terminal.
+pub fn require_terminal() -> io::Result<()> {
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         Ok(())
     } else {

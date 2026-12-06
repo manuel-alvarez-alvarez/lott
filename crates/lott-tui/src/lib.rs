@@ -16,7 +16,7 @@ use ratatui::DefaultTerminal;
 
 pub use keys::key_of;
 pub use screen::view;
-pub use terminal::with_terminal;
+pub use terminal::{require_terminal, with_terminal};
 
 /// Take the terminal, connect to the agent and run the user interface until
 /// an event ends it. Stop the agent before the return.

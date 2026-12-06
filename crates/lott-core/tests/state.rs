@@ -1,8 +1,6 @@
-use std::ffi::OsString;
-
 use lott_core::{
-    AgentCommand, AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, KeyCode,
-    Modifiers, ProcessEnd, Signal, State,
+    AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, KeyCode, Modifiers,
+    ProcessEnd, Signal, State,
 };
 
 fn after(events: impl IntoIterator<Item = Event>) -> Option<Exit> {
@@ -127,32 +125,6 @@ fn the_state_holds_no_control_character_of_the_error_output() {
         panic!("the connection failed");
     };
     assert!(!failure.error_output[0].contains(char::is_control));
-}
-
-#[test]
-fn the_command_line_names_the_agent_after_the_separator() {
-    let args = ["--", "fake-agent", "--flag", "two words"].map(OsString::from);
-
-    let command = AgentCommand::from_args(args).expect("a valid command line");
-
-    assert_eq!(command.program, "fake-agent");
-    assert_eq!(command.args, ["--flag", "two words"]);
-}
-
-#[test]
-fn the_command_line_without_an_agent_is_refused() {
-    for args in [
-        &[][..],
-        &["--"],
-        &["--unknown", "--", "fake-agent"],
-        &["fake-agent"],
-    ] {
-        assert_eq!(
-            AgentCommand::from_args(args.iter().map(OsString::from)),
-            None,
-            "{args:?}"
-        );
-    }
 }
 
 #[test]

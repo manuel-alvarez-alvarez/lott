@@ -24,6 +24,11 @@ vt100 = "0.18"
 name = "agent_connection"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "command_line"
+harness = false
+
 # This test has its own `main`, because it crashes a process that owns a terminal.
 [[test]]
 name = "crash"
