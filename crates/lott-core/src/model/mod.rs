@@ -365,3 +365,13 @@ impl Sessions {
             .apply(&mut session.additional_directories);
     }
 }
+
+/// The text of a token count: an integer under 1000, then thousands with
+/// `k`, then millions with `M`. The decimal digit rounds down.
+pub fn token_count(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}.{}k", count / 1_000, count % 1_000 / 100),
+        _ => format!("{}.{}M", count / 1_000_000, count % 1_000_000 / 100_000),
+    }
+}

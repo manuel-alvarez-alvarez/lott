@@ -48,6 +48,8 @@ pub struct Session {
     pub commands: Vec<AdvertisedCommand>,
     pub context: Option<ContextUse>,
     pub cost: Option<Cost>,
+    /// The token use of the last turn that had a token report.
+    pub last_usage: Option<TokenUse>,
     pub terminals: HashMap<TerminalId, Terminal>,
     /// The permission requests and the questions that wait for the user.
     pub requests: Vec<PendingRequest>,
@@ -151,6 +153,7 @@ impl Session {
             commands: Vec::new(),
             context: None,
             cost: None,
+            last_usage: None,
             terminals: HashMap::new(),
             requests: Vec::new(),
             queue: Vec::new(),
@@ -362,6 +365,7 @@ impl Session {
             SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
             SessionUpdate::QuestionComplete(id) => complete_question(&mut self.requests, &id),
             SessionUpdate::TurnUsage(usage) => {
+                self.last_usage = Some(usage);
                 if self.reported != ReportedState::Idle {
                     self.turn_usage = Some(usage);
                 } else if let Some(turn) = &mut self.last_turn {

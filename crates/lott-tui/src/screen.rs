@@ -19,6 +19,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::time::Instant;
 
+use crate::footer;
 use crate::layout::{LiveArea, Regions};
 
 /// The version of `lott`.
@@ -104,13 +105,7 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
     if let Some(list) = state.slash_list() {
         draw_slash_list(state, &list, regions.composer, frame);
     }
-    // The status line task draws the rest of the footer.
-    if state.quit_hint() {
-        frame.render_widget(Line::from(QUIT_HINT), regions.footer);
-    } else if let Some(message) = state.footer_message() {
-        let text = truncate_to_width(message, usize::from(regions.footer.width));
-        frame.render_widget(Line::from(text), regions.footer);
-    }
+    frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place

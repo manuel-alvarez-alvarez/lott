@@ -818,13 +818,16 @@ fn agent_writes_while_lott_is_stopped() {
     let go = env.path("agent.go");
     let alive = env.path("agent.alive");
     let written = env.path("agent.written");
+    let request = env.path("agent.request");
     // While `lott` is stopped, the agent stays running, writes three chunks
     // (two JSON-RPC notifications + handshake response) in order, and stays alive.
     let script = Script::new()
         .then(Step::Record {
             path: record_path.clone(),
         })
-        .then(Step::Read { save: None })
+        .then(Step::Read {
+            save: Some(request.clone()),
+        })
         .then(Step::WaitForFile { path: go.clone() })
         .then(Step::Touch {
             path: alive.clone(),
@@ -850,6 +853,12 @@ fn agent_writes_while_lott_is_stopped() {
     });
     let rec: Record =
         serde_json::from_str(fs::read_to_string(&record_path).unwrap().trim()).unwrap();
+
+    // `lott` must send its request before it stops: a stopped `lott` sends
+    // nothing, and the agent would wait for the request.
+    terminal.wait_until("agent read the request", |_| {
+        fs::read_to_string(&request).is_ok_and(|text| text.ends_with('\n'))
+    });
 
     // Suspend `lott`.
     terminal.press(CTRL_Z);

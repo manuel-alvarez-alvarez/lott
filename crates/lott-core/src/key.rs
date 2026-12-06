@@ -141,6 +141,25 @@ impl Key {
         self.to_string()
     }
 
+    /// The name of the key for a hint: each part has an upper case first
+    /// letter, `+` is between the parts, and `pageup` is `PageUp`.
+    pub fn hint_label(&self) -> String {
+        self.name()
+            .split('+')
+            .map(|part| match part {
+                "pageup" => "PageUp".to_owned(),
+                "pagedown" => "PageDown".to_owned(),
+                part => {
+                    let mut chars = part.chars();
+                    chars.next().map_or_else(String::new, |first| {
+                        first.to_uppercase().chain(chars).collect()
+                    })
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
     /// Read a key name of the configuration file.
     ///
     /// # Errors

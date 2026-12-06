@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use crate::action::Context;
 
+/// How long a footer message replaces the hints.
+pub const FOOTER_MESSAGE_TIME: Duration = Duration::from_secs(5);
+
 /// The time in which a second `app.cancel_or_quit` quits.
 pub const SECOND_CTRL_C: Duration = Duration::from_secs(2);
 

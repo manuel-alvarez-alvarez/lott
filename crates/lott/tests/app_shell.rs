@@ -60,14 +60,14 @@ fn lott_draws_the_screen_again_when_the_terminal_shrinks() {
 
     terminal.resize(60, 20);
 
-    // The composer has rows 17 to 19 and the footer has row 20.
+    // The composer has rows 17 to 19 and the footer has row 20, with the hints.
     terminal.wait_until("lott draws for 60x20", |terminal| {
         let screen = screen_of(terminal.output_since(seen).as_bytes(), 60, 20);
         let rows: Vec<String> = screen.rows(0, 60).collect();
         rows[16].starts_with('┌')
             && rows[16].ends_with('┐')
             && rows[18].starts_with('└')
-            && rows[19].trim().is_empty()
+            && rows[19].starts_with("? help")
     });
     // The parser of a 60-column screen keeps no wider row.
     let new_output = &terminal.output().into_bytes()[seen..];
@@ -99,7 +99,7 @@ fn one_ctrl_c_shows_the_hint_and_does_not_quit() {
 
     assert!(terminal.is_running());
     // The hint ends with the 2 seconds of the second `Ctrl+C`.
-    assert_eq!(footer(&terminal), "");
+    assert_eq!(footer(&terminal), "? help · / commands · @ files");
     terminal.press(QUIT);
     terminal.wait_for_exit();
 }

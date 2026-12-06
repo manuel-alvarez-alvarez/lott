@@ -198,7 +198,7 @@ fn the_live_area_of_a_busy_session_shows_the_status_row_above_the_composer() {
     "┌──────────────────────────────────────┐"
     "│Connecting                            │"
     "└──────────────────────────────────────┘"
-    "                                        "
+    "Enter queue · Ctrl+X: interrupt and send"
     "#);
 }
 
@@ -249,7 +249,7 @@ fn the_quit_confirmation_shows_the_count_of_the_sessions_that_work() {
     "│Quit? Sessions that still work: 1     │"
     "│y: quit  n: stay                      │"
     "└──────────────────────────────────────┘"
-    "                                        "
+    "                              2 sessions"
     "#);
 }
 

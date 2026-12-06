@@ -4,6 +4,7 @@
 //! [`view`] draws the state.
 
 mod decoder;
+mod footer;
 mod input;
 mod keys;
 mod layout;

@@ -44,7 +44,7 @@ use model::{
     ReportedState, Session, SessionEvent, SessionId, SessionUpdate, Sessions, StateReport,
 };
 pub use settings::{Note, NoteLevel, Settings};
-use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
+use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
@@ -187,6 +187,8 @@ pub struct State {
     previous_yank: Option<Yank>,
     /// The footer message of the last action.
     footer_message: Option<String>,
+    /// The time when the footer message appeared.
+    footer_since: Option<Instant>,
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
     protocol_log: ProtocolLog,
@@ -311,6 +313,7 @@ impl State {
         let notes = notes
             .into_iter()
             .chain(key_notes)
+            .chain(settings::footer_notes(&settings.footer))
             .map(|note| Note {
                 text: safe_text(&note.text),
                 ..note
@@ -336,6 +339,7 @@ impl State {
         if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Run(_)) {
             self.previous_yank = self.yank.take();
             self.footer_message = None;
+            self.footer_since = None;
         }
         match event {
             Event::Key(key)
@@ -421,6 +425,13 @@ impl State {
                     .is_some_and(|armed| now >= armed + SECOND_CTRL_C)
                 {
                     self.quit_armed = None;
+                }
+                if self
+                    .footer_since
+                    .is_some_and(|since| now >= since + FOOTER_MESSAGE_TIME)
+                {
+                    self.footer_message = None;
+                    self.footer_since = None;
                 }
             }
             Event::Signal(signal) => self.end(Exit::Signal(signal)),
@@ -520,7 +531,7 @@ impl State {
             self.draft = failed.draft;
             self.setup_failure = (!login).then_some(text);
         } else if !login {
-            self.footer_message = Some(format!("Session failed: {text}"));
+            self.say(format!("Session failed: {text}"));
         }
     }
 
@@ -1142,7 +1153,7 @@ impl State {
             }
             "prompt.stash" => {
                 if self.edit_composer(|d, _| d.stash()) == StashOutcome::Full {
-                    self.footer_message = Some(STASH_FULL.to_owned());
+                    self.say(STASH_FULL.to_owned());
                 }
             }
             "prompt.history_search" => {
@@ -1151,7 +1162,7 @@ impl State {
             }
             "prompt.expand_paste" => {
                 if !self.edit_composer(|d, _| d.expand_paste()) {
-                    self.footer_message = Some("No pasted text at the cursor".to_owned());
+                    self.say("No pasted text at the cursor".to_owned());
                 }
             }
             "prompt.accept_suggestion" => {
@@ -1206,7 +1217,7 @@ impl State {
             } else {
                 "characters"
             };
-            self.footer_message = Some(format!("Removed {removed} invisible {noun}"));
+            self.say(format!("Removed {removed} invisible {noun}"));
         }
         self.add_history(&text);
         if let Some(visible) = self.sessions.visible_mut() {
@@ -1394,7 +1405,7 @@ impl State {
                 if self.edit_composer(|d, _| d.use_history_entry(&text)) {
                     self.close_overlay();
                 } else {
-                    self.footer_message = Some(STASH_FULL.to_owned());
+                    self.say(STASH_FULL.to_owned());
                 }
             }
             _ => {}
@@ -1505,12 +1516,12 @@ impl State {
             EditorOutcome::Saved(bytes) => {
                 match String::from_utf8(bytes) {
                     Ok(content) => self.edit_composer(|d, _| d.apply_editor_text(&content)),
-                    Err(_) => self.footer_message = Some("The file is not UTF-8 text".to_owned()),
+                    Err(_) => self.say("The file is not UTF-8 text".to_owned()),
                 }
                 return;
             }
         };
-        self.footer_message = Some(message);
+        self.say(message);
     }
 
     fn composer_text_width(&self) -> usize {
@@ -1613,7 +1624,8 @@ impl State {
             .status_row(self.clock())
             .filter(|row| row.spinner)
             .map(|_| self.clock() + SPINNER_FRAME);
-        [quit, status].into_iter().flatten().min()
+        let message = self.footer_since.map(|since| since + FOOTER_MESSAGE_TIME);
+        [quit, status, message].into_iter().flatten().min()
     }
 
     /// Whether the footer shows `Ctrl+C again to quit`.
@@ -1760,7 +1772,14 @@ impl State {
 
     /// Set the transient footer message.
     pub fn set_footer_message(&mut self, message: impl Into<String>) {
-        self.footer_message = Some(safe_text(&message.into()));
+        self.say(message.into());
+    }
+
+    /// Show `message` in the footer for [`FOOTER_MESSAGE_TIME`]. A new
+    /// message replaces the old one and starts the time again.
+    fn say(&mut self, message: String) {
+        self.footer_message = Some(safe_text(&message));
+        self.footer_since = Some(self.now.unwrap_or_else(Instant::now));
     }
 
     /// Take a pending clipboard copy request, if any.
@@ -1781,13 +1800,19 @@ impl State {
         log_fault: Option<String>,
     ) {
         let (keymap, key_notes) = Keymap::new(&settings.keys);
+        let footer_notes = settings::footer_notes(&settings.footer);
         self.settings = settings;
         self.keymap = keymap;
-        self.notes
-            .extend(notes.into_iter().chain(key_notes).map(|note| Note {
-                text: safe_text(&note.text),
-                ..note
-            }));
+        self.notes.extend(
+            notes
+                .into_iter()
+                .chain(key_notes)
+                .chain(footer_notes)
+                .map(|note| Note {
+                    text: safe_text(&note.text),
+                    ..note
+                }),
+        );
         if let Some(fault) = log_fault {
             self.note_log_file_fault(fault);
         }
@@ -1837,7 +1862,7 @@ impl State {
                             self.footer_message = None;
                         }
                     } else {
-                        self.footer_message = Some("No match".to_owned());
+                        self.say("No match".to_owned());
                     }
                 }
             }
@@ -1848,7 +1873,7 @@ impl State {
                             self.footer_message = None;
                         }
                     } else {
-                        self.footer_message = Some("No match".to_owned());
+                        self.say("No match".to_owned());
                     }
                 }
             }
@@ -1882,7 +1907,7 @@ impl State {
                     }
                     Ok(false) => {}
                     Err(()) => {
-                        self.footer_message = Some("No match".to_owned());
+                        self.say("No match".to_owned());
                     }
                 }
             }

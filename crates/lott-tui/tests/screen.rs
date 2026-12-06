@@ -33,7 +33,7 @@ fn the_first_screen_shows_the_name_and_the_version() {
     "┌────────────────────────────┐"
     "│Connecting                  │"
     "└────────────────────────────┘"
-    "                              "
+    "? help · / commands · @ files "
     "#);
 }
 
@@ -54,7 +54,7 @@ fn a_connected_agent_shows_its_name_and_the_session_start() {
     "┌──────────────────────────────────────┐"
     "│Ask Fake Agent                        │"
     "└──────────────────────────────────────┘"
-    "                                        "
+    "? help · / commands · @ files           "
     "#);
 }
 
@@ -75,7 +75,7 @@ fn a_failure_shows_its_cause_and_the_error_output() {
     "┌──────────────────────────────────────┐"
     "│The agent exited · /restart           │"
     "└──────────────────────────────────────┘"
-    "                                        "
+    "? help · / commands · @ files           "
     "#);
 }
 
@@ -99,6 +99,6 @@ fn the_start_view_shows_each_note_below_the_connection() {
     "┌──────────────────────────────────────┐"
     "│Connecting                            │"
     "└──────────────────────────────────────┘"
-    "                                        "
+    "? help · / commands · @ files           "
     "#);
 }

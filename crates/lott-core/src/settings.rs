@@ -281,6 +281,43 @@ impl Default for Footer {
     }
 }
 
+/// The names of the footer items.
+pub const FOOTER_ITEMS: [&str; 11] = [
+    "agent",
+    "mode",
+    "model",
+    "thought_level",
+    "context",
+    "cost",
+    "sessions",
+    "tokens",
+    "cwd",
+    "session",
+    "protocol",
+];
+
+/// The names of `footer.items` that show, in order: each known name at its
+/// first place only.
+pub fn footer_names(footer: &Footer) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in &footer.items {
+        if FOOTER_ITEMS.contains(&name.as_str()) && !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// A warning note for each name of `footer.items` that is not an item.
+pub fn footer_notes(footer: &Footer) -> Vec<Note> {
+    footer
+        .items
+        .iter()
+        .filter(|name| !FOOTER_ITEMS.contains(&name.as_str()))
+        .map(|name| Note::warning(format!("footer.items: unknown item {name}")))
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NotifyMethod {
     #[default]
