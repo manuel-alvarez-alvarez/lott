@@ -9,8 +9,8 @@ use lott_core::safety::{
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
-    AgentFailure, Connection, HelpView, HistorySearchView, Note, NoteLevel, PaletteView, SlashList,
-    SPINNER_FRAME, State,
+    AgentFailure, Connection, HelpView, HistorySearchView, Note, NoteLevel, PaletteView,
+    SPINNER_FRAME, SlashList, State,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};

@@ -3,17 +3,33 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lott_core::composer::{CursorShape, VimMode};
-use lott_core::model::SessionEvent;
+use lott_core::model::{ReportedState, SessionEvent, SessionUpdate, StateReport};
 use lott_core::shell::{Focus, Overlay};
 use lott_core::{AgentEvent, EditorOutcome, Event, Exit, Key, KeyCode, Settings, State};
 
+/// A vim state with one idle visible session, so that a submit takes the draft.
 fn vim_state() -> State {
     let mut settings = Settings::default();
     settings.composer.vim = true;
-    State::new(settings, Vec::new())
+    let mut state = State::new(settings, Vec::new());
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+    })));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s".into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update: SessionUpdate::State(StateReport {
+            state: ReportedState::Idle,
+            stop_reason: None,
+            background: None,
+        }),
+    })));
+    state
 }
 
 /// A state in normal mode with the draft `text` and the cursor on the byte
