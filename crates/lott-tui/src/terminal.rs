@@ -6,6 +6,7 @@ use std::panic;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use lott_core::composer::CursorShape;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::{DefaultTerminal, Terminal};
@@ -24,6 +25,12 @@ const ENABLE_FOCUS_REPORTING: &[u8] = b"\x1b[?1004h";
 const DISABLE_FOCUS_REPORTING: &[u8] = b"\x1b[?1004l";
 const BEGIN_SYNC_OUTPUT: &[u8] = b"\x1b[?2026h";
 const END_SYNC_OUTPUT: &[u8] = b"\x1b[?2026l";
+/// The steady block cursor: `CSI 2 SP q`.
+const CURSOR_BLOCK: &[u8] = b"\x1b[2 q";
+/// The steady bar cursor: `CSI 6 SP q`.
+const CURSOR_BAR: &[u8] = b"\x1b[6 q";
+/// The default cursor shape of the terminal: `CSI 0 SP q`.
+const CURSOR_DEFAULT: &[u8] = b"\x1b[0 q";
 
 const MODE_RAW: u32 = 1 << 0;
 const MODE_ALTERNATE_SCREEN: u32 = 1 << 1;
@@ -31,6 +38,7 @@ const MODE_EXTENDED_KEYBOARD: u32 = 1 << 2;
 const MODE_BRACKETED_PASTE: u32 = 1 << 3;
 const MODE_FOCUS_REPORTING: u32 = 1 << 4;
 const MODE_SYNC_OPEN: u32 = 1 << 5;
+const MODE_CURSOR_SHAPE: u32 = 1 << 6;
 
 /// Active terminal changes made by this process. `restore` undoes only the
 /// bits that are set, so `lott` never undoes a change that it did not make.
@@ -115,6 +123,49 @@ pub(crate) fn end_sync(out: &mut impl Write) -> io::Result<()> {
     result
 }
 
+/// The cursor shape that `lott` gave the terminal. The `vim-mode`
+/// capability owns the shape.
+#[derive(Debug, Default)]
+pub struct CursorShaper {
+    shown: Option<CursorShape>,
+}
+
+impl CursorShaper {
+    /// Write the sequence of `wanted` when it is not the shape on the
+    /// terminal. `None` gives the terminal its default shape back, when
+    /// `lott` changed it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn update(&mut self, out: &mut impl Write, wanted: Option<CursorShape>) -> io::Result<()> {
+        if wanted == self.shown {
+            return Ok(());
+        }
+        match wanted {
+            Some(shape) => {
+                ACTIVE_MODES.fetch_or(MODE_CURSOR_SHAPE, Ordering::SeqCst);
+                out.write_all(match shape {
+                    CursorShape::Bar => CURSOR_BAR,
+                    CursorShape::Block => CURSOR_BLOCK,
+                })?;
+            }
+            None => {
+                out.write_all(CURSOR_DEFAULT)?;
+                ACTIVE_MODES.fetch_and(!MODE_CURSOR_SHAPE, Ordering::SeqCst);
+            }
+        }
+        self.shown = wanted;
+        out.flush()
+    }
+
+    /// Forget the shape after a restore of the terminal, so that the next
+    /// update writes it again.
+    pub fn forget(&mut self) {
+        self.shown = None;
+    }
+}
+
 /// Restore the terminal, stop `lott` with `SIGTSTP`, and after `SIGCONT` take
 /// the terminal again with the cached `probes` (without probing again).
 pub(crate) fn suspend(
@@ -171,6 +222,9 @@ fn restore() {
     }
     if modes & MODE_FOCUS_REPORTING != 0 {
         let _ = out.write_all(DISABLE_FOCUS_REPORTING);
+    }
+    if modes & MODE_CURSOR_SHAPE != 0 {
+        let _ = out.write_all(CURSOR_DEFAULT);
     }
     if modes & MODE_ALTERNATE_SCREEN != 0 {
         let _ = out.write_all(LEAVE_ALTERNATE_SCREEN);

@@ -13,6 +13,9 @@ pub const KILL_RING_SIZE: usize = 10;
 pub struct Fragment {
     pub(super) text: String,
     pub(super) chips: Vec<(char, Arc<Chip>)>,
+    /// Whether the text is full lines, from a linewise command of the vim
+    /// mode.
+    pub(super) linewise: bool,
 }
 
 /// The newest kills of the run, for all sessions.
@@ -20,6 +23,26 @@ pub struct Fragment {
 pub struct KillRing {
     /// The newest entry first.
     entries: VecDeque<Fragment>,
+}
+
+impl Fragment {
+    /// The text, with each chip as its label.
+    pub fn display_text(&self) -> String {
+        self.text
+            .chars()
+            .map(|c| {
+                self.chips
+                    .iter()
+                    .find(|(chip, _)| *chip == c)
+                    .map_or_else(|| c.to_string(), |(_, chip)| chip.label.clone())
+            })
+            .collect()
+    }
+
+    /// Whether the text is full lines.
+    pub fn is_linewise(&self) -> bool {
+        self.linewise
+    }
 }
 
 impl KillRing {

@@ -28,7 +28,7 @@ pub use keys::key_of;
 pub use layout::{LIVE_ROWS, LiveArea, Regions};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
 pub use screen::{QUIT_HINT, regions, view};
-pub use terminal::{enable_modes, require_terminal, with_terminal};
+pub use terminal::{CursorShaper, enable_modes, require_terminal, with_terminal};
 
 /// Result of a host clipboard write attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,8 +172,10 @@ fn drive(
         rows: size.height,
     });
     let mut painter = Painter::default();
+    let mut shaper = CursorShaper::default();
     loop {
         draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
+        shaper.update(&mut io::stdout().lock(), state.cursor_shape())?;
         match events.next(state.deadline())? {
             Some(Some(event)) => state.update(event),
             Some(None) => {}
@@ -207,9 +209,11 @@ fn drive(
         }
         if state.take_suspend() {
             terminal::suspend(terminal, probes, || control.pause(), || control.resume())?;
+            shaper.forget();
         }
         if let Some(draft) = state.take_editor_request() {
             let outcome = run_editor(terminal, control, probes, host, &draft)?;
+            shaper.forget();
             state.update(Event::Editor(outcome));
         }
         if state.take_history_dirty() {

@@ -15,6 +15,7 @@ pub mod model;
 pub mod safety;
 pub mod settings;
 pub mod shell;
+mod vim_keys;
 
 pub use action::{Action, Context};
 pub use agent::{
@@ -40,6 +41,7 @@ pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
+pub use vim_keys::Register;
 
 /// A signal that asks `lott` to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +303,7 @@ impl State {
             {
                 self.protocol_log_search_key(key, now);
             }
+            Event::Key(key) if self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) => self.run(action, now),
                 Dispatch::Text(text) => {
@@ -349,7 +352,7 @@ impl State {
                     for ch in text.chars().filter(|c| !matches!(c, '\n' | '\r')) {
                         self.protocol_log.search_push(ch);
                     }
-                } else if self.focus() == Focus::Composer {
+                } else if self.focus() == Focus::Composer && !self.vim_paste(&text) {
                     self.quit_armed = None;
                     let lines = self.settings.composer.paste_chip_lines;
                     let chars = self.settings.composer.paste_chip_chars;
@@ -906,6 +909,7 @@ impl State {
     /// it to the history and clear the composer. It sends and queues nothing.
     /// A client command runs its action instead.
     fn submit(&mut self, now: Instant) {
+        self.composer_mut().vim_reset();
         if self.composer().is_empty() {
             self.submitted = Some(String::new());
             return;
@@ -935,10 +939,11 @@ impl State {
     }
 
     /// The labels of the top border of the composer, from the left: the mode
-    /// name, then `stash`.
+    /// name, the vim mode label, then `stash`.
     pub fn border_labels(&self) -> Vec<String> {
         let mut labels = Vec::new();
         labels.extend(self.visible().and_then(composer::mode_label));
+        labels.extend(vim_keys::label(self));
         if self.composer().has_stash() {
             labels.push("stash".to_owned());
         }
@@ -1156,11 +1161,16 @@ impl State {
         let width = self.composer_text_width();
         let visible_rows = self.composer_visible_rows();
         let now = self.now;
+        let vim = self.settings.composer.vim;
         let draft = self.composer_mut();
         if let Some(now) = now {
             draft.set_time(now);
         }
         let result = edit(draft, width);
+        if vim {
+            // An action from outside the vim mode keeps the vim cursor rules.
+            draft.vim_settle();
+        }
         draft.keep_cursor_in_view(width, visible_rows);
         result
     }
@@ -1197,6 +1207,7 @@ impl State {
             let (text, _) = composer::remove_invisible(&self.composer().entry_text());
             self.add_history(&text);
             self.composer_mut().clear();
+            self.composer_mut().vim_reset();
         }
     }
 

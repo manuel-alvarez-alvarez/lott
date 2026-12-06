@@ -1,12 +1,13 @@
 //! The draft, editing actions, wrapping, paste cleaning, chips, undo, history
 //! steps, stash and placeholder of the composer.
 //!
-//! The `composer` capability owns these rules. Later tasks extend [`Draft`]
-//! with attachments and vim mode.
+//! The `composer` capability owns these rules. The `vim-mode` capability
+//! owns the modes, motions and operators of [`vim`].
 
 mod chip;
 mod history;
 mod kill;
+mod vim;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -23,6 +24,8 @@ use crate::safety::{
 pub use chip::{Chip, ChipKind, count_lines, is_chip_char};
 pub use history::{History, HistoryEntry, KIND_PROMPT, rfc3339_utc};
 pub use kill::{Fragment, KILL_RING_SIZE, KillRing};
+pub(crate) use vim::VimReply;
+pub use vim::{CursorShape, VimMode};
 
 /// The display width of one tab character in the composer.
 pub const TAB_WIDTH: usize = 4;
@@ -100,6 +103,11 @@ pub struct Draft {
     now: Option<Instant>,
     nav: Option<Nav>,
     stash: Option<Box<Snapshot>>,
+    /// An open edit group of the vim mode: `Some(true)` after its first
+    /// change. While it is open, each change joins it.
+    hold: Option<bool>,
+    /// The mode and the pending keys of the vim mode.
+    vim: vim::Vim,
 }
 
 /// One visual row produced by wrapping a logical line of a [`Draft`].
@@ -144,7 +152,19 @@ impl DraftLayout {
         let Some(visual) = self.rows.get(row) else {
             return String::new();
         };
-        let slice = &draft.text[visual.start..visual.end];
+        self.display_slice(draft, visual.start, visual.end, options)
+    }
+
+    /// The text to draw for the bytes `start..end` of `draft`, as
+    /// [`DraftLayout::display_row`] tells.
+    pub fn display_slice(
+        &self,
+        draft: &Draft,
+        start: usize,
+        end: usize,
+        options: DisplayOptions,
+    ) -> String {
+        let slice = draft.text.get(start..end).unwrap_or_default();
         let mut out = String::with_capacity(slice.len() + TAB_WIDTH);
         for c in slice.chars() {
             if c == '\t' {
@@ -309,6 +329,7 @@ impl Draft {
         self.redo.clear();
         self.run = None;
         self.nav = None;
+        self.hold = None;
     }
 
     /// Set the time of the event that the state applies.
@@ -335,12 +356,16 @@ impl Draft {
     /// run of `kind`. A change empties the redo list.
     fn begin_edit(&mut self, kind: Option<RunKind>) {
         let now = self.now.unwrap_or_else(Instant::now);
-        let continues = match (self.run, kind) {
-            (Some(run), Some(kind)) => {
+        let continues = match (self.hold, self.run, kind) {
+            (Some(_), _, _) => self.hold == Some(true),
+            (None, Some(run), Some(kind)) => {
                 run.kind == kind && now.saturating_duration_since(run.at) <= GROUP_PAUSE
             }
             _ => false,
         };
+        if self.hold.is_some() {
+            self.hold = Some(true);
+        }
         if !continues {
             let before = self.snapshot();
             self.push_undo(before);
@@ -367,6 +392,7 @@ impl Draft {
     /// Revert the newest edit group.
     pub(crate) fn undo(&mut self) {
         self.run = None;
+        self.reopen_hold();
         if let Some(before) = self.undo.pop_back() {
             self.redo.push(self.snapshot());
             self.restore(before);
@@ -376,10 +402,19 @@ impl Draft {
     /// Apply again the group that the last undo reverted.
     pub(crate) fn redo(&mut self) {
         self.run = None;
+        self.reopen_hold();
         if let Some(after) = self.redo.pop() {
             let current = self.snapshot();
             self.push_undo(current);
             self.restore(after);
+        }
+    }
+
+    /// After an undo or a redo, the next change of an open group starts a new
+    /// edit group.
+    fn reopen_hold(&mut self) {
+        if self.hold.is_some() {
+            self.hold = Some(false);
         }
     }
 
@@ -506,7 +541,11 @@ impl Draft {
             .filter_map(|c| Some((c, Arc::clone(self.chips.get(chip_index(c))?))))
             .filter(|(c, _)| is_chip_char(*c))
             .collect();
-        Fragment { text, chips }
+        Fragment {
+            text,
+            chips,
+            linewise: false,
+        }
     }
 
     /// The text of `fragment` for this draft: each chip is a new chip here.

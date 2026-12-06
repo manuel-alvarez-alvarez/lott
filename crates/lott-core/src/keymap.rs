@@ -87,6 +87,12 @@ impl Keymap {
         lookup(Context::Global).map_or(Dispatch::Unbound, Dispatch::Action)
     }
 
+    /// The action that `key` has in `context` itself, without the text and
+    /// the global keys. The vim mode uses it for its key order.
+    pub fn action_in(&self, context: Context, key: Key) -> Option<&'static Action> {
+        self.contexts[&context].by_key.get(&key).copied()
+    }
+
     /// The keys of the action `id` in `context`, the first key first.
     pub fn keys(&self, context: Context, id: &str) -> &[Key] {
         self.contexts[&context]

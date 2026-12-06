@@ -15,7 +15,7 @@ use lott_core::{
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
-use ratatui::text::{Line, Text};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::layout::{LiveArea, Regions};
@@ -146,8 +146,9 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let layout = draft.layout(text_width);
     let top = layout.scroll_top(draft.scroll_top(), visible_rows);
     let end = (top + visible_rows).min(layout.rows.len());
+    let selection = state.vim_selection();
     let lines: Vec<Line> = (top..end)
-        .map(|row| Line::from(layout.display_row(draft, row, options)))
+        .map(|row| composer_row(&layout, draft, row, selection, options))
         .collect();
     frame.render_widget(Text::from(lines), inner);
 
@@ -170,6 +171,49 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         let y = inner.y + u16::try_from(rel_y).unwrap_or(0);
         frame.set_cursor_position(Position::new(x, y));
     }
+}
+
+/// The line of the visual `row` of the draft, with the part in the vim
+/// selection in reverse video. The colour roles of the selection come with
+/// the `themes` capability.
+fn composer_row(
+    layout: &composer::DraftLayout,
+    draft: &lott_core::Draft,
+    row: usize,
+    selection: Option<(usize, usize)>,
+    options: DisplayOptions,
+) -> Line<'static> {
+    let Some(visual) = layout.rows.get(row).copied() else {
+        return Line::default();
+    };
+    let Some((start, end)) = selection.filter(|(s, e)| *s <= visual.end && *e > visual.start)
+    else {
+        return Line::from(layout.display_row(draft, row, options));
+    };
+    let selected = Style::new().reversed();
+    let (a, b) = (start.max(visual.start), end.min(visual.end));
+    let mut spans = vec![Span::raw(layout.display_slice(
+        draft,
+        visual.start,
+        a,
+        options,
+    ))];
+    if a < b {
+        spans.push(Span::styled(
+            layout.display_slice(draft, a, b, options),
+            selected,
+        ));
+    } else if visual.is_logical_end && end > visual.end {
+        // The selection holds the line break of this row.
+        spans.push(Span::styled(" ", selected));
+    }
+    spans.push(Span::raw(layout.display_slice(
+        draft,
+        b.max(a),
+        visual.end,
+        options,
+    )));
+    Line::from(spans)
 }
 
 fn display_options(state: &State) -> DisplayOptions {

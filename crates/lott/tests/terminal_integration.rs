@@ -142,6 +142,10 @@ fn main() -> ExitCode {
             "restore_table_on_exit_and_crash",
             restore_table_on_exit_and_crash,
         ),
+        (
+            "vim_cursor_shape_and_its_restore",
+            vim_cursor_shape_and_its_restore,
+        ),
     ];
 
     let args = Arguments::from_args();
@@ -993,4 +997,38 @@ fn restore_table_on_exit_and_crash() {
     assert!(out.contains(DISABLE_PASTE), "{out:?}");
     assert!(out.contains(DISABLE_FOCUS), "{out:?}");
     assert!(out.contains(LEAVE_ALTERNATE_SCREEN), "{out:?}");
+}
+
+/// The vim mode sets the cursor shape, and the restore gives the terminal
+/// its default shape back.
+fn vim_cursor_shape_and_its_restore() {
+    const BAR: &str = "\x1b[6 q";
+    const BLOCK: &str = "\x1b[2 q";
+    const DEFAULT_SHAPE: &str = "\x1b[0 q";
+    let env = Env::new();
+    let cfg = env.write_config("[composer]\nvim = true\n");
+    let mut terminal = Terminal::start(env.lott_command(&silent_agent(), Some(&cfg)));
+    terminal.wait_for_first_screen();
+    terminal.wait_until("the bar shape of insert mode", |t| t.output().contains(BAR));
+
+    terminal.press(b"\x1b");
+    terminal.wait_until("the block shape of normal mode", |t| {
+        t.output().contains(BLOCK)
+    });
+
+    let before_quit = terminal.output().len();
+    terminal.press(QUIT);
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    let restore = &terminal.output()[before_quit..];
+    assert!(restore.contains(DEFAULT_SHAPE), "{restore:?}");
+
+    // Without the vim mode, `lott` does not change the shape.
+    let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
+    terminal.wait_for_first_screen();
+    terminal.press(QUIT);
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    let output = terminal.output();
+    for shape in [BAR, BLOCK, DEFAULT_SHAPE] {
+        assert!(!output.contains(shape), "{output:?}");
+    }
 }

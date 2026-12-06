@@ -100,6 +100,9 @@ pub const CANCEL_OR_QUIT: &str = "app.cancel_or_quit";
 /// The ID of the action that quits `lott`.
 pub const QUIT: &str = "app.quit";
 
+/// The ID of the action that closes the top view or interrupts the turn.
+pub const INTERRUPT: &str = "app.interrupt";
+
 /// The ID of the action that draws each cell of the screen again.
 pub const REDRAW: &str = "app.redraw";
 
