@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 lott-acp.workspace = true
 lott-core.workspace = true
+lott-host.workspace = true
 lott-tui.workspace = true
 
 [dev-dependencies]

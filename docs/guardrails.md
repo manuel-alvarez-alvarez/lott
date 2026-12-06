@@ -43,8 +43,9 @@ The dependency check downloads the advisory database, so it needs a network conn
 | --- | --- |
 | `lott-core` | None, not even for tests. |
 | `lott-acp` | `lott-core`, which it must use. |
+| `lott-host` | `lott-core`, which it must use. |
 | `lott-tui` | `lott-core`, which it must use. |
-| `lott` | `lott-core`, `lott-acp` and `lott-tui`. |
+| `lott` | `lott-core`, `lott-acp`, `lott-host` and `lott-tui`. |
 | `lott-fake-agent` | No limit. |
 
 - `lott-fake-agent` is test support. Another crate, except `lott-core`, can put it in `[dev-dependencies]`.

@@ -77,8 +77,9 @@ function workspace(dependencies = {}, files = {}) {
     "lott-core": "",
     "lott-acp": `[dependencies]\n${local("lott-core")}${outside("agent-client-protocol")}`,
     "lott-tui": `[dependencies]\n${local("lott-core")}${outside("ratatui")}${outside("crossterm")}`,
+    "lott-host": `[dependencies]\n${local("lott-core")}`,
     "lott-fake-agent": `[dependencies]\n${outside("agent-client-protocol")}`,
-    lott: `[dependencies]\n${local("lott-core")}${local("lott-acp")}${local("lott-tui")}[dev-dependencies]\n${local("lott-fake-agent")}`,
+    lott: `[dependencies]\n${local("lott-core")}${local("lott-acp")}${local("lott-tui")}${local("lott-host")}[dev-dependencies]\n${local("lott-fake-agent")}`,
   };
   const crates = { ...allowed, ...dependencies };
   const all = {
@@ -126,6 +127,11 @@ describe("layers", () => {
     ["lott on Crossterm", { lott: `[dependencies]\n${outside("crossterm")}` }, /lott.*crossterm/],
     ["lott on the fake agent outside tests", { lott: `[dependencies]\n${local("lott-fake-agent")}` }, /lott.*lott-fake-agent/],
     ["a build dependency on the fake agent", { lott: `[build-dependencies]\n${local("lott-fake-agent")}` }, /lott.*lott-fake-agent/],
+    ["lott-host without lott-core", { "lott-host": "" }, /lott-host.*lott-core/],
+    ["lott-host on lott-tui", { "lott-host": `[dependencies]\n${local("lott-core")}${local("lott-tui")}` }, /lott-host.*lott-tui/],
+    ["lott-host on the ACP SDK", { "lott-host": `[dependencies]\n${local("lott-core")}${outside("agent-client-protocol")}` }, /lott-host.*agent-client-protocol/],
+    ["lott-host on Ratatui", { "lott-host": `[dependencies]\n${local("lott-core")}${outside("ratatui")}` }, /lott-host.*ratatui/],
+    ["lott-host on Crossterm", { "lott-host": `[dependencies]\n${local("lott-core")}${outside("crossterm")}` }, /lott-host.*crossterm/],
     ["a crate that has no layer rule", { "lott-extra": "" }, /lott-extra/],
   ];
   for (const [name, dependencies, message] of cases) {

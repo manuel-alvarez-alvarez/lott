@@ -10,15 +10,16 @@ The [architecture decision](docs/decisions/0006-layered-architecture.md) gives t
 | `lott-core` | Base layer. All other layers of the program build on it. |
 | `lott-acp` | Agent connection. It holds the [protocol seam](#protocol-seam). |
 | `lott-tui` | Terminal user interface. |
+| `lott-host` | Host work: configuration, state, and other operating system work. It is not the terminal or the protocol. |
 | `lott` | The binary. It joins the other layers. |
 | `lott-fake-agent` | Test support: a fake agent. |
 
 ```text
             lott (binary)
-          /       |       \
-   lott-acp       |      lott-tui
-          \       |       /
-              lott-core
+         /        |         \
+  lott-acp    lott-tui    lott-host
+         \        |         /
+            lott-core
 ```
 
 Each line shows a dependency that points down.
@@ -30,7 +31,8 @@ Each line shows a dependency that points down.
 | `lott-core` | None. | No ACP SDK, Ratatui or Crossterm. |
 | `lott-acp` | Depends on `lott-core`. | Can depend on the ACP SDK. |
 | `lott-tui` | Depends on `lott-core`. | Can depend on Ratatui and Crossterm. |
-| `lott` | Can depend on `lott-core`, `lott-acp` and `lott-tui`. | See the rules below. |
+| `lott-host` | Depends on `lott-core`. | No ACP SDK, Ratatui or Crossterm. |
+| `lott` | Can depend on `lott-core`, `lott-acp`, `lott-host` and `lott-tui`. | See the rules below. |
 | `lott-fake-agent` | No rule. | Can depend on the ACP SDK. |
 
 - Only `lott-acp` and `lott-fake-agent` can depend on the ACP SDK.

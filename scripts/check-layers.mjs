@@ -6,8 +6,9 @@ import { spawnSync } from "node:child_process";
 const crates = {
   "lott-core": { can: [], must: [] },
   "lott-acp": { can: ["lott-core"], must: ["lott-core"] },
+  "lott-host": { can: ["lott-core"], must: ["lott-core"] },
   "lott-tui": { can: ["lott-core"], must: ["lott-core"] },
-  lott: { can: ["lott-core", "lott-acp", "lott-tui"], must: [] },
+  lott: { can: ["lott-core", "lott-acp", "lott-host", "lott-tui"], must: [] },
   // Test support. The rules do not limit the workspace crates that it uses.
   "lott-fake-agent": { can: null, must: [] },
 };
