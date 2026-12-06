@@ -4,11 +4,13 @@
 //! the port to an agent.
 
 mod agent;
+pub mod model;
 
 pub use agent::{
     AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, Connection, FailureKind,
     ProcessEnd, USAGE, safe_text,
 };
+use model::Sessions;
 
 /// A key that the user presses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +43,7 @@ impl Signal {
 }
 
 /// An input that can change the state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Key(Key),
     Signal(Signal),
@@ -71,6 +73,7 @@ impl Exit {
 pub struct State {
     exit: Option<Exit>,
     connection: Connection,
+    sessions: Sessions,
 }
 
 impl State {
@@ -80,6 +83,10 @@ impl State {
             Event::Key(Key::Ctrl('c')) => Some(Exit::Quit),
             Event::Key(_) => None,
             Event::Signal(signal) => Some(Exit::Signal(signal)),
+            Event::Agent(AgentEvent::Session(event)) => {
+                self.sessions.apply(event);
+                None
+            }
             Event::Agent(event) => {
                 self.connection.update(event);
                 None
@@ -97,5 +104,10 @@ impl State {
     /// The state of the connection to the agent.
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// The sessions of the run.
+    pub fn sessions(&self) -> &Sessions {
+        &self.sessions
     }
 }

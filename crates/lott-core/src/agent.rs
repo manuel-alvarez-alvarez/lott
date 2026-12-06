@@ -6,6 +6,8 @@
 use std::ffi::OsString;
 use std::fmt;
 
+use crate::model::SessionEvent;
+
 /// The command that starts the agent: a program and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentCommand {
@@ -54,7 +56,7 @@ pub trait AgentLink {
 }
 
 /// A change of the connection that the adapter reports.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AgentEvent {
     /// The handshake succeeded.
     Connected {
@@ -63,6 +65,8 @@ pub enum AgentEvent {
     },
     /// The connection failed. No event comes after a failure.
     Failed(AgentFailure),
+    /// A change of the sessions.
+    Session(SessionEvent),
 }
 
 /// A failure of the connection.
@@ -132,6 +136,7 @@ impl Connection {
                 name: safe_text(&name),
             },
             AgentEvent::Failed(failure) => Connection::Failed(safe_failure(failure)),
+            AgentEvent::Session(_) => return,
         };
     }
 }

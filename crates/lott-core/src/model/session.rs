@@ -1,0 +1,758 @@
+//! A session, the entities that it holds and the updates that change them.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use super::content::{
+    CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId, SessionId,
+    TerminalId, ToolCallId,
+};
+use super::field::Field;
+use super::timeline::{
+    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, Notice,
+    SentPrompt, SessionMessage, ShellCommand, Timeline, ToolCall, ToolContent, ToolKind,
+    ToolStatus,
+};
+
+/// One conversation with the agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: SessionId,
+    /// The parent of a child session.
+    pub parent: Option<SessionId>,
+    /// The working directory. A child session with none has the directory of its parent.
+    pub cwd: Option<PathBuf>,
+    /// A child session with none has the additional directories of its parent.
+    pub additional_directories: Option<Vec<PathBuf>>,
+    pub title: Option<String>,
+    /// The description of a child session, from its announcement.
+    pub description: Option<String>,
+    /// The agent lets `lott` stop this child session.
+    pub can_cancel: bool,
+    pub last_activity: Option<SystemTime>,
+    /// The state that the agent reported last.
+    pub reported: ReportedState,
+    /// The end of the last turn.
+    pub last_turn: Option<TurnEnd>,
+    /// The start of the current turn.
+    pub turn_started: Option<SystemTime>,
+    pub timeline: Timeline,
+    /// The plans, in the order of their first update.
+    pub plans: Vec<(PlanId, Plan)>,
+    /// The config options, as one ordered list.
+    pub config_options: Vec<ConfigOption>,
+    pub commands: Vec<AdvertisedCommand>,
+    pub context: Option<ContextUse>,
+    pub cost: Option<Cost>,
+    pub terminals: HashMap<TerminalId, Terminal>,
+    /// The permission requests and the questions that wait for the user.
+    pub requests: Vec<PendingRequest>,
+    pub queue: Vec<PromptContent>,
+    pub draft: String,
+    pub suggestions: Vec<PromptContent>,
+    /// The background work. `None`: the agent did not report it.
+    pub background: Option<Vec<BackgroundWork>>,
+}
+
+impl Session {
+    /// A live session. It is idle until the agent reports a state.
+    pub(crate) fn live(id: SessionId, cwd: PathBuf, additional: Vec<PathBuf>) -> Self {
+        let mut session = Session::empty(id, ReportedState::Idle);
+        session.cwd = Some(cwd);
+        session.additional_directories = Some(additional);
+        session
+    }
+
+    /// A child session. Its state is unknown until the agent reports one.
+    pub(crate) fn child(id: SessionId, parent: SessionId) -> Self {
+        let mut session = Session::empty(id, ReportedState::Unknown);
+        session.parent = Some(parent);
+        session
+    }
+
+    fn empty(id: SessionId, reported: ReportedState) -> Self {
+        Session {
+            id,
+            parent: None,
+            cwd: None,
+            additional_directories: None,
+            title: None,
+            description: None,
+            can_cancel: false,
+            last_activity: None,
+            reported,
+            last_turn: None,
+            turn_started: None,
+            timeline: Timeline::default(),
+            plans: Vec::new(),
+            config_options: Vec::new(),
+            commands: Vec::new(),
+            context: None,
+            cost: None,
+            terminals: HashMap::new(),
+            requests: Vec::new(),
+            queue: Vec::new(),
+            draft: String::new(),
+            suggestions: Vec::new(),
+            background: None,
+        }
+    }
+
+    /// The state of the work of the session.
+    pub fn activity(&self) -> Activity {
+        if !self.requests.is_empty() {
+            return Activity::RequiresAction;
+        }
+        match self.reported {
+            ReportedState::Idle => Activity::Idle,
+            ReportedState::Running => Activity::Running,
+            ReportedState::RequiresAction => Activity::RequiresAction,
+            ReportedState::Unknown => Activity::Unknown,
+            ReportedState::Other(_) => Activity::Busy,
+        }
+    }
+
+    /// The plan with this ID.
+    pub fn plan(&self, id: &PlanId) -> Option<&Plan> {
+        self.plans
+            .iter()
+            .find(|(plan_id, _)| plan_id == id)
+            .map(|(_, plan)| plan)
+    }
+
+    /// Apply each update that changes only this session.
+    pub(crate) fn apply(&mut self, update: SessionUpdate, time: Option<SystemTime>) {
+        match update {
+            SessionUpdate::MessageChunk { kind, id, block } => self.message_chunk(kind, id, block),
+            SessionUpdate::Message { kind, id, content } => {
+                let item = self
+                    .timeline
+                    .upsert(ItemKey::Message(kind, id.clone()), || {
+                        Item::Message(Message::new(kind, Some(id)))
+                    });
+                if let Item::Message(message) = item {
+                    content.apply_list(&mut message.content);
+                }
+            }
+            SessionUpdate::PromptSent { prompt, content } => {
+                self.timeline.push(Item::Message(Message {
+                    content,
+                    prompt: Some(SentPrompt {
+                        id: prompt,
+                        echoed: false,
+                    }),
+                    ..Message::new(MessageKind::User, None)
+                }));
+            }
+            SessionUpdate::PromptAccepted { prompt, message_id } => {
+                self.prompt_accepted(prompt, message_id)
+            }
+            SessionUpdate::ToolCall(update) => self.tool_call(*update),
+            SessionUpdate::ToolCallContentChunk { id, content } => {
+                self.tool_call_mut(id).content.push(content);
+            }
+            SessionUpdate::Terminal(update) => self.terminal(update),
+            SessionUpdate::TerminalOutput { id, data } => {
+                self.terminal_mut(id).output.extend(data);
+            }
+            SessionUpdate::Plan { id, plan } => match self.plans.iter_mut().find(|p| p.0 == id) {
+                Some(entry) => entry.1 = plan,
+                None => self.plans.push((id, plan)),
+            },
+            SessionUpdate::PlanRemoved { id } => self.plans.retain(|(plan_id, _)| *plan_id != id),
+            SessionUpdate::ConfigOptions(options) => self.config_options = options,
+            SessionUpdate::Commands(commands) => self.commands = commands,
+            SessionUpdate::Usage { context, cost } => {
+                context.apply(&mut self.context);
+                cost.apply(&mut self.cost);
+            }
+            SessionUpdate::Info { title, updated_at } => {
+                title.apply(&mut self.title);
+                updated_at.apply(&mut self.last_activity);
+            }
+            SessionUpdate::State(report) => {
+                self.state(report.state, report.stop_reason, time);
+                self.background = report.background;
+            }
+            SessionUpdate::SessionMessage(update) => {
+                let update = *update;
+                let message = self.session_message_mut(update.id);
+                update.sender.apply(&mut message.sender);
+                update.recipient.apply(&mut message.recipient);
+                update.sender_message.apply(&mut message.sender_message);
+                update
+                    .recipient_message
+                    .apply(&mut message.recipient_message);
+                update.content.apply_list(&mut message.content);
+            }
+            SessionUpdate::SessionMessageChunk { id, block } => {
+                self.session_message_mut(id).content.push(block);
+            }
+            SessionUpdate::Compaction(update) => {
+                let compaction = self.compaction_mut(update.id);
+                update
+                    .status
+                    .apply_or(&mut compaction.status, CompactionStatus::InProgress);
+                update.summary.apply_list(&mut compaction.summary);
+                update.error.apply(&mut compaction.error);
+            }
+            SessionUpdate::CompactionSummaryChunk { id, block } => {
+                self.compaction_mut(id).summary.push(block);
+            }
+            SessionUpdate::Notice(notice) => self.timeline.push(Item::Notice(notice)),
+            SessionUpdate::Note(note) => self.timeline.push(Item::Note(note)),
+            SessionUpdate::ShellCommand(command) => {
+                self.timeline.push(Item::ShellCommand(command));
+            }
+            SessionUpdate::Suggestions(suggestions) => self.suggestions = suggestions,
+            SessionUpdate::RequestWaiting(request) => self.requests.push(request),
+            SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
+            // The store of the sessions applies an announcement.
+            SessionUpdate::Subagent(_) => {}
+        }
+    }
+
+    /// A chunk with an ID joins the item with that ID. A chunk without an ID
+    /// joins the last item when that item has the same kind and no ID.
+    fn message_chunk(&mut self, kind: MessageKind, id: Option<MessageId>, block: ContentBlock) {
+        if let Some(id) = id {
+            let item = self
+                .timeline
+                .upsert(ItemKey::Message(kind, id.clone()), || {
+                    Item::Message(Message::new(kind, Some(id)))
+                });
+            if let Item::Message(message) = item {
+                message.content.push(block);
+            }
+            return;
+        }
+        if let Some(Item::Message(last)) = self.timeline.last_mut()
+            && last.kind == kind
+            && last.id.is_none()
+        {
+            match &mut last.prompt {
+                // The first echo of the prompt replaces its content.
+                Some(prompt) if !prompt.echoed => {
+                    prompt.echoed = true;
+                    last.content = vec![block];
+                }
+                _ => last.content.push(block),
+            }
+            return;
+        }
+        let mut message = Message::new(kind, None);
+        message.content.push(block);
+        self.timeline.push(Item::Message(message));
+    }
+
+    /// The prompt gets the message ID. An item that already has that ID
+    /// becomes one item with the prompt, at the place of the prompt.
+    fn prompt_accepted(&mut self, prompt: PromptId, id: MessageId) {
+        let Some(place) = self.timeline.position(
+            |item| matches!(item, Item::Message(Message { prompt: Some(p), .. }) if p.id == prompt),
+        ) else {
+            return;
+        };
+        let key = ItemKey::Message(MessageKind::User, id.clone());
+        let mut place = place;
+        let earlier = match self.timeline.place_of(&key) {
+            Some(other) if other != place => {
+                if other < place {
+                    place -= 1;
+                }
+                match self.timeline.remove(other) {
+                    Item::Message(message) => Some(message.content),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Item::Message(message) = self.timeline.at_mut(place) {
+            message.id = Some(id);
+            if let Some(content) = earlier {
+                message.content = content;
+            }
+        }
+        self.timeline.index();
+    }
+
+    fn tool_call(&mut self, update: ToolCallUpdate) {
+        let call = self.tool_call_mut(update.id);
+        update.title.apply(&mut call.title);
+        update.name.apply(&mut call.name);
+        update.kind.apply_or(&mut call.kind, ToolKind::Other);
+        update
+            .status
+            .apply_or(&mut call.status, ToolStatus::Pending);
+        update.content.apply_list(&mut call.content);
+        update.locations.apply_list(&mut call.locations);
+        update.raw_input.apply(&mut call.raw_input);
+        update.raw_output.apply(&mut call.raw_output);
+        update.can_cancel.apply_or(&mut call.can_cancel, false);
+    }
+
+    fn tool_call_mut(&mut self, id: ToolCallId) -> &mut ToolCall {
+        let key = ItemKey::ToolCall(id.clone());
+        match self
+            .timeline
+            .upsert(key, || Item::ToolCall(ToolCall::new(id)))
+        {
+            Item::ToolCall(call) => call,
+            _ => unreachable!("the key of a tool call names a tool call"),
+        }
+    }
+
+    fn terminal(&mut self, update: TerminalUpdate) {
+        let terminal = self.terminal_mut(update.id);
+        update.command.apply(&mut terminal.command);
+        update.cwd.apply(&mut terminal.cwd);
+        update.size.apply(&mut terminal.size);
+        update.output.apply_list(&mut terminal.output);
+        update.exit.apply(&mut terminal.exit);
+        update.can_cancel.apply_or(&mut terminal.can_cancel, false);
+    }
+
+    fn terminal_mut(&mut self, id: TerminalId) -> &mut Terminal {
+        self.terminals
+            .entry(id.clone())
+            .or_insert_with(|| Terminal::new(id))
+    }
+
+    fn session_message_mut(&mut self, id: MessageId) -> &mut SessionMessage {
+        let key = ItemKey::SessionMessage(id.clone());
+        let make = || {
+            Item::SessionMessage(SessionMessage {
+                id,
+                sender: None,
+                recipient: None,
+                sender_message: None,
+                recipient_message: None,
+                content: Vec::new(),
+            })
+        };
+        match self.timeline.upsert(key, make) {
+            Item::SessionMessage(message) => message,
+            _ => unreachable!("the key of a session message names a session message"),
+        }
+    }
+
+    fn compaction_mut(&mut self, id: CompactionId) -> &mut Compaction {
+        let key = ItemKey::Compaction(id.clone());
+        let make = || {
+            Item::Compaction(Compaction {
+                id,
+                status: CompactionStatus::InProgress,
+                summary: Vec::new(),
+                error: None,
+            })
+        };
+        match self.timeline.upsert(key, make) {
+            Item::Compaction(compaction) => compaction,
+            _ => unreachable!("the key of a compaction names a compaction"),
+        }
+    }
+
+    /// A change from `idle` starts a turn. The next `idle` ends it. A second
+    /// `idle` is not a turn end, and its stop reason does not count.
+    pub(crate) fn state(
+        &mut self,
+        state: ReportedState,
+        stop_reason: Option<StopReason>,
+        time: Option<SystemTime>,
+    ) {
+        let was_idle = self.reported == ReportedState::Idle;
+        let is_idle = state == ReportedState::Idle;
+        if was_idle && !is_idle {
+            self.turn_started = time;
+        } else if !was_idle && is_idle {
+            self.turn_started = None;
+            self.last_turn = Some(TurnEnd { stop_reason });
+        }
+        self.reported = state;
+    }
+}
+
+/// The state of the work of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Idle,
+    Running,
+    RequiresAction,
+    /// Only a child session can be `unknown`.
+    Unknown,
+    /// The agent reported a state that `lott` does not know.
+    Busy,
+}
+
+/// The state that the agent reports. The v1 adapter reports `running` while
+/// a prompt request is pending, and `idle` with the stop reason at its response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportedState {
+    Idle,
+    Running,
+    RequiresAction,
+    Unknown,
+    /// A state that `lott` does not know. It keeps the text.
+    Other(String),
+}
+
+/// The end of a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// `None`: the agent did not report a stop reason.
+    pub stop_reason: Option<StopReason>,
+}
+
+/// The reason that a turn stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    /// The turn failed, with the error when the agent gave one.
+    Error(Option<TurnError>),
+    /// A stop reason that `lott` does not know. It keeps the text.
+    Other(String),
+}
+
+/// The error of a turn that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// A report of the state of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateReport {
+    pub state: ReportedState,
+    pub stop_reason: Option<StopReason>,
+    /// `None`: the agent did not report background work.
+    pub background: Option<Vec<BackgroundWork>>,
+}
+
+/// One item of background work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundWork {
+    Terminal(TerminalId),
+    ToolCall(ToolCallId),
+    Subagent(SessionId),
+    /// Work of a type that `lott` does not know. It keeps the type name.
+    Other(String),
+}
+
+/// A plan of the agent. An update replaces the whole plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    Items(Vec<PlanEntry>),
+    Markdown {
+        content: String,
+        path: Option<PathBuf>,
+    },
+    /// A plan of a kind that `lott` does not know. It keeps the type name.
+    Unknown {
+        type_name: String,
+    },
+}
+
+/// One entry of an items plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanEntry {
+    pub content: String,
+    pub priority: Priority,
+    pub status: EntryStatus,
+}
+
+/// The priority of a plan entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+    Unknown(String),
+}
+
+/// The status of a plan entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+    Unknown(String),
+}
+
+/// A config option of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// The category, such as `mode` or `model`. An unknown category stays as text.
+    pub category: Option<String>,
+    pub value: ConfigValue,
+}
+
+/// The values of a config option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigValue {
+    Select {
+        /// The ID of the current value. It can be outside the list.
+        current: String,
+        values: Vec<SelectValue>,
+    },
+    Boolean(bool),
+    /// An option of a type that `lott` does not know. It keeps the type name.
+    Unknown {
+        type_name: String,
+    },
+}
+
+/// One value of a select option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectValue {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// A slash command that the agent advertises.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvertisedCommand {
+    pub name: String,
+    pub description: String,
+    pub hint: Option<String>,
+}
+
+/// The context use of a session, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextUse {
+    pub used: u64,
+    pub size: u64,
+}
+
+/// The cost of a session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// A display terminal. The agent runs it and reports its output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    pub id: TerminalId,
+    pub command: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub size: Option<TerminalSize>,
+    /// The bytes of the output. Two chunks can share one UTF-8 sequence.
+    pub output: Vec<u8>,
+    /// `None`: the terminal runs.
+    pub exit: Option<TerminalExit>,
+    pub can_cancel: bool,
+}
+
+impl Terminal {
+    fn new(id: TerminalId) -> Self {
+        Terminal {
+            id,
+            command: None,
+            cwd: None,
+            size: None,
+            output: Vec::new(),
+            exit: None,
+            can_cancel: false,
+        }
+    }
+
+    /// The characters of the output.
+    pub fn output_text(&self) -> String {
+        String::from_utf8_lossy(&self.output).into_owned()
+    }
+}
+
+/// The size of a display terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// The end of a display terminal. With no code and no signal, it only ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalExit {
+    pub code: Option<i32>,
+    pub signal: Option<String>,
+}
+
+/// A request of the agent that waits for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRequest {
+    pub id: RequestId,
+    pub kind: RequestKind,
+}
+
+/// The kind of a request that waits for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Permission { tool_call: Option<ToolCallId> },
+    Question,
+}
+
+/// An update of one session.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionUpdate {
+    /// A chunk appends one block to a message.
+    MessageChunk {
+        kind: MessageKind,
+        id: Option<MessageId>,
+        block: ContentBlock,
+    },
+    /// A whole message.
+    Message {
+        kind: MessageKind,
+        id: MessageId,
+        content: Field<Vec<ContentBlock>>,
+    },
+    /// `lott` sent a prompt. The user message goes to the end of the timeline.
+    PromptSent {
+        prompt: PromptId,
+        content: PromptContent,
+    },
+    /// The agent gave a message ID to a prompt.
+    PromptAccepted {
+        prompt: PromptId,
+        message_id: MessageId,
+    },
+    ToolCall(Box<ToolCallUpdate>),
+    /// A chunk appends one content item to a tool call.
+    ToolCallContentChunk {
+        id: ToolCallId,
+        content: ToolContent,
+    },
+    Terminal(TerminalUpdate),
+    /// Output that appends to a display terminal.
+    TerminalOutput {
+        id: TerminalId,
+        data: Vec<u8>,
+    },
+    /// The plan replaces the whole plan with that ID.
+    Plan {
+        id: PlanId,
+        plan: Plan,
+    },
+    PlanRemoved {
+        id: PlanId,
+    },
+    /// The list replaces the whole list of config options.
+    ConfigOptions(Vec<ConfigOption>),
+    /// The list replaces the whole list of agent commands.
+    Commands(Vec<AdvertisedCommand>),
+    Usage {
+        context: Field<ContextUse>,
+        cost: Field<Cost>,
+    },
+    Info {
+        title: Field<String>,
+        /// An update with no time of its own takes the time of the event.
+        updated_at: Field<SystemTime>,
+    },
+    State(StateReport),
+    /// The announcement of a child session of this session.
+    Subagent(Box<SubagentUpdate>),
+    SessionMessage(Box<SessionMessageUpdate>),
+    /// A chunk appends one block to a session message.
+    SessionMessageChunk {
+        id: MessageId,
+        block: ContentBlock,
+    },
+    Compaction(CompactionUpdate),
+    /// A chunk appends one block to the summary of a compaction.
+    CompactionSummaryChunk {
+        id: CompactionId,
+        block: ContentBlock,
+    },
+    Notice(Notice),
+    Note(Note),
+    ShellCommand(ShellCommand),
+    /// The list replaces the whole list of prompt suggestions.
+    Suggestions(Vec<PromptContent>),
+    RequestWaiting(PendingRequest),
+    RequestEnded(RequestId),
+}
+
+/// An update of a tool call. An unknown ID makes the tool call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolCallUpdate {
+    pub id: ToolCallId,
+    pub title: Field<String>,
+    pub name: Field<String>,
+    /// A clear sets `other`.
+    pub kind: Field<ToolKind>,
+    /// A clear sets `pending`.
+    pub status: Field<ToolStatus>,
+    pub content: Field<Vec<ToolContent>>,
+    pub locations: Field<Vec<Location>>,
+    pub raw_input: Field<String>,
+    pub raw_output: Field<String>,
+    /// A clear removes the permission to stop the tool call.
+    pub can_cancel: Field<bool>,
+}
+
+/// An update of a display terminal. An unknown ID makes the terminal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerminalUpdate {
+    pub id: TerminalId,
+    pub command: Field<String>,
+    pub cwd: Field<PathBuf>,
+    pub size: Field<TerminalSize>,
+    /// A snapshot that replaces all bytes of the output.
+    pub output: Field<Vec<u8>>,
+    pub exit: Field<TerminalExit>,
+    pub can_cancel: Field<bool>,
+}
+
+/// The announcement of a child session. An unknown ID makes the child.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SubagentUpdate {
+    /// The ID of the child session.
+    pub session: SessionId,
+    pub title: Field<String>,
+    pub description: Field<String>,
+    pub can_cancel: Field<bool>,
+    /// A clear sets the state `unknown`.
+    pub state: Field<ChildState>,
+    pub cwd: Field<PathBuf>,
+    pub additional_directories: Field<Vec<PathBuf>>,
+}
+
+/// The state of a child session in its announcement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildState {
+    pub state: ReportedState,
+    pub stop_reason: Option<StopReason>,
+}
+
+/// An update of a session message. An unknown ID makes the item.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionMessageUpdate {
+    pub id: MessageId,
+    pub sender: Field<SessionId>,
+    pub recipient: Field<SessionId>,
+    pub sender_message: Field<MessageId>,
+    pub recipient_message: Field<MessageId>,
+    pub content: Field<Vec<ContentBlock>>,
+}
+
+/// An update of a compaction. An unknown ID makes the item, `in_progress`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompactionUpdate {
+    pub id: CompactionId,
+    /// A clear sets `in_progress`.
+    pub status: Field<CompactionStatus>,
+    pub summary: Field<Vec<ContentBlock>>,
+    pub error: Field<String>,
+}
