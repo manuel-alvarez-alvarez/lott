@@ -8,6 +8,7 @@ mod agent;
 pub mod catalog;
 pub mod commands;
 pub mod composer;
+pub mod config_ui;
 pub mod diagnostics;
 mod editor;
 mod key;
@@ -35,6 +36,9 @@ pub use commands::{HelpRow, HelpView, PaletteRow, PaletteView, SlashList, SlashR
 pub use composer::Draft;
 pub use composer::{Chip, ChipKind, History, HistoryEntry};
 use composer::{Fragment, KillRing, StashOutcome};
+pub use config_ui::{
+    ConfigListRow, ConfigListView, InlineSpan, InlineStyle, ValuePickerRow, ValuePickerView,
+};
 pub use diagnostics::{CopyRequest, ProtocolLog, WireItem, WireTap};
 pub use editor::{EditorOutcome, HostPort};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
@@ -42,11 +46,12 @@ pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
 use model::{
     Activity, ContentBlock, LocalId, NoteKind, PendingRequest, PromptContent, PromptId,
-    ReportedState, Session, SessionEvent, SessionId, SessionUpdate, Sessions, StateReport,
+    ReportedState, Session, SessionEvent, SessionId, SessionUpdate, Sessions, Setup, StateReport,
 };
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
@@ -213,6 +218,38 @@ pub struct State {
     pending_start: Option<AgentCommand>,
     pending_registry_selection: Option<String>,
     agent_picker: AgentPickerState,
+    /// In-flight `SetOption` requests per session, oldest first.
+    pending_options: HashMap<SessionId, Vec<PendingOptionSet>>,
+    /// Remaining `session_defaults` entries waiting to run per session.
+    pending_defaults: HashMap<SessionId, VecDeque<(String, String)>>,
+    config_list: ConfigListState,
+    value_picker: ValuePickerState,
+    /// The child session shown in a child view, when one is open.
+    child_view: Option<SessionId>,
+}
+
+/// One in-flight request to set a config option of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingOptionSet {
+    option: String,
+    value: OptionValue,
+    from_defaults: bool,
+}
+
+/// The filter and selection of the config option list overlay.
+#[derive(Debug, Default)]
+struct ConfigListState {
+    filter: String,
+    selected: usize,
+}
+
+/// The target option, filter, selection and return target of a value picker.
+#[derive(Debug, Default)]
+struct ValuePickerState {
+    option_id: String,
+    filter: String,
+    selected: usize,
+    return_to_config: bool,
 }
 
 /// The filter, selection and registry data of the agent picker.
@@ -258,8 +295,12 @@ pub struct StatusRow {
 
 /// The footer message of a prompt for no session.
 const NO_SESSION: &str = "There is no session";
+/// The footer message of an action on a starting or loading session.
+const NOT_READY: &str = "The session is not ready";
 /// The footer message of a prompt for a session whose agent ended.
 const DISCONNECTED: &str = "The session is disconnected";
+/// The footer message of a set action in a child view.
+const SUBAGENT_SETTINGS: &str = "A subagent has its own settings";
 /// The footer message of a second interrupt.
 const WAITING_TO_STOP: &str = "Waiting for the agent to stop";
 
@@ -383,6 +424,18 @@ impl State {
                             self.agent_picker.filter.push(text);
                             self.agent_picker.selected = 0;
                         }
+                        Focus::Overlay(Overlay::ConfigList) => {
+                            if text == ' ' {
+                                self.config_list_space();
+                            } else {
+                                self.config_list.filter.push(text);
+                                self.config_list.selected = 0;
+                            }
+                        }
+                        Focus::Overlay(Overlay::ValuePicker) => {
+                            self.value_picker.filter.push(text);
+                            self.value_picker.selected = 0;
+                        }
                         _ => {}
                     }
                 }
@@ -401,8 +454,20 @@ impl State {
                                 self.agent_picker.filter.pop();
                                 self.agent_picker.selected = 0;
                             }
+                            Focus::Overlay(Overlay::ConfigList) => {
+                                self.config_list.filter.pop();
+                                self.config_list.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::ValuePicker) => {
+                                self.value_picker.filter.pop();
+                                self.value_picker.selected = 0;
+                            }
                             _ => {}
                         }
+                    } else if self.focus() == Focus::Overlay(Overlay::ValuePicker)
+                        && (key == Key::plain(KeyCode::Left) || key == Key::plain(KeyCode::Right))
+                    {
+                        self.model_picker_thought_key(key == Key::plain(KeyCode::Right));
                     }
                 }
             },
@@ -464,7 +529,39 @@ impl State {
             AgentEvent::Session(SessionEvent::SetupFailed { local, text, login }) => {
                 self.setup_failed(local, &text, login);
             }
+            AgentEvent::Session(SessionEvent::Closed { id }) => {
+                self.pending_options.remove(&id);
+                self.pending_defaults.remove(&id);
+                if self.child_view.as_ref() == Some(&id) {
+                    self.child_view = None;
+                }
+                self.sessions
+                    .apply(SessionEvent::Closed { id }, self.clock());
+            }
+            AgentEvent::Session(SessionEvent::Update {
+                session,
+                time,
+                update: SessionUpdate::ConfigOptions(options),
+            }) => {
+                self.apply_config_options(session, time, options);
+            }
+            AgentEvent::Session(SessionEvent::Update {
+                session,
+                time,
+                update:
+                    SessionUpdate::OptionSet {
+                        option,
+                        value,
+                        outcome,
+                    },
+            }) => {
+                self.apply_option_set(session, time, option, value, outcome);
+            }
             AgentEvent::Session(event) => {
+                let started_id = match &event {
+                    SessionEvent::Started { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
                 let had_live = self.visible().is_some();
                 self.sessions.apply(event, self.clock());
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
@@ -472,6 +569,9 @@ impl State {
                     for note in self.pending_session_notes.drain(..) {
                         session.timeline.push(model::Item::Note(note));
                     }
+                }
+                if let Some(id) = started_id {
+                    self.start_session_defaults(&id);
                 }
             }
             AgentEvent::Handshake(info) => {
@@ -503,6 +603,8 @@ impl State {
             AgentEvent::ErrorLine(line) => self.protocol_log.push_error(line),
             AgentEvent::LogFileFault(note) => self.note_log_file_fault(note),
             AgentEvent::Failed(failure) => {
+                self.pending_options.clear();
+                self.pending_defaults.clear();
                 self.note_failure(&failure.kind);
                 self.connection.update(AgentEvent::Failed(failure));
             }
@@ -629,8 +731,40 @@ impl State {
             "session.rename" if !self.abilities.rename_session => {
                 Some("The agent cannot rename a session")
             }
+            "session.mode"
+            | "session.mode_cycle"
+            | "session.model"
+            | "session.thought_level"
+            | "session.thought_raise"
+            | "session.thought_lower" => self.set_action_unavailable(action.id),
             _ => None,
         }
+    }
+
+    fn set_action_unavailable(&self, id: &str) -> Option<&'static str> {
+        if self.in_child_view() {
+            return Some(SUBAGENT_SETTINGS);
+        }
+        let Some(session) = self.visible() else {
+            return Some(NO_SESSION);
+        };
+        if session.is_starting() {
+            return Some(NOT_READY);
+        }
+        if matches!(self.connection, Connection::Failed(_)) {
+            return Some(DISCONNECTED);
+        }
+        let (category, reason) = match id {
+            "session.mode" | "session.mode_cycle" => ("mode", "The agent has no modes"),
+            "session.model" => ("model", "The agent has no model choice"),
+            "session.thought_level" | "session.thought_raise" | "session.thought_lower" => {
+                ("thought_level", "The agent has no thought levels")
+            }
+            _ => return None,
+        };
+        config_ui::option_by_category(&session.config_options, category)
+            .is_none()
+            .then_some(reason)
     }
 
     /// The commands of the visible session.
@@ -1021,6 +1155,9 @@ impl State {
         self.auth_methods.clear();
         self.requests.clear();
         self.login_needed = false;
+        self.pending_options.clear();
+        self.pending_defaults.clear();
+        self.child_view = None;
     }
 
     /// Run the action. An action that a later task implements does nothing.
@@ -1033,7 +1170,7 @@ impl State {
     fn run_with(&mut self, action: &'static Action, argument: &str, now: Instant) {
         let armed = self.quit_armed.take();
         if let Some(reason) = self.unavailable(action) {
-            self.footer_message = Some(reason.to_owned());
+            self.say(reason.to_owned());
             return;
         }
         match action.id {
@@ -1045,6 +1182,16 @@ impl State {
                     });
                 }
             }
+            "session.config" => {
+                self.config_list = ConfigListState::default();
+                self.views.open_overlay(Overlay::ConfigList);
+            }
+            "session.mode" => self.run_category_action("mode", argument),
+            "session.model" => self.run_category_action("model", argument),
+            "session.thought_level" => self.run_category_action("thought_level", argument),
+            "session.mode_cycle" => self.cycle_mode(),
+            "session.thought_raise" => self.step_thought(true),
+            "session.thought_lower" => self.step_thought(false),
             action::CANCEL_OR_QUIT => self.cancel_or_quit(armed, now),
             action::QUIT => self.quit(),
             action::REDRAW => {
@@ -1115,6 +1262,12 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::Help) => self.run_help(id),
             id if self.focus() == Focus::Overlay(Overlay::AgentPicker) => {
                 self.run_agent_picker(id);
+            }
+            id if self.focus() == Focus::Overlay(Overlay::ConfigList) => {
+                self.run_config_list(id);
+            }
+            id if self.focus() == Focus::Overlay(Overlay::ValuePicker) => {
+                self.run_value_picker(id);
             }
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
@@ -1233,6 +1386,25 @@ impl State {
         };
         if matches!(self.connection, Connection::Failed(_)) {
             self.footer_message = Some(DISCONNECTED.to_owned());
+            return;
+        }
+        // While session defaults are still applying, hold the prompt and send
+        // it right after the last default response arrives.
+        if session.setup == Setup::ApplyingDefaults {
+            let (text, removed) = composer::remove_invisible(&self.composer_mut().take());
+            if removed > 0 {
+                let noun = if removed == 1 {
+                    "character"
+                } else {
+                    "characters"
+                };
+                self.say(format!("Removed {removed} invisible {noun}"));
+            }
+            self.add_history(&text);
+            if let Some(visible) = self.sessions.visible_mut() {
+                visible.suggestions.clear();
+                visible.queue.push(vec![ContentBlock::Text(text)]);
+            }
             return;
         }
         // The queue of the capability `prompt-turn` takes a draft for a
@@ -1729,6 +1901,604 @@ impl State {
     /// The session that the main screen shows: the session that the user sees.
     pub fn visible(&self) -> Option<&Session> {
         self.sessions.visible()
+    }
+
+    /// The session on screen: the child session when a child view is open,
+    /// otherwise the visible session.
+    pub fn on_screen(&self) -> Option<&Session> {
+        if let Some(child_id) = &self.child_view
+            && let Some(child) = self.sessions.get(child_id)
+        {
+            return Some(child);
+        }
+        self.sessions.visible()
+    }
+
+    /// Open or close a child view for `id` (used by `subagents` and tests).
+    pub fn set_child_view(&mut self, id: Option<SessionId>) {
+        self.child_view = id;
+    }
+
+    fn in_child_view(&self) -> bool {
+        self.on_screen().is_some_and(|s| s.parent.is_some())
+    }
+
+    /// The last pending value for `option` of `session`, if any.
+    fn pending_option_value(&self, session: &SessionId, option: &str) -> Option<&OptionValue> {
+        self.pending_options
+            .get(session)?
+            .iter()
+            .rev()
+            .find_map(|p| (p.option == option).then_some(&p.value))
+    }
+
+    /// The footer text and pending state of the option of `category` on the
+    /// session on screen (`mode`, `model`, `thought_level`).
+    pub fn footer_option(&self, category: &str) -> Option<(String, bool)> {
+        let session = self.on_screen()?;
+        let option = config_ui::option_by_category(&session.config_options, category)?;
+        let pending = self.pending_option_value(&session.id, &option.id);
+        config_ui::footer_option(session, category, pending)
+    }
+
+    /// The config list overlay state, while it is open.
+    pub fn config_list(&self) -> Option<ConfigListView> {
+        (self.views.overlay() == Some(Overlay::ConfigList)).then(|| {
+            let read_only = self.in_child_view();
+            let (rows, has_any_option) = match self.on_screen() {
+                Some(session) => config_ui::config_list_rows(
+                    &session.config_options,
+                    &self.config_list.filter,
+                    |id| self.pending_option_value(&session.id, id),
+                ),
+                None => (Vec::new(), false),
+            };
+            let selected = self.config_list.selected.min(rows.len().saturating_sub(1));
+            ConfigListView {
+                filter: self.config_list.filter.clone(),
+                rows,
+                selected,
+                read_only,
+                has_any_option,
+            }
+        })
+    }
+
+    /// The value picker overlay state, while it is open.
+    pub fn value_picker(&self) -> Option<ValuePickerView> {
+        if self.views.overlay() != Some(Overlay::ValuePicker) {
+            return None;
+        }
+        let session = self.visible()?;
+        let option = session
+            .config_options
+            .iter()
+            .find(|o| o.is_supported() && o.id == self.value_picker.option_id)?;
+        let pending = self.pending_option_value(&session.id, &option.id);
+        let effective = config_ui::effective_value(option, pending)?;
+        let thought_level = if self.value_picker_is_model() {
+            config_ui::option_by_category(&session.config_options, "thought_level").and_then(|tl| {
+                let tl_pending = self.pending_option_value(&session.id, &tl.id);
+                let tl_eff = config_ui::effective_value(tl, tl_pending)?;
+                Some(config_ui::value_display_name(tl, &tl_eff))
+            })
+        } else {
+            None
+        };
+        Some(config_ui::value_picker_view(
+            option,
+            &effective,
+            thought_level,
+            &self.value_picker.filter,
+            self.value_picker.selected,
+        ))
+    }
+
+    fn value_picker_is_model(&self) -> bool {
+        let Some(session) = self.visible() else {
+            return false;
+        };
+        config_ui::option_by_category(&session.config_options, "model")
+            .is_some_and(|opt| opt.id == self.value_picker.option_id)
+    }
+
+    fn send_set_option(
+        &mut self,
+        session: SessionId,
+        option: String,
+        value: OptionValue,
+        from_defaults: bool,
+    ) {
+        self.pending_options
+            .entry(session.clone())
+            .or_default()
+            .push(PendingOptionSet {
+                option: option.clone(),
+                value: value.clone(),
+                from_defaults,
+            });
+        self.commands.push(ModelCommand::SetOption {
+            session,
+            option,
+            value,
+        });
+    }
+
+    fn run_category_action(&mut self, category: &str, argument: &str) {
+        let Some(session) = self.visible() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let Some(option) =
+            config_ui::option_by_category(&session.config_options, category).cloned()
+        else {
+            return;
+        };
+        let pending = self.pending_option_value(&session_id, &option.id).cloned();
+        let Some(effective) = config_ui::effective_value(&option, pending.as_ref()) else {
+            return;
+        };
+        if argument.is_empty() {
+            let start = config_ui::current_choice_index(&option, &effective);
+            self.open_value_picker(option.id, start, false);
+            return;
+        }
+        let Some(target) = config_ui::find_value_by_arg(&option, argument) else {
+            self.say(format!("No value {argument}"));
+            return;
+        };
+        if target != effective {
+            self.send_set_option(session_id, option.id, target, false);
+        }
+    }
+
+    fn open_value_picker(&mut self, option_id: String, selected: usize, return_to_config: bool) {
+        self.value_picker = ValuePickerState {
+            option_id,
+            filter: String::new(),
+            selected,
+            return_to_config,
+        };
+        self.views.open_overlay(Overlay::ValuePicker);
+    }
+
+    fn cycle_mode(&mut self) {
+        let Some(session) = self.visible() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let Some(option) = config_ui::option_by_category(&session.config_options, "mode").cloned()
+        else {
+            return;
+        };
+        let pending = self.pending_option_value(&session_id, &option.id).cloned();
+        let Some(effective) = config_ui::effective_value(&option, pending.as_ref()) else {
+            return;
+        };
+        if let Some(next) = config_ui::step_mode_cycle(&option, &effective) {
+            self.send_set_option(session_id, option.id, next, false);
+        }
+    }
+
+    fn step_thought(&mut self, raise: bool) {
+        let Some(session) = self.visible() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let Some(option) =
+            config_ui::option_by_category(&session.config_options, "thought_level").cloned()
+        else {
+            return;
+        };
+        let pending = self.pending_option_value(&session_id, &option.id).cloned();
+        let Some(effective) = config_ui::effective_value(&option, pending.as_ref()) else {
+            return;
+        };
+        match config_ui::step_thought(&option, &effective, raise) {
+            config_ui::ThoughtStep::Set(next) => {
+                self.send_set_option(session_id, option.id, next, false);
+            }
+            config_ui::ThoughtStep::AtHighest => self.say("Highest thought level".to_owned()),
+            config_ui::ThoughtStep::AtLowest => self.say("Lowest thought level".to_owned()),
+            config_ui::ThoughtStep::Nothing => {}
+        }
+    }
+
+    fn model_picker_thought_key(&mut self, raise: bool) {
+        if !self.value_picker_is_model() {
+            return;
+        }
+        // With no thought level option, Left and Right have no effect and write
+        // no footer message.
+        let has_thought = self.visible().is_some_and(|session| {
+            config_ui::option_by_category(&session.config_options, "thought_level").is_some()
+        });
+        if !has_thought {
+            return;
+        }
+        if self
+            .set_action_unavailable("session.thought_raise")
+            .is_none()
+        {
+            self.step_thought(raise);
+        }
+    }
+
+    fn config_list_space(&mut self) {
+        let Some(view) = self.config_list() else {
+            return;
+        };
+        if view.read_only {
+            return;
+        }
+        if let Some(row) = view.rows.get(view.selected)
+            && row.is_boolean
+        {
+            self.toggle_config_boolean(&row.id);
+            return;
+        }
+        self.config_list.filter.push(' ');
+        self.config_list.selected = 0;
+    }
+
+    fn toggle_config_boolean(&mut self, option_id: &str) {
+        if self.in_child_view() || matches!(self.connection, Connection::Failed(_)) {
+            return;
+        }
+        let Some(session) = self.visible() else {
+            return;
+        };
+        if session.is_starting() {
+            return;
+        }
+        let session_id = session.id.clone();
+        let Some(option) = session
+            .config_options
+            .iter()
+            .find(|o| o.id == option_id)
+            .cloned()
+        else {
+            return;
+        };
+        let pending = self.pending_option_value(&session_id, &option.id).cloned();
+        if let Some(OptionValue::Boolean(on)) =
+            config_ui::effective_value(&option, pending.as_ref())
+        {
+            self.send_set_option(session_id, option.id, OptionValue::Boolean(!on), false);
+        }
+    }
+
+    fn run_config_list(&mut self, id: &str) {
+        let Some(view) = self.config_list() else {
+            return;
+        };
+        let last = view.rows.len().saturating_sub(1);
+        let selected = view.selected.min(last);
+        match id {
+            "list.up" => self.config_list.selected = selected.saturating_sub(1),
+            "list.down" => self.config_list.selected = (selected + 1).min(last),
+            "list.page_up" => self.config_list.selected = selected.saturating_sub(commands::PAGE),
+            "list.page_down" => {
+                self.config_list.selected = (selected + commands::PAGE).min(last);
+            }
+            "list.first" => self.config_list.selected = 0,
+            "list.last" => self.config_list.selected = last,
+            "list.cancel" => self.close_overlay(),
+            "list.accept" => {
+                if view.read_only {
+                    return;
+                }
+                let Some(row) = view.rows.get(selected) else {
+                    return;
+                };
+                if row.is_boolean {
+                    self.toggle_config_boolean(&row.id);
+                    return;
+                }
+                if matches!(self.connection, Connection::Failed(_)) {
+                    return;
+                }
+                let Some(session) = self.visible() else {
+                    return;
+                };
+                if session.is_starting() {
+                    return;
+                }
+                let session_id = session.id.clone();
+                let Some(option) = session
+                    .config_options
+                    .iter()
+                    .find(|o| o.is_supported() && o.id == row.id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let pending = self.pending_option_value(&session_id, &option.id).cloned();
+                let start = config_ui::effective_value(&option, pending.as_ref())
+                    .map_or(0, |eff| config_ui::current_choice_index(&option, &eff));
+                self.open_value_picker(option.id, start, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn run_value_picker(&mut self, id: &str) {
+        let Some(session) = self.visible() else {
+            self.close_overlay();
+            return;
+        };
+        let session_id = session.id.clone();
+        let Some(option) = session
+            .config_options
+            .iter()
+            .find(|o| o.is_supported() && o.id == self.value_picker.option_id)
+            .cloned()
+        else {
+            if id == "list.cancel" {
+                self.close_value_picker();
+            }
+            return;
+        };
+        let choices = config_ui::filtered_choices(&option, &self.value_picker.filter);
+        let last = choices.len().saturating_sub(1);
+        let selected = self.value_picker.selected.min(last);
+        match id {
+            "list.up" => self.value_picker.selected = selected.saturating_sub(1),
+            "list.down" => self.value_picker.selected = (selected + 1).min(last),
+            "list.page_up" => {
+                self.value_picker.selected = selected.saturating_sub(commands::PAGE);
+            }
+            "list.page_down" => {
+                self.value_picker.selected = (selected + commands::PAGE).min(last);
+            }
+            "list.first" => self.value_picker.selected = 0,
+            "list.last" => self.value_picker.selected = last,
+            "list.cancel" => self.close_value_picker(),
+            "list.accept" => {
+                if let Some(choice) = choices.get(selected) {
+                    let pending = self.pending_option_value(&session_id, &option.id).cloned();
+                    let effective = config_ui::effective_value(&option, pending.as_ref());
+                    if effective.as_ref() != Some(&choice.value)
+                        && !matches!(self.connection, Connection::Failed(_))
+                    {
+                        self.send_set_option(session_id, option.id, choice.value.clone(), false);
+                    }
+                }
+                self.close_value_picker();
+            }
+            _ => {}
+        }
+    }
+
+    fn close_value_picker(&mut self) {
+        if self.value_picker.return_to_config {
+            self.views.open_overlay(Overlay::ConfigList);
+        } else {
+            self.close_overlay();
+        }
+    }
+
+    fn apply_config_options(
+        &mut self,
+        session_id: SessionId,
+        time: Option<SystemTime>,
+        options: Vec<model::ConfigOption>,
+    ) {
+        let old_mode = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| config_ui::option_by_category(&s.config_options, "mode"))
+            .and_then(|opt| {
+                Some((
+                    config_ui::current_value(opt)?,
+                    config_ui::current_display_name(opt)?,
+                ))
+            });
+        let old_model = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| config_ui::option_by_category(&s.config_options, "model"))
+            .and_then(|opt| {
+                Some((
+                    config_ui::current_value(opt)?,
+                    config_ui::current_display_name(opt)?,
+                ))
+            });
+
+        self.sessions.apply(
+            SessionEvent::Update {
+                session: session_id.clone(),
+                time,
+                update: SessionUpdate::ConfigOptions(options),
+            },
+            self.clock(),
+        );
+
+        let user_asked = self
+            .pending_options
+            .get(&session_id)
+            .is_some_and(|pending| !pending.is_empty());
+        if time.is_none() || user_asked {
+            return;
+        }
+        let arrow = if self.settings.ui.ascii { "->" } else { "→" };
+        let new_mode = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| config_ui::option_by_category(&s.config_options, "mode"))
+            .and_then(|opt| {
+                Some((
+                    config_ui::current_value(opt)?,
+                    config_ui::current_display_name(opt)?,
+                ))
+            });
+        let new_model = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| config_ui::option_by_category(&s.config_options, "model"))
+            .and_then(|opt| {
+                Some((
+                    config_ui::current_value(opt)?,
+                    config_ui::current_display_name(opt)?,
+                ))
+            });
+        if let (Some((old_val, old_name)), Some((new_val, new_name))) = (old_mode, new_mode)
+            && old_val != new_val
+            && let Some(session) = self.sessions.get_mut(&session_id)
+        {
+            session.timeline.push(model::Item::Note(model::Note {
+                kind: NoteKind::Information,
+                text: format!("Mode: {old_name} {arrow} {new_name}"),
+            }));
+        }
+        if let (Some((old_val, old_name)), Some((new_val, new_name))) = (old_model, new_model)
+            && old_val != new_val
+            && let Some(session) = self.sessions.get_mut(&session_id)
+        {
+            session.timeline.push(model::Item::Note(model::Note {
+                kind: NoteKind::Information,
+                text: format!("Model: {old_name} {arrow} {new_name}"),
+            }));
+        }
+    }
+
+    fn apply_option_set(
+        &mut self,
+        session_id: SessionId,
+        time: Option<SystemTime>,
+        option: String,
+        value: OptionValue,
+        outcome: Result<Option<Vec<model::ConfigOption>>, String>,
+    ) {
+        let mut from_defaults = false;
+        if let Some(pending) = self.pending_options.get_mut(&session_id) {
+            let pos = pending
+                .iter()
+                .position(|p| p.option == option && p.value == value)
+                .or_else(|| (!pending.is_empty()).then_some(0));
+            if let Some(index) = pos {
+                from_defaults = pending.remove(index).from_defaults;
+            }
+            if pending.is_empty() {
+                self.pending_options.remove(&session_id);
+            }
+        }
+        match &outcome {
+            Ok(_) => {
+                self.sessions.apply(
+                    SessionEvent::Update {
+                        session: session_id.clone(),
+                        time,
+                        update: SessionUpdate::OptionSet {
+                            option,
+                            value,
+                            outcome,
+                        },
+                    },
+                    self.clock(),
+                );
+            }
+            Err(text) => {
+                let clean = safe_text(text);
+                if from_defaults {
+                    if let Some(session) = self.sessions.get_mut(&session_id) {
+                        session.timeline.push(model::Item::Note(model::Note {
+                            kind: NoteKind::Error,
+                            text: clean,
+                        }));
+                    }
+                } else {
+                    self.say(clean);
+                }
+            }
+        }
+        if from_defaults {
+            self.advance_defaults(&session_id);
+        }
+    }
+
+    fn start_session_defaults(&mut self, session_id: &SessionId) {
+        let Some(SelectedAgent::Named { name }) = &self.selected_agent else {
+            return;
+        };
+        let Some(agent) = self.settings.agents.get(name) else {
+            return;
+        };
+        if agent.session_defaults.is_empty() {
+            return;
+        }
+        let entries: VecDeque<(String, String)> =
+            config_ui::ordered_defaults(&agent.session_defaults).into();
+        self.pending_defaults.insert(session_id.clone(), entries);
+        self.advance_defaults(session_id);
+    }
+
+    fn advance_defaults(&mut self, session_id: &SessionId) {
+        loop {
+            let next = self
+                .pending_defaults
+                .get_mut(session_id)
+                .and_then(VecDeque::pop_front);
+            let Some((category, value_text)) = next else {
+                self.pending_defaults.remove(session_id);
+                let queued = if let Some(session) = self.sessions.get_mut(session_id) {
+                    if session.setup == Setup::ApplyingDefaults {
+                        session.setup = Setup::Ready;
+                    }
+                    if session.activity() == Activity::Idle && !session.queue.is_empty() {
+                        Some(session.queue.remove(0))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(content) = queued {
+                    let text = content
+                        .into_iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    self.send_prompt(session_id.clone(), text);
+                }
+                return;
+            };
+            let Some(session) = self.sessions.get(session_id) else {
+                self.pending_defaults.remove(session_id);
+                return;
+            };
+            let found = config_ui::option_by_category(&session.config_options, &category).and_then(
+                |option| {
+                    let target = config_ui::find_value_by_arg(option, &value_text)?;
+                    let current = config_ui::current_value(option)?;
+                    Some((option.id.clone(), current, target))
+                },
+            );
+            match found {
+                None => {
+                    if let Some(session) = self.sessions.get_mut(session_id) {
+                        session.timeline.push(model::Item::Note(model::Note {
+                            kind: NoteKind::Warning,
+                            text: format!(
+                                "No {} value {}",
+                                safe_text(&category),
+                                safe_text(&value_text)
+                            ),
+                        }));
+                    }
+                }
+                Some((_, current, target)) if current == target => {}
+                Some((option_id, _, target)) => {
+                    if let Some(session) = self.sessions.get_mut(session_id) {
+                        session.setup = Setup::ApplyingDefaults;
+                    }
+                    self.send_set_option(session_id.clone(), option_id, target, true);
+                    return;
+                }
+            }
+        }
     }
 
     /// The state of the connection to the agent.

@@ -85,7 +85,11 @@ enum Pending {
         prompt: PromptId,
         content: PromptContent,
     },
-    SetOption(SessionId),
+    SetOption {
+        session: SessionId,
+        option: String,
+        value: OptionValue,
+    },
     SetMode {
         session: SessionId,
         mode: String,
@@ -105,7 +109,7 @@ impl Pending {
             Pending::Open(session)
             | Pending::Prompt(session)
             | Pending::Steering { session, .. }
-            | Pending::SetOption(session)
+            | Pending::SetOption { session, .. }
             | Pending::SetMode { session, .. }
             | Pending::OfSession(session) => Some(session),
             Pending::Initialize
@@ -492,32 +496,53 @@ impl Machine {
                 prompt,
                 content,
             } => self.steering(&session, prompt, content, outcome),
-            Pending::SetOption(session) => {
-                match outcome {
+            Pending::SetOption {
+                session,
+                option,
+                value,
+            } => {
+                let outcome = match outcome {
                     Ok(result) => {
-                        if let Some(options) = result.get("configOptions") {
+                        let resolved = result.get("configOptions").map(|options| {
                             let options = self.options(options).unwrap_or_default();
-                            self.replace_options(&session, options);
-                        }
+                            self.resolve_options(&session, options)
+                        });
+                        Ok(resolved)
                     }
-                    Err(error) => self.failed(&error),
-                }
+                    Err(error) => Err(write::error_text(error.code, &error.message)),
+                };
+                self.update(
+                    &session,
+                    SessionUpdate::OptionSet {
+                        option,
+                        value,
+                        outcome,
+                    },
+                );
                 true
             }
             Pending::SetMode { session, mode } => {
-                match outcome {
+                let outcome = match outcome {
                     Ok(_) => {
                         if let Some(modes) = self
                             .sessions
                             .get_mut(&session)
                             .and_then(|known| known.modes.as_mut())
                         {
-                            modes.current = mode;
+                            modes.current = mode.clone();
                         }
-                        self.mode_option(&session);
+                        Ok(self.synthetic_mode_option(&session).map(|opt| vec![opt]))
                     }
-                    Err(error) => self.failed(&error),
-                }
+                    Err(error) => Err(write::error_text(error.code, &error.message)),
+                };
+                self.update(
+                    &session,
+                    SessionUpdate::OptionSet {
+                        option: "mode".into(),
+                        value: OptionValue::Select(mode),
+                        outcome,
+                    },
+                );
                 true
             }
             Pending::List => {
@@ -624,21 +649,32 @@ impl Machine {
         };
         let id = SessionId::from(id);
         self.sessions.insert(id.clone(), Known::default());
-        let event = match local {
-            Some(local) => SessionEvent::Started {
-                local,
-                id: id.clone(),
-                cwd,
-                additional_directories: additional,
-            },
-            None => SessionEvent::Opened {
-                id: id.clone(),
-                cwd,
-                additional_directories: additional,
-            },
-        };
-        self.session_event(event);
-        self.setup_result(&id, result);
+        let config_options = self.extract_setup_options(&id, result);
+        match local {
+            Some(local) => {
+                self.session_event(SessionEvent::Started {
+                    local,
+                    id,
+                    cwd,
+                    additional_directories: additional,
+                    config_options,
+                });
+            }
+            None => {
+                self.session_event(SessionEvent::Opened {
+                    id: id.clone(),
+                    cwd,
+                    additional_directories: additional,
+                });
+                if !config_options.is_empty() {
+                    self.session_event(SessionEvent::Update {
+                        session: id,
+                        time: None,
+                        update: SessionUpdate::ConfigOptions(config_options),
+                    });
+                }
+            }
+        }
     }
 
     /// The result of `session/load` or `session/resume`. It ends the history.
@@ -648,13 +684,21 @@ impl Machine {
         }
         match outcome {
             Ok(result) => {
+                let config_options = self.extract_setup_options(session, result);
+                if !config_options.is_empty() {
+                    // Initial options of a loaded or resumed session write no note.
+                    self.session_event(SessionEvent::Update {
+                        session: session.clone(),
+                        time: None,
+                        update: SessionUpdate::ConfigOptions(config_options),
+                    });
+                }
                 // The response ends the history of this session and its children only.
                 for member in self.family(session) {
                     if let Some(known) = self.sessions.get_mut(&member) {
                         known.history = false;
                     }
                 }
-                self.setup_result(session, result);
             }
             Err(error) => {
                 self.forget(session);
@@ -667,10 +711,11 @@ impl Machine {
         true
     }
 
-    /// Apply the config options and the modes of a setup result.
-    fn setup_result(&mut self, session: &SessionId, result: &Value) {
+    /// Read the config options and the modes of a setup result and return the
+    /// initial list of options for the session.
+    fn extract_setup_options(&mut self, session: &SessionId, result: &Value) -> Vec<ConfigOption> {
         let Some(result) = result.as_object() else {
-            return;
+            return Vec::new();
         };
         if let Some(modes) = object(result, "modes")
             && let Some(current) = string(modes, "currentModeId")
@@ -689,11 +734,7 @@ impl Machine {
             .get("configOptions")
             .and_then(|options| self.options(options))
             .unwrap_or_default();
-        if options.is_empty() {
-            self.mode_option(session);
-        } else {
-            self.replace_options(session, options);
-        }
+        self.resolve_options(session, options)
     }
 
     fn options(&mut self, value: &Value) -> Option<Vec<ConfigOption>> {
@@ -703,29 +744,41 @@ impl Machine {
         options
     }
 
-    /// The agent options replace the list. With no agent option, the mode
-    /// option from `modes` is the list, when the session has modes.
-    fn replace_options(&mut self, session: &SessionId, options: Vec<ConfigOption>) {
+    /// Update `agent_options` and return the list that takes effect: the agent
+    /// options when non-empty, or the synthetic mode option when `modes` exist.
+    fn resolve_options(
+        &mut self,
+        session: &SessionId,
+        options: Vec<ConfigOption>,
+    ) -> Vec<ConfigOption> {
         let Some(known) = self.sessions.get_mut(session) else {
-            return;
+            return options;
         };
         known.agent_options = !options.is_empty();
-        if options.is_empty() && known.modes.is_some() {
-            self.mode_option(session);
+        if options.is_empty() {
+            self.synthetic_mode_option(session).into_iter().collect()
         } else {
-            self.update(session, SessionUpdate::ConfigOptions(options));
+            options
         }
     }
 
-    /// Send the mode option from `modes`, when the session has no agent option.
-    fn mode_option(&mut self, session: &SessionId) {
-        let Some(known) = self.sessions.get(session) else {
+    /// The agent options replace the list. With no agent option, the mode
+    /// option from `modes` is the list, when the session has modes.
+    fn replace_options(&mut self, session: &SessionId, options: Vec<ConfigOption>) {
+        if !self.sessions.contains_key(session) {
             return;
-        };
+        }
+        let resolved = self.resolve_options(session, options);
+        self.update(session, SessionUpdate::ConfigOptions(resolved));
+    }
+
+    /// The synthetic mode option from `modes`, when the session has no agent option.
+    fn synthetic_mode_option(&self, session: &SessionId) -> Option<ConfigOption> {
+        let known = self.sessions.get(session)?;
         let (Some(modes), false) = (&known.modes, known.agent_options) else {
-            return;
+            return None;
         };
-        let option = ConfigOption {
+        Some(ConfigOption {
             id: "mode".into(),
             name: "Mode".into(),
             description: None,
@@ -734,8 +787,14 @@ impl Machine {
                 current: modes.current.clone(),
                 values: modes.values.clone(),
             },
-        };
-        self.update(session, SessionUpdate::ConfigOptions(vec![option]));
+        })
+    }
+
+    /// Send the mode option from `modes`, when the session has no agent option.
+    fn mode_option(&mut self, session: &SessionId) {
+        if let Some(option) = self.synthetic_mode_option(session) {
+            self.update(session, SessionUpdate::ConfigOptions(vec![option]));
+        }
     }
 
     fn list(&mut self, result: &Value) {
@@ -1084,6 +1143,10 @@ impl Machine {
         let Some(known) = self.sessions.get(&session) else {
             return;
         };
+        // A child session has its own settings; never send a set request for it.
+        if known.parent.is_some() {
+            return;
+        }
         if !known.agent_options {
             if let (Some(_), "mode", OptionValue::Select(mode)) =
                 (&known.modes, option.as_str(), value)
@@ -1097,7 +1160,7 @@ impl Machine {
             }
             return;
         }
-        let params = match value {
+        let params = match &value {
             OptionValue::Select(value) => {
                 json!({ "sessionId": session.0, "configId": option, "value": value })
             }
@@ -1111,7 +1174,11 @@ impl Machine {
         self.request(
             "session/set_config_option",
             params,
-            Pending::SetOption(session),
+            Pending::SetOption {
+                session,
+                option,
+                value,
+            },
         );
     }
 

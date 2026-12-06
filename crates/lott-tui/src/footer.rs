@@ -1,7 +1,7 @@
 //! The footer: the hints or the message on the left, the items of the
 //! session on screen on the right.
 
-use lott_core::model::{Activity, ConfigOption, ConfigValue, Session, token_count};
+use lott_core::model::{Activity, Session, token_count};
 use lott_core::safety::{DisplayOptions, display_width, truncate_to_width_ellipsis};
 use lott_core::settings::{Colors, footer_names};
 use lott_core::{Connection, Context, State};
@@ -35,6 +35,8 @@ struct Item {
     is_mode: bool,
     text: String,
     level: Level,
+    /// `true` while a set request for this option is pending.
+    dim: bool,
 }
 
 /// The footer of `state` as one line of `width` columns.
@@ -94,11 +96,14 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
         if index > 0 {
             spans.push(Span::raw(SEPARATOR));
         }
-        let style = match item.level {
+        let mut style = match item.level {
             Level::Warning if colour => Style::new().yellow(),
             Level::Error if colour => Style::new().red(),
             _ => Style::new(),
         };
+        if item.dim {
+            style = style.dim();
+        }
         spans.push(Span::styled(item.text, style));
     }
     Line::from(spans)
@@ -156,7 +161,7 @@ fn hint_parts(state: &State) -> Vec<String> {
 
 /// The items of the footer that show, in the order of the setting.
 fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
-    let session = state.visible();
+    let session = state.on_screen();
     let cut = |text: &str, width: usize| truncate_to_width_ellipsis(text, width, options);
     let connected = match state.connection() {
         Connection::Connected { name } => Some(name.as_str()),
@@ -166,11 +171,15 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
         .into_iter()
         .filter_map(|name| {
             let mut level = Level::Normal;
+            let mut dim = false;
             let text = match name {
                 "agent" => connected.map(|name| cut(name, AGENT_WIDTH)),
-                "mode" | "model" | "thought_level" => session
-                    .and_then(|session| option(session, name))
-                    .map(|text| cut(&text, NAME_WIDTH)),
+                "mode" | "model" | "thought_level" => {
+                    state.footer_option(name).map(|(text, pending)| {
+                        dim = pending;
+                        cut(&text, NAME_WIDTH)
+                    })
+                }
                 "context" => session
                     .and_then(|session| session.context)
                     .filter(|context| context.size > 0)
@@ -226,31 +235,10 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
                 is_mode: name == "mode",
                 text,
                 level,
+                dim,
             })
         })
         .collect()
-}
-
-/// The text of the option of the category `category`.
-fn option(session: &Session, category: &str) -> Option<String> {
-    let option: &ConfigOption = session
-        .config_options
-        .iter()
-        .find(|option| option.category.as_deref() == Some(category))?;
-    match &option.value {
-        ConfigValue::Select { current, values } => Some(
-            values
-                .iter()
-                .find(|value| value.id == *current)
-                .map_or_else(|| current.clone(), |value| value.name.clone()),
-        ),
-        ConfigValue::Boolean(on) => Some(format!(
-            "{}: {}",
-            option.name,
-            if *on { "on" } else { "off" }
-        )),
-        ConfigValue::Unknown { .. } => None,
-    }
 }
 
 /// `<N> sessions`, with `, <M> wait` when sessions need the user.

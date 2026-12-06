@@ -100,6 +100,8 @@ pub enum Setup {
         /// setup fails.
         return_to: Option<Place>,
     },
+    /// The agent answered `session/new`, and `session_defaults` are still running.
+    ApplyingDefaults,
 }
 
 impl Session {
@@ -122,9 +124,9 @@ impl Session {
         session
     }
 
-    /// Whether the agent has not answered the setup request.
+    /// Whether the setup of the session has not finished yet.
     pub fn is_starting(&self) -> bool {
-        matches!(self.setup, Setup::Starting { .. })
+        matches!(self.setup, Setup::Starting { .. } | Setup::ApplyingDefaults)
     }
 
     /// A child session. Its state is unknown until the agent reports one.
@@ -312,6 +314,11 @@ impl Session {
             },
             SessionUpdate::PlanRemoved { id } => self.plans.retain(|(plan_id, _)| *plan_id != id),
             SessionUpdate::ConfigOptions(options) => self.config_options = options,
+            SessionUpdate::OptionSet {
+                outcome: Ok(Some(options)),
+                ..
+            } => self.config_options = options,
+            SessionUpdate::OptionSet { .. } => {}
             SessionUpdate::Commands(commands) => self.commands = commands,
             SessionUpdate::Usage { context, cost } => {
                 context.apply(&mut self.context);
@@ -724,6 +731,13 @@ pub struct ConfigOption {
     pub value: ConfigValue,
 }
 
+impl ConfigOption {
+    /// Whether `lott` knows how to show and change this option type.
+    pub fn is_supported(&self) -> bool {
+        !matches!(self.value, ConfigValue::Unknown { .. })
+    }
+}
+
 /// The values of a config option.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigValue {
@@ -747,6 +761,17 @@ pub struct SelectValue {
     pub description: Option<String>,
     /// The group of the value, when the agent groups the values.
     pub group: Option<SelectGroup>,
+}
+
+impl SelectValue {
+    /// The label of the value: its name, or its ID when the name is empty.
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
 }
 
 /// A group of values of a select option.
@@ -1011,6 +1036,14 @@ pub enum SessionUpdate {
     },
     /// The list replaces the whole list of config options.
     ConfigOptions(Vec<ConfigOption>),
+    /// The agent answered a request to set a config option.
+    OptionSet {
+        option: String,
+        value: crate::OptionValue,
+        /// `Ok(Some(options))` replaces the full list; `Ok(None)` keeps it;
+        /// `Err(text)` is the error message when the agent refused the value.
+        outcome: Result<Option<Vec<ConfigOption>>, String>,
+    },
     /// The list replaces the whole list of agent commands.
     Commands(Vec<AdvertisedCommand>),
     Usage {

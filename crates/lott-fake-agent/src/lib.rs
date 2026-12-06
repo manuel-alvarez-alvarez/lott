@@ -4,6 +4,7 @@
 //! The steps can also break the protocol, so that tests can check failures.
 //! The agent reads the script from the file that [`SCRIPT_VARIABLE`] names.
 
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,17 @@ pub enum Step {
     },
     /// Answer the last request that the agent read with an error.
     RespondError {
+        code: i64,
+        message: String,
+    },
+    /// Answer the oldest unread-response request with `method` using `result`.
+    RespondFor {
+        method: String,
+        result: Value,
+    },
+    /// Answer the oldest unread-response request with `method` using an error.
+    RespondForError {
+        method: String,
         code: i64,
         message: String,
     },
@@ -112,6 +124,30 @@ impl Script {
     pub fn new_session(self, session_id: &str, save: Option<PathBuf>) -> Self {
         self.then(Step::Read { save }).then(Step::Respond {
             result: json!({ "sessionId": session_id }),
+        })
+    }
+
+    /// Read one `session/new` request, save it to `save` when given, and
+    /// answer it with `result`.
+    #[must_use]
+    pub fn new_session_with(self, result: Value, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+            .then(Step::Respond { result })
+    }
+
+    /// Read one request, save it to `save` when given, and answer it with `result`.
+    #[must_use]
+    pub fn read_and_respond(self, save: Option<PathBuf>, result: Value) -> Self {
+        self.then(Step::Read { save })
+            .then(Step::Respond { result })
+    }
+
+    /// Read one request, save it to `save` when given, and answer it with an error.
+    #[must_use]
+    pub fn read_and_respond_error(self, save: Option<PathBuf>, code: i64, message: &str) -> Self {
+        self.then(Step::Read { save }).then(Step::RespondError {
+            code,
+            message: message.to_owned(),
         })
     }
 
@@ -219,6 +255,28 @@ pub fn session_update(session: &str, update: Value) -> String {
     )
 }
 
+/// A `config_option_update` notification for `session`, as one line.
+pub fn config_option_update(session: &str, options: Value) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": options,
+        }),
+    )
+}
+
+/// A `current_mode_update` notification for `session`, as one line.
+pub fn current_mode_update(session: &str, mode_id: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": mode_id,
+        }),
+    )
+}
+
 /// A `session/request_permission` request, as one line.
 pub fn permission_request(
     id: impl Into<Value>,
@@ -248,6 +306,7 @@ pub fn run_from_env() -> ExitCode {
 pub fn run(script: &Script) -> ExitCode {
     let mut input = io::stdin().lock();
     let mut last_id = Value::Null;
+    let mut pending: VecDeque<(Value, String)> = VecDeque::new();
     for step in &script.0 {
         match step {
             Step::Record { path } => append(path, &serde_json::to_string(&record()).unwrap()),
@@ -261,6 +320,9 @@ pub fn run(script: &Script) -> ExitCode {
                         && let Some(id) = message.get("id")
                     {
                         last_id = id.clone();
+                        if let Some(method) = message.get("method").and_then(Value::as_str) {
+                            pending.push_back((id.clone(), method.to_owned()));
+                        }
                     }
                 }
                 None => return ExitCode::SUCCESS,
@@ -268,16 +330,51 @@ pub fn run(script: &Script) -> ExitCode {
             Step::ReadAll { save } => read_all(&mut input, save.as_deref()),
             Step::Write { line } => write_out(line),
             Step::Respond { result } => {
+                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == last_id) {
+                    pending.remove(pos);
+                }
                 write_out(&json!({ "jsonrpc": "2.0", "id": last_id, "result": result }).to_string())
             }
-            Step::RespondError { code, message } => write_out(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": last_id,
-                    "error": { "code": code, "message": message },
-                })
-                .to_string(),
-            ),
+            Step::RespondError { code, message } => {
+                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == last_id) {
+                    pending.remove(pos);
+                }
+                write_out(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": last_id,
+                        "error": { "code": code, "message": message },
+                    })
+                    .to_string(),
+                )
+            }
+            Step::RespondFor { method, result } => {
+                let id = pending
+                    .iter()
+                    .position(|(_, m)| m == method)
+                    .and_then(|pos| pending.remove(pos))
+                    .map_or_else(|| last_id.clone(), |(id, _)| id);
+                write_out(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+            }
+            Step::RespondForError {
+                method,
+                code,
+                message,
+            } => {
+                let id = pending
+                    .iter()
+                    .position(|(_, m)| m == method)
+                    .and_then(|pos| pending.remove(pos))
+                    .map_or_else(|| last_id.clone(), |(id, _)| id);
+                write_out(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": code, "message": message },
+                    })
+                    .to_string(),
+                );
+            }
             Step::Stderr { line } => {
                 let _ = writeln!(io::stderr(), "{line}");
             }

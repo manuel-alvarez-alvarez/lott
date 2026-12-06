@@ -53,6 +53,8 @@ pub enum SessionEvent {
         id: SessionId,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
+        /// The initial config options from the `session/new` response.
+        config_options: Vec<ConfigOption>,
     },
     /// The agent answered `session/new` or `session/fork` with an error.
     SetupFailed {
@@ -105,6 +107,11 @@ impl Sessions {
     /// The session with this ID: a live session or a child session.
     pub fn get(&self, id: &SessionId) -> Option<&Session> {
         self.sessions.get(id)
+    }
+
+    /// The session with this ID, for mutation by [`crate::State`].
+    pub(crate) fn get_mut(&mut self, id: &SessionId) -> Option<&mut Session> {
+        self.sessions.get_mut(id)
     }
 
     fn at(&self, place: &Place) -> Option<&Session> {
@@ -170,7 +177,7 @@ impl Sessions {
         if was_visible {
             self.visible = match &failed.setup {
                 Setup::Starting { return_to } => return_to.clone(),
-                Setup::Ready => None,
+                Setup::Ready | Setup::ApplyingDefaults => None,
             };
         }
         Some(failed)
@@ -222,16 +229,17 @@ impl Sessions {
                 additional_directories,
             } => {
                 let local = self.oldest_starting();
-                self.open(local, id, cwd, additional_directories);
+                self.open(local, id, cwd, additional_directories, Vec::new());
             }
             SessionEvent::Started {
                 local,
                 id,
                 cwd,
                 additional_directories,
+                config_options,
             } => {
                 let local = self.starting.contains_key(&local).then_some(local);
-                self.open(local, id, cwd, additional_directories);
+                self.open(local, id, cwd, additional_directories, config_options);
             }
             SessionEvent::SetupFailed { local, .. } => {
                 self.fail_setup(local);
@@ -253,8 +261,10 @@ impl Sessions {
         id: SessionId,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
+        config_options: Vec<ConfigOption>,
     ) {
         let mut session = Session::live(id.clone(), cwd, additional_directories);
+        session.config_options = config_options;
         let ready = Place::Ready(id.clone());
         let known = self.live.contains(&ready);
         match local.and_then(|local| self.starting.remove(&local).map(|s| (local, s))) {

@@ -1,6 +1,7 @@
 //! The view. It reads the state and does not change it.
 
 use lott_core::composer;
+use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
 use lott_core::model::Plan;
 use lott_core::safety::{
@@ -9,8 +10,9 @@ use lott_core::safety::{
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
-    AgentFailure, AgentPickerView, AgentRowKind, Connection, HelpView, HistorySearchView, Note,
-    NoteLevel, PaletteView, SPINNER_FRAME, SelectedAgent, SlashList, State,
+    AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
+    HistorySearchView, InlineStyle, Note, NoteLevel, PaletteView, SPINNER_FRAME, SelectedAgent,
+    SlashList, State, ValuePickerRow, ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -76,7 +78,14 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
         if overlay == Overlay::ProtocolLog {
             draw_protocol_log(state, area, frame);
         } else {
-            let block = Block::bordered().title(overlay_title(overlay));
+            let title = if overlay == Overlay::ValuePicker {
+                state
+                    .value_picker()
+                    .map_or_else(|| overlay_title(overlay).to_owned(), |p| p.title)
+            } else {
+                overlay_title(overlay).to_owned()
+            };
+            let block = Block::bordered().title(title);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             if let Some(search) = state.history_search() {
@@ -96,6 +105,10 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
                 draw_help(state, &help, inner, frame);
             } else if let Some(picker) = state.agent_picker() {
                 draw_agent_picker(state, &picker, inner, frame);
+            } else if let Some(list) = state.config_list() {
+                draw_config_list(state, &list, inner, frame);
+            } else if let Some(picker) = state.value_picker() {
+                draw_value_picker(state, &picker, inner, frame);
             }
         }
     } else if let Some(dialog) = state.views().dialog() {
@@ -426,6 +439,183 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
     }
 }
 
+/// Draw the filter and rows of the `session.config` overlay.
+fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let query = truncate_to_width(&format!("> {}", list.filter), width);
+    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
+    if area.height < 2 {
+        return;
+    }
+    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    if let Some(message) = list.empty_message() {
+        frame.render_widget(
+            Paragraph::new(Line::from(message).dim()).wrap(Wrap { trim: false }),
+            body,
+        );
+        return;
+    }
+    let lines = list
+        .rows
+        .iter()
+        .map(|row| {
+            let mut spans = vec![
+                Span::raw(row.name.clone()),
+                Span::raw("  "),
+                if row.pending {
+                    Span::styled(row.value_name.clone(), Style::new().dim())
+                } else {
+                    Span::raw(row.value_name.clone())
+                },
+            ];
+            if let Some(desc) = &row.description {
+                let md = inline_markdown_spans(desc, options);
+                if !md.is_empty() {
+                    spans.push(Span::raw("  "));
+                    spans.extend(md);
+                }
+            }
+            Line::from(truncate_spans_ellipsis(spans, width, options))
+        })
+        .collect();
+    draw_rows(lines, list.selected, body, frame);
+}
+
+/// Draw the filter, group headings and value rows of a value picker.
+fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let query = truncate_to_width(&format!("> {}", picker.filter), width);
+    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
+    if area.height < 2 {
+        return;
+    }
+    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    if picker.rows.is_empty() {
+        frame.render_widget(Line::from("No match").dim(), body);
+        return;
+    }
+    let check = if options.ascii { "+ " } else { "✓ " };
+    let lines: Vec<Line<'static>> = picker
+        .rows
+        .iter()
+        .map(|row| match row {
+            ValuePickerRow::Heading(heading) => {
+                Line::from(truncate_to_width_ellipsis(heading, width, options)).bold()
+            }
+            ValuePickerRow::Value {
+                name,
+                thought_level,
+                description,
+                is_current,
+                is_selected,
+                ..
+            } => {
+                let mut spans = Vec::new();
+                if *is_current {
+                    spans.push(Span::raw(check));
+                } else {
+                    spans.push(Span::raw("  "));
+                }
+                if let Some(level) = thought_level {
+                    spans.push(Span::raw(format!("{name} · {level}")));
+                } else {
+                    spans.push(Span::raw(name.clone()));
+                }
+                if let Some(desc) = description {
+                    let md = inline_markdown_spans(desc, options);
+                    if !md.is_empty() {
+                        spans.push(Span::raw("  "));
+                        spans.extend(md);
+                    }
+                }
+                let line = Line::from(truncate_spans_ellipsis(spans, width, options));
+                if *is_selected { line.reversed() } else { line }
+            }
+        })
+        .collect();
+    let room = usize::from(body.height);
+    let selected_row = picker.selected_row.unwrap_or(0);
+    let mut top = (selected_row + 1).saturating_sub(room);
+    if top > 0
+        && selected_row == top
+        && matches!(picker.rows.get(top - 1), Some(ValuePickerRow::Heading(_)))
+    {
+        top -= 1;
+    }
+    let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
+    frame.render_widget(Text::from(shown), body);
+}
+
+fn inline_markdown_spans(text: &str, options: DisplayOptions) -> Vec<Span<'static>> {
+    parse_inline_markdown(text, options)
+        .into_iter()
+        .map(|span| Span::styled(span.text, inline_style(span.style)))
+        .collect()
+}
+
+fn inline_style(style: InlineStyle) -> Style {
+    let mut out = Style::new();
+    if style.bold {
+        out = out.bold();
+    }
+    if style.italic {
+        out = out.italic();
+    }
+    if style.code {
+        out = out.dim();
+    }
+    if style.strikethrough {
+        out = out.crossed_out();
+    }
+    out
+}
+
+fn truncate_spans_ellipsis(
+    spans: Vec<Span<'static>>,
+    max_width: usize,
+    options: DisplayOptions,
+) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|s| display_width(&s.content)).sum();
+    if total <= max_width {
+        return spans;
+    }
+    let (ellipsis, ellipsis_width) = if options.ascii {
+        ("...", 3)
+    } else {
+        ("\u{2026}", 1)
+    };
+    let budget = max_width.saturating_sub(ellipsis_width);
+    let mut out = Vec::new();
+    let mut used = 0;
+    for span in spans {
+        let w = display_width(&span.content);
+        if used + w <= budget {
+            out.push(span);
+            used += w;
+        } else {
+            if used < budget {
+                let cut = truncate_to_width(&span.content, budget - used);
+                if !cut.is_empty() {
+                    out.push(Span::styled(cut, span.style));
+                }
+            }
+            break;
+        }
+    }
+    if max_width >= ellipsis_width {
+        out.push(Span::raw(ellipsis));
+    }
+    out
+}
+
 /// Draw the slash list above the composer.
 fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
     let height = u16::try_from(list.rows.len())
@@ -520,6 +710,8 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::Palette => "Commands",
         Overlay::Help => "Help",
         Overlay::AgentPicker => "Agents",
+        Overlay::ConfigList => "Config",
+        Overlay::ValuePicker => "Options",
     }
 }
 

@@ -63,5 +63,10 @@ harness = false
 name = "diagnostics"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "session_config"
+harness = false
+
 [lints]
 workspace = true

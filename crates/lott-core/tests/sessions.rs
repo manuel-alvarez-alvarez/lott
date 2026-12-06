@@ -249,6 +249,7 @@ fn each_response_goes_to_the_session_of_its_request() {
             id: id.into(),
             cwd: PathBuf::from("/work/app"),
             additional_directories: Vec::new(),
+            config_options: Vec::new(),
         })
     };
 
@@ -285,6 +286,7 @@ fn an_error_ends_the_session_of_its_request() {
         id: "s2".into(),
         cwd: PathBuf::from("/work/app"),
         additional_directories: Vec::new(),
+        config_options: Vec::new(),
     }));
 
     assert_eq!(state.sessions().live().count(), 1);
@@ -303,6 +305,7 @@ fn an_agent_id_that_looks_like_a_local_id_does_not_replace_a_session() {
         id: "s2".into(),
         cwd: PathBuf::from("/work/app"),
         additional_directories: Vec::new(),
+        config_options: Vec::new(),
     }));
 
     let kept = state.sessions().get(&"starting-2".into()).unwrap();
@@ -321,6 +324,7 @@ fn a_failed_session_shows_the_session_that_became_ready_before_it() {
         id: "b".into(),
         cwd: PathBuf::from("/work/app"),
         additional_directories: Vec::new(),
+        config_options: Vec::new(),
     }));
 
     state.update(session(SessionEvent::SetupFailed {

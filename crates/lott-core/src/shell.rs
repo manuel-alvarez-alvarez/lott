@@ -33,6 +33,10 @@ pub enum Overlay {
     Help,
     /// The agent picker of `agent-catalog`.
     AgentPicker,
+    /// The config option list of `session-config`.
+    ConfigList,
+    /// A value picker of `session-config`.
+    ValuePicker,
 }
 
 impl Overlay {
@@ -41,9 +45,12 @@ impl Overlay {
         match self {
             Overlay::SessionList => Context::Sessions,
             Overlay::TranscriptViewer | Overlay::ProtocolLog | Overlay::Status => Context::Viewer,
-            Overlay::HistorySearch | Overlay::Palette | Overlay::Help | Overlay::AgentPicker => {
-                Context::List
-            }
+            Overlay::HistorySearch
+            | Overlay::Palette
+            | Overlay::Help
+            | Overlay::AgentPicker
+            | Overlay::ConfigList
+            | Overlay::ValuePicker => Context::List,
         }
     }
 }
