@@ -135,3 +135,71 @@ fn the_state_holds_the_settings_and_the_notes_of_the_start() {
         [lott_core::Note::warning("unknown setting ui.\u{fffd}x")]
     );
 }
+
+#[test]
+fn paste_inserts_multiline_text_at_caret_without_running_actions() {
+    let mut state = State::default();
+    state.update(Event::Paste("a\r\nb\rc\x1b[A".into()));
+
+    assert_eq!(state.draft(), "a\nb\nc[A");
+    assert_eq!(state.composer().cursor(), "a\nb\nc[A".len());
+    assert_eq!(state.exit(), None);
+}
+
+#[test]
+fn focus_event_tracks_focus_and_does_not_change_the_draft() {
+    let mut state = State::default();
+    assert!(state.focused());
+
+    state.update(Event::Focus(false));
+    assert!(!state.focused());
+    assert_eq!(state.draft(), "");
+
+    state.update(Event::Focus(true));
+    assert!(state.focused());
+    assert_eq!(state.draft(), "");
+}
+
+#[test]
+fn caret_moves_with_char_left_and_right_and_inserts_at_caret() {
+    let mut state = State::default();
+    for c in "abc".chars() {
+        state.update(Event::Key(Key::plain(KeyCode::Char(c))));
+    }
+    assert_eq!(state.composer().cursor(), 3);
+
+    state.update(Event::Key(Key::plain(KeyCode::Left)));
+    assert_eq!(state.composer().cursor(), 2);
+
+    state.update(Event::Key(Key::new(Modifiers::SHIFT, KeyCode::Enter)));
+    assert_eq!(state.draft(), "ab\nc");
+    assert_eq!(state.composer().cursor(), 3);
+
+    state.update(Event::Key(Key::plain(KeyCode::Right)));
+    assert_eq!(state.composer().cursor(), 4);
+}
+
+#[test]
+fn ctrl_z_requests_suspend_once_and_preserves_draft() {
+    let mut state = State::default();
+    for c in "fix the test".chars() {
+        state.update(Event::Key(Key::plain(KeyCode::Char(c))));
+    }
+
+    state.update(Event::Key(Key::ctrl('z')));
+
+    assert!(state.take_suspend());
+    assert!(!state.take_suspend());
+    assert_eq!(state.draft(), "fix the test");
+    assert_eq!(state.exit(), None);
+}
+
+#[test]
+fn esc_closes_the_open_overlay() {
+    let mut state = State::default();
+    state.update(Event::Key(Key::plain(KeyCode::F(3))));
+    assert!(state.views().overlay().is_some());
+
+    state.update(Event::Key(Key::plain(KeyCode::Esc)));
+    assert!(state.views().overlay().is_none());
+}

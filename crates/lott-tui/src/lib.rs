@@ -3,26 +3,30 @@
 //! The data flows in one direction. An event changes the [`State`], and
 //! [`view`] draws the state.
 
+mod decoder;
 mod input;
 mod keys;
 mod layout;
+mod probe;
 mod screen;
 mod terminal;
 
 use std::io;
 
-use input::Events;
+use input::{Events, InputControl};
 use lott_core::{AgentCommand, AgentPort, Event, Exit, State};
-use ratatui::backend::Backend;
+use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 
+pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
 pub use layout::{LIVE_ROWS, LiveArea, Regions};
+pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
 pub use screen::{QUIT_HINT, regions, view};
-pub use terminal::{require_terminal, with_terminal};
+pub use terminal::{enable_modes, require_terminal, with_terminal};
 
-/// Take the terminal, connect to the agent and run the user interface until
-/// an event ends it. Stop the agent before the return.
+/// Take the terminal, probe its features, connect to the agent and run the
+/// user interface until an event ends it. Stop the agent before the return.
 ///
 /// # Errors
 ///
@@ -33,12 +37,15 @@ pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io
     terminal::require_terminal()?;
     // Listen for the signals before the terminal changes.
     let signals = input::signals()?;
+    let program_status = state.settings().terminal.program_status;
     let mut link = None;
     let result = with_terminal(|terminal| {
-        let (events, sender) = input::start(signals)?;
+        let (probes, early, decoder) = input::probe(program_status)?;
+        terminal::enable_modes(&probes)?;
+        let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent.
         link = Some(agent.connect(command, input::agent_events(sender)));
-        drive(terminal, &mut state, &events).or_else(|error| {
+        drive(terminal, &mut state, &events, &control, &probes).or_else(|error| {
             // A closed terminal gives an error and `SIGHUP` in any order.
             // The signal is then the cause of the end.
             state.update(events.late_signal().ok_or(error)?);
@@ -55,7 +62,13 @@ pub fn run(mut state: State, agent: &dyn AgentPort, command: AgentCommand) -> io
 }
 
 /// Draw the state and apply the events, until an event ends the run.
-fn drive(terminal: &mut DefaultTerminal, state: &mut State, events: &Events) -> io::Result<Exit> {
+fn drive(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    events: &Events,
+    control: &InputControl,
+    probes: &ProbeResults,
+) -> io::Result<Exit> {
     let size = terminal.size()?;
     state.update(Event::Resize {
         columns: size.width,
@@ -63,16 +76,39 @@ fn drive(terminal: &mut DefaultTerminal, state: &mut State, events: &Events) -> 
     });
     let mut painter = Painter::default();
     loop {
-        painter.draw(terminal, state)?;
+        draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
         match events.next(state.deadline())? {
             Some(Some(event)) => state.update(event),
             Some(None) => {}
             None => state.update(Event::Tick),
         }
+        if state.take_suspend() {
+            terminal::suspend(terminal, probes, || control.pause(), || control.resume())?;
+        }
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
     }
+}
+
+fn draw_frame(
+    painter: &mut Painter,
+    terminal: &mut DefaultTerminal,
+    state: &State,
+    synchronized_output: bool,
+) -> io::Result<()> {
+    if synchronized_output {
+        terminal::begin_sync(&mut io::stdout().lock())?;
+    }
+    let drawn = painter.draw(terminal, state);
+    if synchronized_output {
+        let ended = terminal::end_sync(&mut io::stdout().lock());
+        drawn?;
+        ended?;
+    } else {
+        drawn?;
+    }
+    Ok(())
 }
 
 /// The drawer of the screen. It draws each cell again after `app.redraw`.
@@ -95,9 +131,17 @@ impl Painter {
     ) -> Result<(), B::Error> {
         if state.redraws() != self.redraws {
             self.redraws = state.redraws();
-            terminal.clear()?;
+            clear_for_redraw(terminal)?;
         }
         terminal.draw(|frame| view(state, frame))?;
         Ok(())
     }
+}
+
+/// Clear the screen and reset the previous buffer so the next `draw` writes
+/// every cell, without calling `Terminal::clear` (which queries `CSI 6 n`).
+pub(crate) fn clear_for_redraw<B: Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+    terminal.backend_mut().clear_region(ClearType::All)?;
+    terminal.swap_buffers();
+    Ok(())
 }

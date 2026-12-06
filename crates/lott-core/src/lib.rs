@@ -56,6 +56,8 @@ pub enum Event {
         columns: u16,
         rows: u16,
     },
+    /// A focus report from the terminal: `true` for focus gained, `false` for lost.
+    Focus(bool),
     Signal(Signal),
     Agent(AgentEvent),
     /// The user runs an action without a key: from the palette or a slash
@@ -115,6 +117,10 @@ pub struct State {
     screen: ScreenSize,
     /// The draft handed to `prompt.submit`, until task 3.3 sends or queues it.
     submitted: Option<String>,
+    /// Whether the last focus report was a loss of focus.
+    unfocused: bool,
+    /// Whether `app.suspend` asked the terminal loop to stop `lott`.
+    suspend: bool,
     /// The time of the step `Ctrl+C again to quit` of the cancel table.
     quit_armed: Option<Instant>,
     /// The count of the requests to draw each cell again.
@@ -171,6 +177,7 @@ impl State {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
             }
+            Event::Focus(focused) => self.unfocused = !focused,
             Event::Run(action) => self.run(action, now),
             Event::Tick => {
                 if self.deadline().is_some_and(|deadline| now >= deadline) {
@@ -200,8 +207,21 @@ impl State {
                 self.quit_armed = armed;
                 self.redraws += 1;
             }
+            action::SUSPEND => {
+                self.quit_armed = armed;
+                self.suspend = true;
+            }
             "session.list" => self.views.open_overlay(Overlay::SessionList),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
+            "view.close" if matches!(self.focus(), Focus::Overlay(Overlay::TranscriptViewer)) => {
+                self.views.close_focus();
+            }
+            "list.cancel" if matches!(self.focus(), Focus::Overlay(Overlay::SessionList)) => {
+                self.views.close_focus();
+            }
+            "app.interrupt" => {
+                self.views.close_focus();
+            }
             "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Quit { .. })) => {
                 self.end(Exit::Quit);
             }
@@ -370,6 +390,17 @@ impl State {
     /// Take the draft passed to `prompt.submit`, if one is pending.
     pub fn take_submitted(&mut self) -> Option<String> {
         self.submitted.take()
+    }
+
+    /// Whether the terminal has the focus. A terminal that sent no focus
+    /// report counts as focused.
+    pub fn focused(&self) -> bool {
+        !self.unfocused
+    }
+
+    /// Take and clear a pending `app.suspend` request.
+    pub fn take_suspend(&mut self) -> bool {
+        std::mem::take(&mut self.suspend)
     }
 
     /// The session that the main screen shows: the first live session.

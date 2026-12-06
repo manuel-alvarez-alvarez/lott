@@ -103,6 +103,9 @@ pub const QUIT: &str = "app.quit";
 /// The ID of the action that draws each cell of the screen again.
 pub const REDRAW: &str = "app.redraw";
 
+/// The ID of the action that stops `lott` as a job of the shell.
+pub const SUSPEND: &str = "app.suspend";
+
 /// Each action, in the order of the tables of the specs.
 pub fn actions() -> &'static [Action] {
     ACTIONS

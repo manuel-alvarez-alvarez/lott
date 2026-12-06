@@ -1123,6 +1123,7 @@ dependencies = [
  "lott-host",
  "lott-tui",
  "portable-pty",
+ "rustix",
  "serde_json",
  "tempfile",
  "vt100",
@@ -1172,6 +1173,7 @@ dependencies = [
  "insta",
  "lott-core",
  "ratatui",
+ "rustix",
  "signal-hook 0.4.6",
 ]
 

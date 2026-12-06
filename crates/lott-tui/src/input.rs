@@ -1,24 +1,79 @@
-//! The sources of events: the keys of the terminal and the signals.
+//! The sources of events: raw terminal input (probes, keys, pastes, focus)
+//! and operating system signals.
 //!
-//! Each source has its own thread. A closed terminal can block the reader of
-//! the keys, and the signal `SIGHUP` must still arrive.
+//! Each source has its own thread. A closed terminal can block or end the
+//! input reader, and the signal `SIGHUP` must still arrive.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use lott_core::{AgentEvent, Event, Signal};
-use ratatui::crossterm::event;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
-use crate::keys::key_of;
+use crate::decoder::{Decoded, Decoder};
+use crate::probe::{self, PROBE_TIMEOUT, ProbeResults};
 
 /// `None` tells that only the terminal changed, such as its size.
 pub(crate) type Message = io::Result<Option<Event>>;
 
 pub(crate) struct Events(Receiver<Message>);
+
+/// Pause, resume and stop control for the background terminal input reader.
+pub(crate) struct InputControl {
+    wake_write: OwnedFd,
+    state: Arc<(Mutex<ReaderState>, Condvar)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReaderState {
+    Running,
+    PauseRequested,
+    Paused,
+    Stopped,
+}
+
+impl InputControl {
+    /// Pause reading standard input and wait until the reader thread is parked.
+    pub(crate) fn pause(&self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().expect("reader state lock");
+        if *guard == ReaderState::Running {
+            *guard = ReaderState::PauseRequested;
+            let _ = rustix::io::write(&self.wake_write, b"p");
+            while *guard == ReaderState::PauseRequested {
+                guard = cvar.wait(guard).expect("reader state condvar");
+            }
+        }
+    }
+
+    /// Resume reading standard input after a suspend.
+    pub(crate) fn resume(&self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().expect("reader state lock");
+        if *guard == ReaderState::Paused {
+            *guard = ReaderState::Running;
+            cvar.notify_all();
+        }
+    }
+}
+
+impl Drop for InputControl {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().expect("reader state lock");
+        *guard = ReaderState::Stopped;
+        cvar.notify_all();
+        drop(guard);
+        let _ = rustix::io::write(&self.wake_write, b"s");
+    }
+}
 
 /// A source of agent events for the loop.
 pub(crate) fn agent_events(sender: Sender<Message>) -> Box<dyn Fn(AgentEvent) + Send> {
@@ -58,46 +113,248 @@ impl Events {
     }
 }
 
-/// Catch the signals that end a run. From here on they do not kill the process.
+/// Catch the signals that end or resize a run. From here on they do not kill the process.
 pub(crate) fn signals() -> io::Result<Signals> {
-    Signals::new([SIGINT, SIGTERM, SIGHUP])
+    Signals::new([SIGINT, SIGTERM, SIGHUP, SIGWINCH])
 }
 
-/// Start the sources. The terminal must be in raw mode.
-///
-/// The sender gives the loop the messages of one more source.
-pub(crate) fn start(mut signals: Signals) -> io::Result<(Events, Sender<Message>)> {
-    // The first poll makes Crossterm listen for a new size. Do it before the
-    // first draw, so that no change of the size is lost.
-    event::poll(Duration::ZERO)?;
-    let (sender, receiver) = mpsc::channel();
-    let other = sender.clone();
-    let keys: Sender<Message> = sender.clone();
-    thread::spawn(move || {
-        loop {
-            let message = event::read().map(|input| match input {
-                event::Event::Key(key) if key.is_press() => key_of(key).map(Event::Key),
-                event::Event::Paste(text) => Some(Event::Paste(text)),
-                event::Event::Resize(columns, rows) => Some(Event::Resize { columns, rows }),
-                _ => None,
-            });
-            let failed = message.is_err();
-            if keys.send(message).is_err() || failed {
-                break;
-            }
+/// Write the start probes and read answers until device attributes arrive or
+/// [`PROBE_TIMEOUT`] elapses. Any non-probe input decoded during the wait is
+/// returned in `early` so it is not lost.
+pub(crate) fn probe(program_status: bool) -> io::Result<(ProbeResults, Vec<Event>, Decoder)> {
+    let start = Instant::now();
+    let deadline = start + PROBE_TIMEOUT;
+    probe::write_probe_queries(&mut io::stdout().lock(), program_status)?;
+
+    let stdin = rustix::stdio::stdin();
+    let mut decoder = Decoder::new();
+    let mut results = ProbeResults::default();
+    let mut early = Vec::new();
+    let mut decoded = Vec::new();
+    let mut buf = [0u8; 512];
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
         }
+        let remaining = deadline.saturating_duration_since(now);
+        let wait = decoder.timeout(now).map_or(remaining, |t| t.min(remaining));
+        let ts = duration_to_timespec(wait);
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        match poll(&mut fds, Some(&ts)) {
+            Ok(0) => {
+                decoder.flush_timeout(Instant::now(), &mut decoded);
+                if drain_probe(&mut decoded, &mut results, &mut early) {
+                    break;
+                }
+            }
+            Ok(_) => {
+                let revents = fds[0].revents();
+                if revents.contains(PollFlags::IN) {
+                    match rustix::io::read(stdin, &mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            decoder.push(&buf[..n], Instant::now(), &mut decoded);
+                            if drain_probe(&mut decoded, &mut results, &mut early) {
+                                break;
+                            }
+                        }
+                        Err(Errno::INTR) => continue,
+                        Err(err) => return Err(io::Error::from(err)),
+                    }
+                } else if revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+                    break;
+                }
+            }
+            Err(Errno::INTR) => continue,
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+
+    decoder.flush_timeout(Instant::now(), &mut decoded);
+    drain_probe(&mut decoded, &mut results, &mut early);
+    Ok((results, early, decoder))
+}
+
+fn drain_probe(
+    decoded: &mut Vec<Decoded>,
+    results: &mut ProbeResults,
+    early: &mut Vec<Event>,
+) -> bool {
+    let mut ended = false;
+    for item in decoded.drain(..) {
+        match item {
+            Decoded::Probe(answer) => {
+                if !ended && results.record(answer) {
+                    ended = true;
+                }
+            }
+            Decoded::Key(key) => early.push(Event::Key(key)),
+            Decoded::Paste(text) => early.push(Event::Paste(text)),
+            Decoded::Focus(focused) => early.push(Event::Focus(focused)),
+        }
+    }
+    ended
+}
+
+/// Start the event sources. The terminal must be in raw mode.
+///
+/// The sender gives the loop the messages of one more source (the agent).
+pub(crate) fn start(
+    mut signals: Signals,
+    decoder: Decoder,
+    early: Vec<Event>,
+) -> io::Result<(Events, Sender<Message>, InputControl)> {
+    let (wake_read, wake_write) = rustix::pipe::pipe().map_err(io::Error::from)?;
+    let state = Arc::new((Mutex::new(ReaderState::Running), Condvar::new()));
+    let (sender, receiver) = mpsc::channel();
+    for event in early {
+        let _ = sender.send(Ok(Some(event)));
+    }
+    let other = sender.clone();
+    let keys = sender.clone();
+    let reader_state = Arc::clone(&state);
+
+    thread::spawn(move || {
+        read_stdin_loop(wake_read, decoder, keys, reader_state);
     });
+
     thread::spawn(move || {
         for number in signals.forever() {
-            let signal = match number {
-                SIGINT => Signal::Interrupt,
-                SIGTERM => Signal::Terminate,
-                _ => Signal::Hangup,
+            let message = match number {
+                SIGINT => Ok(Some(Event::Signal(Signal::Interrupt))),
+                SIGTERM => Ok(Some(Event::Signal(Signal::Terminate))),
+                SIGHUP => Ok(Some(Event::Signal(Signal::Hangup))),
+                // The raw reader gets no resize event, so read the new size here.
+                SIGWINCH => match ratatui::crossterm::terminal::size() {
+                    Ok((columns, rows)) => Ok(Some(Event::Resize { columns, rows })),
+                    Err(_) => Ok(None),
+                },
+                _ => continue,
             };
-            if sender.send(Ok(Some(Event::Signal(signal)))).is_err() {
+            if sender.send(message).is_err() {
                 break;
             }
         }
     });
-    Ok((Events(receiver), other))
+
+    Ok((Events(receiver), other, InputControl { wake_write, state }))
+}
+
+fn read_stdin_loop(
+    wake_read: OwnedFd,
+    mut decoder: Decoder,
+    sender: Sender<Message>,
+    state: Arc<(Mutex<ReaderState>, Condvar)>,
+) {
+    let stdin = rustix::stdio::stdin();
+    let mut buf = [0u8; 512];
+    let mut decoded = Vec::new();
+    let mut wake_buf = [0u8; 64];
+
+    loop {
+        if !wait_if_paused(&state) {
+            break;
+        }
+        let now = Instant::now();
+        let timeout = decoder.timeout(now).map(duration_to_timespec);
+        let mut fds = [
+            PollFd::new(&stdin, PollFlags::IN),
+            PollFd::new(&wake_read, PollFlags::IN),
+        ];
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(0) => {
+                decoder.flush_timeout(Instant::now(), &mut decoded);
+                if !send_decoded(&mut decoded, &sender) {
+                    break;
+                }
+            }
+            Ok(_) => {
+                if fds[1].revents().contains(PollFlags::IN) {
+                    let _ = rustix::io::read(&wake_read, &mut wake_buf);
+                    if !wait_if_paused(&state) {
+                        break;
+                    }
+                    continue;
+                }
+                let revents = fds[0].revents();
+                if revents.contains(PollFlags::IN) {
+                    match rustix::io::read(stdin, &mut buf) {
+                        Ok(0) => {
+                            let _ = sender.send(Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "the terminal closed",
+                            )));
+                            break;
+                        }
+                        Ok(n) => {
+                            decoder.push(&buf[..n], Instant::now(), &mut decoded);
+                            if !send_decoded(&mut decoded, &sender) {
+                                break;
+                            }
+                        }
+                        Err(Errno::INTR) => continue,
+                        Err(err) => {
+                            let _ = sender.send(Err(io::Error::from(err)));
+                            break;
+                        }
+                    }
+                } else if revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+                    let _ = sender.send(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "the terminal closed",
+                    )));
+                    break;
+                }
+            }
+            Err(Errno::INTR) => continue,
+            Err(err) => {
+                let _ = sender.send(Err(io::Error::from(err)));
+                break;
+            }
+        }
+    }
+
+    let (lock, cvar) = &*state;
+    let mut guard = lock.lock().expect("reader state lock");
+    *guard = ReaderState::Stopped;
+    cvar.notify_all();
+}
+
+/// Return `false` if the reader should exit; park on the condvar while paused.
+fn wait_if_paused(state: &(Mutex<ReaderState>, Condvar)) -> bool {
+    let (lock, cvar) = state;
+    let mut guard = lock.lock().expect("reader state lock");
+    if *guard == ReaderState::PauseRequested {
+        *guard = ReaderState::Paused;
+        cvar.notify_all();
+    }
+    while *guard == ReaderState::Paused {
+        guard = cvar.wait(guard).expect("reader state condvar");
+    }
+    *guard != ReaderState::Stopped
+}
+
+fn send_decoded(decoded: &mut Vec<Decoded>, sender: &Sender<Message>) -> bool {
+    for item in decoded.drain(..) {
+        let event = match item {
+            Decoded::Key(key) => Event::Key(key),
+            Decoded::Paste(text) => Event::Paste(text),
+            Decoded::Focus(focused) => Event::Focus(focused),
+            // Late probe answers are dropped silently.
+            Decoded::Probe(_) => continue,
+        };
+        if sender.send(Ok(Some(event))).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+fn duration_to_timespec(duration: Duration) -> Timespec {
+    Timespec {
+        tv_sec: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(duration.subsec_nanos()),
+    }
 }

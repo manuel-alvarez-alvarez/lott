@@ -58,6 +58,14 @@ pub enum Step {
     Sleep {
         milliseconds: u64,
     },
+    /// Wait until `path` exists on disk.
+    WaitForFile {
+        path: PathBuf,
+    },
+    /// Create or append an empty line to `path`.
+    Touch {
+        path: PathBuf,
+    },
     Exit {
         status: u8,
     },
@@ -182,6 +190,12 @@ pub fn run(script: &Script) -> ExitCode {
                 }
             }
             Step::Sleep { milliseconds } => thread::sleep(Duration::from_millis(*milliseconds)),
+            Step::WaitForFile { path } => {
+                while !path.exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Step::Touch { path } => append(path, ""),
             Step::Exit { status } => return ExitCode::from(*status),
             Step::CloseStdout => close_stdout(),
         }
