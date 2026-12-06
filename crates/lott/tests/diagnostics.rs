@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
+use common::{QUIT, Terminal, flowing_text};
 use libtest_mimic::{Arguments, Trial};
 use lott_acp::Acp;
 use lott_core::model::{Item, LocalId};
@@ -158,7 +158,7 @@ impl Fixture {
 
 fn wait_for_text(terminal: &Terminal, text: &str) {
     terminal.wait_until(&format!("the screen shows {text:?}"), |terminal| {
-        terminal.screen().contents().contains(text)
+        flowing_text(&terminal.screen()).contains(text)
     });
 }
 
@@ -372,7 +372,7 @@ fn missing_log_directory_still_completes_handshake_and_shows_note() {
     wait_for_text(&terminal, "Connected: Fake Agent");
     let expected_prefix = format!("Cannot write the log file {}:", bad_log.display());
     wait_for_text(&terminal, &expected_prefix);
-    let screen = terminal.screen().contents();
+    let screen = flowing_text(&terminal.screen());
     assert_eq!(screen.matches(&expected_prefix).count(), 1, "{screen}");
     assert!(!fixture.path("no").exists());
 

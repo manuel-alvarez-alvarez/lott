@@ -222,6 +222,18 @@ pub fn screen_of(output: &[u8], columns: u16, rows: u16) -> vt100::Screen {
     parser.screen().clone()
 }
 
+/// The text of `screen`, with each run of white space as one space.
+///
+/// `lott` wraps a long line at a space, so a row end can stand for a space.
+/// A long temporary path, as macOS gives, can wrap a line that fits on Linux.
+pub fn flowing_text(screen: &vt100::Screen) -> String {
+    screen
+        .contents()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Open a pseudo-terminal of 100x30.
 ///
 /// Under load, the macOS kernel can fail an open with its internal code -6

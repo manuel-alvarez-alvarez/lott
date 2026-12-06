@@ -165,9 +165,9 @@ fn an_unanswered_session_request_shows_the_starting_session() {
 
     wait_for_text(&terminal, "Starting session");
 
-    let screen = terminal.screen().contents();
-    assert!(screen.contains("Connected"), "{screen}");
-    assert!(screen.contains("Fake Agent"), "{screen}");
+    // A frame can reach the terminal in several writes.
+    wait_for_text(&terminal, "Connected");
+    wait_for_text(&terminal, "Fake Agent");
     quit(&mut terminal);
 }
 
@@ -195,8 +195,7 @@ fn a_failed_first_session_shows_the_error() {
 
     wait_for_text(&terminal, "Session failed");
 
-    let screen = terminal.screen().contents();
-    assert!(screen.contains("Error -32603: boom"), "{screen}");
+    wait_for_text(&terminal, "Error -32603: boom");
     quit(&mut terminal);
 }
 

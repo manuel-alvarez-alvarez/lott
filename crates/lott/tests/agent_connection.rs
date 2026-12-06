@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
+use common::{QUIT, Terminal, flowing_text};
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
@@ -270,7 +270,7 @@ fn wait_for(claim: &str, holds: impl Fn() -> bool) {
 
 fn wait_for_text(terminal: &Terminal, text: &str) {
     terminal.wait_until(&format!("the screen shows {text:?}"), |terminal| {
-        terminal.screen().contents().contains(text)
+        flowing_text(&terminal.screen()).contains(text)
     });
 }
 
@@ -433,7 +433,7 @@ fn a_slow_agent_connects() {
             }),
     );
     let mut terminal = fixture.lott_with_agent();
-    assert!(terminal.screen().contents().contains("Connecting"));
+    wait_for_text(&terminal, "Connecting");
 
     wait_for_text(&terminal, "Connected");
 
@@ -501,9 +501,9 @@ fn a_missing_program_shows_a_start_failure() {
 
     wait_for_text(&terminal, "Agent failed to start");
 
-    let screen = terminal.screen().contents();
-    assert!(screen.contains("no-such-program"), "{screen}");
-    assert!(screen.contains("No such file or directory"), "{screen}");
+    // A frame can reach the terminal in several writes.
+    wait_for_text(&terminal, "no-such-program");
+    wait_for_text(&terminal, "No such file or directory");
     thread::sleep(Duration::from_millis(300));
     assert!(terminal.is_running());
     quit(&mut terminal);
@@ -518,7 +518,7 @@ fn a_program_without_execute_permission_shows_a_start_failure() {
 
     wait_for_text(&terminal, "Agent failed to start");
 
-    assert!(terminal.screen().contents().contains("Permission denied"));
+    wait_for_text(&terminal, "Permission denied");
     quit(&mut terminal);
 }
 
@@ -532,9 +532,8 @@ fn an_error_response_fails_the_handshake() {
 
     wait_for_text(&terminal, "Handshake failed");
 
-    let screen = terminal.screen().contents();
-    assert!(screen.contains("-32603"), "{screen}");
-    assert!(screen.contains("boom"), "{screen}");
+    wait_for_text(&terminal, "-32603");
+    wait_for_text(&terminal, "boom");
     quit(&mut terminal);
 }
 
@@ -804,8 +803,8 @@ fn a_notification_and_an_invalid_line_keep_the_connection() {
 
     thread::sleep(Duration::from_millis(200));
     assert!(terminal.is_running());
+    wait_for_text(&terminal, "Connected: Fake Agent");
     let screen = terminal.screen().contents();
-    assert!(screen.contains("Connected: Fake Agent"), "{screen}");
     assert!(!screen.contains("hello"), "{screen}");
     quit(&mut terminal);
 }

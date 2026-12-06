@@ -5,6 +5,7 @@
 //! - the fake agent (when [`SCRIPT_VARIABLE`] is set),
 //! - a minimal POSIX job-control parent (when `LOTT_TEST_JOB_CONTROL` is set),
 //!   so `SIGTSTP` genuinely stops `lott` in a non-orphaned process group,
+//! - the gate that starts `lott` in the foreground (when `LOTT_TEST_JOB_GATE` is set),
 //! - a crash harness with terminal modes enabled (when `LOTT_TEST_CRASH_MODES` is set).
 
 #[allow(dead_code)]
@@ -30,6 +31,7 @@ use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use tempfile::TempDir;
 
 const JOB_CONTROL_VAR: &str = "LOTT_TEST_JOB_CONTROL";
+const JOB_GATE_VAR: &str = "LOTT_TEST_JOB_GATE";
 const CRASH_MODES_VAR: &str = "LOTT_TEST_CRASH_MODES";
 
 const QUERY_KEYBOARD: &str = "\x1b[?u";
@@ -54,6 +56,9 @@ const CTRL_Z: &[u8] = b"\x1a";
 const F3: &[u8] = b"\x1bOR";
 
 fn main() -> ExitCode {
+    if std::env::var_os(JOB_GATE_VAR).is_some() {
+        run_job_gate();
+    }
     if let Some(dir) = std::env::var_os(JOB_CONTROL_VAR) {
         return run_job_control(Path::new(&dir));
     }
@@ -174,9 +179,13 @@ fn run_job_control(dir: &Path) -> ExitCode {
     let program = args.next().expect("job control expects a program");
     let rest: Vec<_> = args.collect();
 
-    let mut child = Command::new(program)
+    // The gate becomes `lott` after the call to `tcsetpgrp` below.
+    let gate = std::env::current_exe().expect("test binary path");
+    let mut child = Command::new(gate)
+        .arg(program)
         .args(rest)
         .env_remove(JOB_CONTROL_VAR)
+        .env(JOB_GATE_VAR, "1")
         .process_group(0)
         .spawn()
         .expect("lott spawns under job control");
@@ -202,6 +211,26 @@ fn run_job_control(dir: &Path) -> ExitCode {
         let _ = child.try_wait();
         ExitCode::from(u8::try_from(code).unwrap_or(1))
     }
+}
+
+/// Wait until the process group of this process is the foreground group of
+/// the terminal, then become the program of the arguments.
+///
+/// A background process group stops with `SIGTTOU` when it changes the
+/// terminal modes. So without the gate, `lott` can stop at its start under
+/// load, before the job-control parent gives it the terminal.
+fn run_job_gate() -> ! {
+    let mut args = std::env::args_os().skip(1);
+    let program = args.next().expect("the gate expects a program");
+    let group = rustix::process::getpgrp();
+    while rustix::termios::tcgetpgrp(rustix::stdio::stdin()).ok() != Some(group) {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let error = Command::new(program)
+        .args(args)
+        .env_remove(JOB_GATE_VAR)
+        .exec();
+    panic!("the gate starts the program: {error}");
 }
 
 fn run_crash_with_modes() -> ExitCode {

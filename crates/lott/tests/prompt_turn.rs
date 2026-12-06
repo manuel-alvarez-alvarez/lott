@@ -285,7 +285,7 @@ fn a_draft_after_the_agent_exited_shows_the_reason() {
     terminal.press(b"hello\r");
 
     wait_for_text(&terminal, "The session is disconnected");
-    assert!(terminal.screen().contents().contains("hello"));
+    wait_for_text(&terminal, "hello");
     // The quit key does not quit while the draft holds text.
     terminal.press(b"\x03");
     wait_for_text_gone(&terminal, "hello");
