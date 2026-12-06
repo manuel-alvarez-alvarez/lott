@@ -218,6 +218,9 @@ fn drive(
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
+        for command in state.take_commands() {
+            connection.link.send(command);
+        }
         if state.take_restart() {
             // The screen shows `Connecting` while the old agent stops.
             draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;

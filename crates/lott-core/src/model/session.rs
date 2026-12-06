@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use crate::composer::Draft;
 
+use super::Place;
 use super::content::{
     CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId, SessionId,
     TerminalId, ToolCallId,
@@ -55,6 +56,23 @@ pub struct Session {
     pub suggestions: Vec<PromptContent>,
     /// The background work. `None`: the agent did not report it.
     pub background: Option<Vec<BackgroundWork>>,
+    /// Whether the setup request of the session is still open.
+    pub setup: Setup,
+}
+
+/// The setup state of a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Setup {
+    /// The agent answered the setup request.
+    #[default]
+    Ready,
+    /// `lott` sent `session/new` or `session/fork` and has no answer. The ID
+    /// of the session is a local one until the answer comes.
+    Starting {
+        /// The session that was visible before, which shows again when the
+        /// setup fails.
+        return_to: Option<Place>,
+    },
 }
 
 impl Session {
@@ -64,6 +82,22 @@ impl Session {
         session.cwd = Some(cwd);
         session.additional_directories = Some(additional);
         session
+    }
+
+    /// A session whose setup request is open, under a local ID.
+    pub(crate) fn starting(
+        cwd: PathBuf,
+        additional: Vec<PathBuf>,
+        return_to: Option<Place>,
+    ) -> Self {
+        let mut session = Session::live(SessionId::from(""), cwd, additional);
+        session.setup = Setup::Starting { return_to };
+        session
+    }
+
+    /// Whether the agent has not answered the setup request.
+    pub fn is_starting(&self) -> bool {
+        matches!(self.setup, Setup::Starting { .. })
     }
 
     /// A child session. Its state is unknown until the agent reports one.
@@ -98,6 +132,7 @@ impl Session {
             draft: Draft::default(),
             suggestions: Vec::new(),
             background: None,
+            setup: Setup::Ready,
         }
     }
 

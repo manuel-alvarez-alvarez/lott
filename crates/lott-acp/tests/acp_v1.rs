@@ -15,9 +15,10 @@ use lott_acp::Acp;
 use lott_acp::v1::{Machine, Output};
 use lott_core::model::{
     Activity, Choice, CompactionStatus, ConfigValue, ContentBlock, ContextUse, Cost, EntryStatus,
-    FieldKind, FormSchema, Item, ItemKey, Message, MessageKind, OptionKind, PendingRequest, Plan,
-    Priority, PromptId, QuestionMode, RequestId, RequestKind, ResourceBody, Session, SessionEvent,
-    SessionUpdate, Severity, StopReason, ToolCall, ToolContent, ToolKind, ToolStatus, TurnError,
+    FieldKind, FormSchema, Item, ItemKey, LocalId, Message, MessageKind, OptionKind,
+    PendingRequest, Plan, Priority, PromptId, QuestionMode, RequestId, RequestKind, ResourceBody,
+    Session, SessionEvent, SessionUpdate, Severity, StopReason, ToolCall, ToolContent, ToolKind,
+    ToolStatus, TurnError,
 };
 use lott_core::{
     AgentCommand, AgentEvent, AgentLink, AgentPort, AuthKind, Event, FormValue, ModelCommand,
@@ -143,6 +144,9 @@ fn main() -> ExitCode {
         a_second_prompt_waits_for_the_response,
         an_error_response_ends_the_turn_with_the_error,
         an_authentication_error_asks_for_a_login,
+        a_failed_session_new_ends_the_starting_session,
+        the_session_new_response_names_its_starting_session,
+        an_authentication_error_on_session_new_asks_for_a_login,
         the_turn_keeps_its_token_use,
         a_result_without_usage_has_no_token_use,
         a_permission_request_requires_action,
@@ -235,6 +239,7 @@ impl Harness {
 
     fn new_session(&mut self, result: Value) {
         self.command(ModelCommand::NewSession {
+            local: LocalId(1),
             cwd: CWD.into(),
             additional_directories: Vec::new(),
         });
@@ -536,6 +541,7 @@ fn a_batch_applies_no_notification_and_keeps_the_connection() {
         matches!(e, AgentEvent::Connected { .. })
     });
     agent.link.send(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: CWD.into(),
         additional_directories: Vec::new(),
     });
@@ -694,6 +700,7 @@ fn a_capability_of_the_wrong_type_is_absent() {
     agent.link.send(ModelCommand::ListSessions { cursor: None });
     // The next request shows that `lott` handled the commands before it.
     agent.link.send(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: CWD.into(),
         additional_directories: Vec::new(),
     });
@@ -751,6 +758,7 @@ fn new_session_params_have_cwd_and_mcp_servers() {
 fn new_session_with_lib(capabilities: Value) -> Harness {
     let mut harness = Harness::agent(capabilities);
     harness.command(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: CWD.into(),
         additional_directories: vec!["/work/lib".into()],
     });
@@ -2498,6 +2506,65 @@ fn an_authentication_error_asks_for_a_login() {
         .and_then(|t| t.stop_reason.clone());
     assert!(matches!(stop, Some(StopReason::Error(_))));
     assert!(harness.state.login_needed());
+}
+
+// Scenario: sessions > Session start failure > First session fails
+fn a_failed_session_new_ends_the_starting_session() {
+    let mut harness = Harness::agent(json!({}));
+    harness.command(ModelCommand::NewSession {
+        local: LocalId(1),
+        cwd: CWD.into(),
+        additional_directories: Vec::new(),
+    });
+    let id = harness.id_of("session/new");
+
+    harness.respond_error(id, -32603, "boom");
+
+    assert!(
+        harness
+            .events
+            .contains(&AgentEvent::Session(SessionEvent::SetupFailed {
+                local: Some(LocalId(1)),
+                text: "Error -32603: boom".into(),
+                login: false,
+            }))
+    );
+}
+
+fn an_authentication_error_on_session_new_asks_for_a_login() {
+    let mut harness = Harness::agent(json!({}));
+    harness.command(ModelCommand::NewSession {
+        local: LocalId(1),
+        cwd: CWD.into(),
+        additional_directories: Vec::new(),
+    });
+    let id = harness.id_of("session/new");
+
+    harness.respond_error(id, -32000, "Authentication required");
+
+    assert!(harness.state.login_needed());
+    assert!(harness.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Session(SessionEvent::SetupFailed { login: true, .. })
+    )));
+}
+
+fn the_session_new_response_names_its_starting_session() {
+    let mut harness = Harness::agent(json!({}));
+    harness.command(ModelCommand::NewSession {
+        local: LocalId(7),
+        cwd: CWD.into(),
+        additional_directories: Vec::new(),
+    });
+    let id = harness.id_of("session/new");
+
+    harness.respond(id, json!({ "sessionId": "s9" }));
+
+    assert!(harness.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Session(SessionEvent::Started { local, id, .. })
+            if local.0 == 7 && id.0 == "s9"
+    )));
 }
 
 // End-turn token use

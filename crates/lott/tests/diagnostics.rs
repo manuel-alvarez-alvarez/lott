@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use common::{QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
 use lott_acp::Acp;
-use lott_core::model::Item;
+use lott_core::model::{Item, LocalId};
 use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State, WireTap};
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result, notification};
 use lott_host::{LogFile, SharedLogFile};
@@ -404,9 +404,12 @@ fn terminal_auth_env_secret_is_redacted_in_log_file_and_view() {
     assert!(full_file.contains("***"), "{full_file}");
     assert!(!full_file.contains("s3cret"), "{full_file}");
 
-    // Open protocol log and expand the last row (the initialize response).
+    // Open protocol log and expand the initialize response, the second row.
+    // The session start sends `session/new` after it, so the last row is not it.
     terminal.press(F12);
     wait_for_text(&terminal, "response initialize #1");
+    terminal.press(b"g");
+    terminal.press(b"j");
     terminal.press(b"\r");
     wait_for_text(&terminal, r#""TOKEN": "***""#);
     assert!(!terminal.screen().contents().contains("s3cret"));
@@ -641,6 +644,7 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
         matches!(st.connection(), Connection::Connected { .. })
     });
     link.send(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: fixture.dir.path().to_path_buf(),
         additional_directories: Vec::new(),
     });

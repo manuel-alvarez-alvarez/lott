@@ -158,6 +158,7 @@ fn main() -> ExitCode {
     if let Some(fault) = log_fault {
         state.note_log_file_fault(fault);
     }
+    state.set_directory(cwd);
 
     // 6. Take the terminal and run the UI.
     let host = Host::new(&env);

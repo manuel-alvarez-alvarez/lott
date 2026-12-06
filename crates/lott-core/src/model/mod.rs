@@ -28,7 +28,7 @@ pub use session::{
     ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind, FormField, FormSchema,
     FormValue, OptionKind, PendingRequest, PermissionOption, Plan, PlanEntry, Priority, Question,
     QuestionMode, ReportedState, RequestKind, SelectGroup, SelectValue, Session,
-    SessionMessageUpdate, SessionUpdate, StateReport, StopReason, SubagentUpdate, Terminal,
+    SessionMessageUpdate, SessionUpdate, Setup, StateReport, StopReason, SubagentUpdate, Terminal,
     TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
 pub use timeline::{
@@ -46,6 +46,23 @@ pub enum SessionEvent {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },
+    /// The agent answered `session/new` with the session `id`. The starting
+    /// session `local` is ready under that ID.
+    Started {
+        local: LocalId,
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
+    /// The agent answered `session/new` or `session/fork` with an error.
+    SetupFailed {
+        /// The starting session that ends. `None`: the oldest.
+        local: Option<LocalId>,
+        /// The error for the user.
+        text: String,
+        /// The error says that the agent needs a login.
+        login: bool,
+    },
     /// A session and its child sessions are no longer live.
     Closed { id: SessionId },
     /// An update of a session.
@@ -57,12 +74,31 @@ pub enum SessionEvent {
     },
 }
 
+/// The local name of a session whose setup request is open. The agent knows
+/// no such name, so it cannot match the ID of another session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u64);
+
+/// The place of a live session: a starting session or a ready one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Starting(LocalId),
+    Ready(SessionId),
+}
+
 /// The live sessions and their child sessions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sessions {
+    /// The ready sessions and the child sessions.
     sessions: HashMap<SessionId, Session>,
+    /// The sessions whose setup request is open. Their `id` is empty.
+    starting: HashMap<LocalId, Session>,
     /// The live sessions that are not child sessions, in the order of their start.
-    live: Vec<SessionId>,
+    live: Vec<Place>,
+    /// The session that the main screen shows. `None`: the first live session.
+    visible: Option<Place>,
+    /// The count of the local IDs that starting sessions took.
+    local_ids: u64,
 }
 
 impl Sessions {
@@ -71,15 +107,78 @@ impl Sessions {
         self.sessions.get(id)
     }
 
-    /// The live sessions that are not child sessions, in the order of their start.
-    pub fn live(&self) -> impl Iterator<Item = &Session> {
-        self.live.iter().filter_map(|id| self.sessions.get(id))
+    fn at(&self, place: &Place) -> Option<&Session> {
+        match place {
+            Place::Starting(local) => self.starting.get(local),
+            Place::Ready(id) => self.sessions.get(id),
+        }
     }
 
-    /// The first live session, for mutation by [`crate::State`].
+    /// The live sessions that are not child sessions, in the order of their start.
+    pub fn live(&self) -> impl Iterator<Item = &Session> {
+        self.live.iter().filter_map(|place| self.at(place))
+    }
+
+    /// The session that the main screen shows.
+    pub fn visible(&self) -> Option<&Session> {
+        self.visible_place().and_then(|place| self.at(place))
+    }
+
+    fn visible_place(&self) -> Option<&Place> {
+        self.visible
+            .as_ref()
+            .filter(|place| self.live.contains(place))
+            .or(self.live.first())
+    }
+
+    /// The visible session, for mutation by [`crate::State`].
     pub(crate) fn visible_mut(&mut self) -> Option<&mut Session> {
-        let id = self.live.first()?;
-        self.sessions.get_mut(id)
+        match self.visible_place()?.clone() {
+            Place::Starting(local) => self.starting.get_mut(&local),
+            Place::Ready(id) => self.sessions.get_mut(&id),
+        }
+    }
+
+    /// Make a starting session. It is the visible session at once.
+    pub(crate) fn start(&mut self, cwd: PathBuf, additional: Vec<PathBuf>) -> LocalId {
+        self.local_ids += 1;
+        let local = LocalId(self.local_ids);
+        let before = self.visible_place().cloned();
+        self.starting
+            .insert(local, Session::starting(cwd, additional, before));
+        self.live.push(Place::Starting(local));
+        self.visible = Some(Place::Starting(local));
+        local
+    }
+
+    /// The oldest live session that waits for its setup response.
+    fn oldest_starting(&self) -> Option<LocalId> {
+        self.live.iter().find_map(|place| match place {
+            Place::Starting(local) => Some(*local),
+            Place::Ready(_) => None,
+        })
+    }
+
+    /// End the starting session `local`, or the oldest one. The session that
+    /// was visible before shows again.
+    pub(crate) fn fail_setup(&mut self, local: Option<LocalId>) -> Option<Session> {
+        let local = local.or_else(|| self.oldest_starting())?;
+        let failed = self.starting.remove(&local)?;
+        let place = Place::Starting(local);
+        let was_visible = self.visible_place() == Some(&place);
+        self.live.retain(|live| *live != place);
+        if was_visible {
+            self.visible = match &failed.setup {
+                Setup::Starting { return_to } => return_to.clone(),
+                Setup::Ready => None,
+            };
+        }
+        Some(failed)
+    }
+
+    /// Drop each starting session. The agent that would answer is gone.
+    pub(crate) fn drop_starting(&mut self) -> Vec<Session> {
+        std::iter::from_fn(|| self.fail_setup(None)).collect()
     }
 
     /// The child sessions of a session, in the order of their announcement.
@@ -122,11 +221,20 @@ impl Sessions {
                 cwd,
                 additional_directories,
             } => {
-                if !self.live.contains(&id) {
-                    self.live.push(id.clone());
-                }
-                let session = Session::live(id.clone(), cwd, additional_directories);
-                self.sessions.insert(id, session);
+                let local = self.oldest_starting();
+                self.open(local, id, cwd, additional_directories);
+            }
+            SessionEvent::Started {
+                local,
+                id,
+                cwd,
+                additional_directories,
+            } => {
+                let local = self.starting.contains_key(&local).then_some(local);
+                self.open(local, id, cwd, additional_directories);
+            }
+            SessionEvent::SetupFailed { local, .. } => {
+                self.fail_setup(local);
             }
             SessionEvent::Closed { id } => self.close(&id),
             SessionEvent::Update {
@@ -137,6 +245,51 @@ impl Sessions {
         }
     }
 
+    /// A session is live under `id`. It takes the place of the starting
+    /// session `local`, when there is one.
+    fn open(
+        &mut self,
+        local: Option<LocalId>,
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    ) {
+        let mut session = Session::live(id.clone(), cwd, additional_directories);
+        let ready = Place::Ready(id.clone());
+        let known = self.live.contains(&ready);
+        match local.and_then(|local| self.starting.remove(&local).map(|s| (local, s))) {
+            Some((local, starting)) => {
+                // The response to the setup request names the session.
+                session.draft = starting.draft;
+                session.queue = starting.queue;
+                let old = Place::Starting(local);
+                if known {
+                    self.live.retain(|live| *live != old);
+                } else {
+                    for live in &mut self.live {
+                        if *live == old {
+                            *live = ready.clone();
+                        }
+                    }
+                }
+                // Nothing may name the old place after this.
+                if self.visible.as_ref() == Some(&old) {
+                    self.visible = Some(ready.clone());
+                }
+                for other in self.starting.values_mut() {
+                    if let Setup::Starting { return_to } = &mut other.setup
+                        && return_to.as_ref() == Some(&old)
+                    {
+                        *return_to = Some(ready.clone());
+                    }
+                }
+            }
+            None if !known => self.live.push(ready),
+            None => {}
+        }
+        self.sessions.insert(id, session);
+    }
+
     /// Remove a session and each session below it.
     fn close(&mut self, id: &SessionId) {
         let children: Vec<SessionId> = self.children(id).map(|child| child.id.clone()).collect();
@@ -144,7 +297,11 @@ impl Sessions {
             self.close(child);
         }
         self.sessions.remove(id);
-        self.live.retain(|live| live != id);
+        let place = Place::Ready(id.clone());
+        self.live.retain(|live| *live != place);
+        if self.visible.as_ref() == Some(&place) {
+            self.visible = None;
+        }
     }
 
     fn update(&mut self, id: SessionId, time: Option<SystemTime>, update: SessionUpdate) {

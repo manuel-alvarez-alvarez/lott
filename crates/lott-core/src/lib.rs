@@ -30,11 +30,12 @@ pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 pub use model::FormValue;
 use model::{
-    Activity, ContentBlock, NoteKind, PendingRequest, PromptContent, Session, SessionEvent,
-    SessionId, SessionUpdate, Sessions,
+    Activity, ContentBlock, LocalId, NoteKind, PendingRequest, PromptContent, Session,
+    SessionEvent, SessionId, SessionUpdate, Sessions,
 };
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, Focus, Overlay, SECOND_CTRL_C, Views};
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 /// A signal that asks `lott` to end.
@@ -129,6 +130,12 @@ pub struct State {
     views: Views,
     /// The draft kept before the first live session opens.
     draft: Draft,
+    /// The directory where `lott` started. Each new session has it.
+    directory: PathBuf,
+    /// The commands for the agent that the loop has not taken.
+    commands: Vec<ModelCommand>,
+    /// The error text of the last setup failure with no live session.
+    setup_failure: Option<String>,
     /// The last terminal size reported to the state.
     screen: ScreenSize,
     /// The draft handed to `prompt.submit`, until task 3.3 sends or queues it.
@@ -330,6 +337,9 @@ impl State {
     /// Change the state as an event of the agent tells.
     fn agent(&mut self, event: AgentEvent) {
         match event {
+            AgentEvent::Session(SessionEvent::SetupFailed { local, text, login }) => {
+                self.setup_failed(local, &text, login);
+            }
             AgentEvent::Session(event) => {
                 let had_live = self.visible().is_some();
                 self.sessions.apply(event);
@@ -364,8 +374,65 @@ impl State {
                 self.note_failure(&failure.kind);
                 self.connection.update(AgentEvent::Failed(failure));
             }
-            event @ AgentEvent::Connected { .. } => self.connection.update(event),
+            event @ AgentEvent::Connected { .. } => {
+                self.connection.update(event);
+                // A session that is live already needs no first session.
+                if self.sessions.live().next().is_none() {
+                    self.start_session();
+                }
+            }
         }
+    }
+
+    /// Send `session/new` for the directory of the run. The new session is
+    /// starting, and it is the visible session at once.
+    fn start_session(&mut self) {
+        if !matches!(self.connection, Connection::Connected { .. }) {
+            return;
+        }
+        // The draft of no session moves into the first session.
+        let first = self.sessions.live().next().is_none();
+        let local = self.sessions.start(self.directory.clone(), Vec::new());
+        if first && let Some(session) = self.sessions.visible_mut() {
+            session.draft = std::mem::take(&mut self.draft);
+        }
+        self.setup_failure = None;
+        self.commands.push(ModelCommand::NewSession {
+            local,
+            cwd: self.directory.clone(),
+            additional_directories: Vec::new(),
+        });
+    }
+
+    /// The agent answered a setup request with an error.
+    fn setup_failed(&mut self, local: Option<LocalId>, text: &str, login: bool) {
+        let Some(failed) = self.sessions.fail_setup(local) else {
+            return;
+        };
+        let text = safe_text(text);
+        if self.sessions.live().next().is_none() {
+            // The draft stays in the composer. The queue is lost.
+            self.draft = failed.draft;
+            self.setup_failure = (!login).then_some(text);
+        } else if !login {
+            self.footer_message = Some(format!("Session failed: {text}"));
+        }
+    }
+
+    /// The directory where `lott` started. Each new session has it.
+    pub fn set_directory(&mut self, directory: PathBuf) {
+        self.directory = directory;
+    }
+
+    /// Take the commands for the agent. The loop sends them in order.
+    pub fn take_commands(&mut self) -> Vec<ModelCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// The error of the last session setup that failed while no session was
+    /// live. The start view shows it.
+    pub fn setup_failure(&self) -> Option<&str> {
+        self.setup_failure.as_deref()
     }
 
     /// Write the failure as a note: in each live session for an exit, and
@@ -413,6 +480,13 @@ impl State {
             self.pending_starts += 1;
         }
         self.connection.restart();
+        // The agent that would answer a setup request is gone.
+        self.commands.clear();
+        if let Some(failed) = self.sessions.drop_starting().pop()
+            && self.sessions.live().next().is_none()
+        {
+            self.draft = failed.draft;
+        }
         // The new agent tells these again in its handshake.
         self.abilities = Abilities::default();
         self.auth_methods.clear();
@@ -435,6 +509,7 @@ impl State {
                 self.quit_armed = armed;
                 self.suspend = true;
             }
+            "session.new" => self.start_session(),
             "session.list" => self.views.open_overlay(Overlay::SessionList),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
             "app.protocol_log" => {
@@ -946,9 +1021,9 @@ impl State {
         std::mem::take(&mut self.suspend)
     }
 
-    /// The session that the main screen shows: the first live session.
+    /// The session that the main screen shows: the session that the user sees.
     pub fn visible(&self) -> Option<&Session> {
-        self.sessions.live().next()
+        self.sessions.visible()
     }
 
     /// The state of the connection to the agent.

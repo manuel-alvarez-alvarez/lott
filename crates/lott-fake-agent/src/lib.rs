@@ -105,6 +105,25 @@ impl Script {
             .then(Step::Respond { result })
     }
 
+    /// Read one `session/new` request, save it to `save` when given, and
+    /// answer it with the session `session_id`.
+    #[must_use]
+    pub fn new_session(self, session_id: &str, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save }).then(Step::Respond {
+            result: json!({ "sessionId": session_id }),
+        })
+    }
+
+    /// Read one `session/new` request and answer it with an error.
+    #[must_use]
+    pub fn new_session_error(self, code: i64, message: &str) -> Self {
+        self.then(Step::Read { save: None })
+            .then(Step::RespondError {
+                code,
+                message: message.to_owned(),
+            })
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics

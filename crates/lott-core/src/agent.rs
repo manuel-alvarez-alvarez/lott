@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use crate::diagnostics::LogEntry;
 use crate::model::{
-    FormValue, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
+    FormValue, LocalId, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
 };
 
 /// The command that starts the agent: a program and its arguments.
@@ -51,6 +51,9 @@ pub trait AgentLink {
 pub enum ModelCommand {
     /// Make a session.
     NewSession {
+        /// The local ID of the starting session. The events for this
+        /// request name it.
+        local: LocalId,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },

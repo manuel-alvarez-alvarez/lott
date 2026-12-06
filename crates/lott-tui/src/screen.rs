@@ -45,8 +45,8 @@ pub fn view(state: &State, frame: &mut Frame) {
 
     let transcript = match state.visible() {
         // The transcript task draws the timeline here.
-        Some(_) => Text::default(),
-        None => start_view(state),
+        Some(session) if !session.is_starting() => Text::default(),
+        _ => start_view(state),
     };
     frame.render_widget(
         Paragraph::new(transcript).wrap(Wrap { trim: false }),
@@ -330,7 +330,10 @@ fn dialog_text(dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
 fn start_view(state: &State) -> Text<'_> {
     let mut text = Text::from(Line::from(format!("lott {VERSION}")).bold());
     text.lines.extend(connection(state.connection()).lines);
-    if let Connection::Connected { .. } = state.connection() {
+    if let Some(error) = state.setup_failure() {
+        text.lines.push(Line::from("Session failed").red());
+        text.lines.push(Line::from(error));
+    } else if state.visible().is_some_and(|session| session.is_starting()) {
         text.lines.push(Line::from("Starting session"));
     }
     if !state.notes().is_empty() || !state.pending_session_notes().is_empty() {

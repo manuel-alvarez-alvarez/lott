@@ -14,7 +14,7 @@ use lott_acp::v1::Machine;
 use lott_core::diagnostics::{
     Direction, EntryKind, IgnoreReason, LogEntry, MAX_ERROR_LINE_CHARS, WireItem, WireTap,
 };
-use lott_core::model::{ContentBlock, PromptId, SessionId};
+use lott_core::model::{ContentBlock, LocalId, PromptId, SessionId};
 use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State};
 use lott_fake_agent::{Script, Step, initialize_result, notification, session_update};
 use serde_json::json;
@@ -99,6 +99,7 @@ fn connected_machine_with_session() -> Machine {
         .to_string(),
     );
     let _ = machine.command(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: PathBuf::from("/work"),
         additional_directories: Vec::new(),
     });
@@ -204,6 +205,7 @@ fn entry_of_a_request_records_direction_kind_method_id_and_size() {
         .to_string(),
     );
     let _ = machine.command(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: PathBuf::from("/work"),
         additional_directories: Vec::new(),
     }); // id 2
@@ -212,6 +214,7 @@ fn entry_of_a_request_records_direction_kind_method_id_and_size() {
     );
     for n in 3..=6 {
         let _ = machine.command(ModelCommand::NewSession {
+            local: LocalId(1),
             cwd: PathBuf::from("/work"),
             additional_directories: Vec::new(),
         });
@@ -432,6 +435,7 @@ fn unknown_notification_and_stderr_do_not_change_transcript_or_footer() {
         )
     });
     link.send(ModelCommand::NewSession {
+        local: LocalId(1),
         cwd: PathBuf::from("/work"),
         additional_directories: Vec::new(),
     });

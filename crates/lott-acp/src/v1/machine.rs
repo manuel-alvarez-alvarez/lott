@@ -9,11 +9,11 @@ use agent_client_protocol::ErrorCode;
 use lott_core::diagnostics::{Direction, EntryKind, IgnoreReason, ResponseOutcome, WireItem};
 use lott_core::model::{
     ChildState, CompactionStatus, CompactionUpdate, ConfigOption, ConfigValue, ContentBlock,
-    ContextUse, Cost, Field, MessageKind, Notice, PendingRequest, Plan, PromptContent, PromptId,
-    Question, QuestionMode, ReportedState, RequestId, RequestKind, SelectValue, SessionEvent,
-    SessionId, SessionMessageUpdate, SessionUpdate, StateReport, StopReason, SubagentUpdate,
-    TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId, ToolCallUpdate, ToolContent,
-    TurnError,
+    ContextUse, Cost, Field, LocalId, MessageKind, Notice, PendingRequest, Plan, PromptContent,
+    PromptId, Question, QuestionMode, ReportedState, RequestId, RequestKind, SelectValue,
+    SessionEvent, SessionId, SessionMessageUpdate, SessionUpdate, StateReport, StopReason,
+    SubagentUpdate, TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId, ToolCallUpdate,
+    ToolContent, TurnError,
 };
 use lott_core::{
     Abilities, AgentEvent, AuthKind, AuthMethod, ModelCommand, OptionValue, StoredSession,
@@ -71,6 +71,8 @@ enum Pending {
     Initialize,
     /// `session/new` or `session/fork`.
     Setup {
+        /// The local ID of the starting session of a `session/new`.
+        local: Option<LocalId>,
         cwd: PathBuf,
         additional: Vec<PathBuf>,
     },
@@ -474,8 +476,12 @@ impl Machine {
                 self.handshake(outcome);
                 true
             }
-            Pending::Setup { cwd, additional } => {
-                self.setup(outcome, cwd, additional);
+            Pending::Setup {
+                local,
+                cwd,
+                additional,
+            } => {
+                self.setup(outcome, local, cwd, additional);
                 true
             }
             Pending::Open(session) => self.opened(&session, outcome),
@@ -586,24 +592,45 @@ impl Machine {
     fn setup(
         &mut self,
         outcome: Result<&Value, TurnError>,
+        local: Option<LocalId>,
         cwd: PathBuf,
         additional: Vec<PathBuf>,
     ) {
         let result = match outcome {
             Ok(result) => result,
-            Err(error) => return self.failed(&error),
+            Err(error) => {
+                let login = error.code == code(ErrorCode::AUTH_REQUIRED);
+                let text = write::error_text(error.code, &error.message);
+                if login {
+                    self.event(AgentEvent::LoginNeeded);
+                }
+                return self.session_event(SessionEvent::SetupFailed { local, text, login });
+            }
         };
         let Some(id) = result.as_object().and_then(|r| string(r, "sessionId")) else {
             let text = write::error_text(code(ErrorCode::INTERNAL_ERROR), "no session ID");
-            return self.event(AgentEvent::Error(text));
+            return self.session_event(SessionEvent::SetupFailed {
+                local,
+                text,
+                login: false,
+            });
         };
         let id = SessionId::from(id);
         self.sessions.insert(id.clone(), Known::default());
-        self.session_event(SessionEvent::Opened {
-            id: id.clone(),
-            cwd,
-            additional_directories: additional,
-        });
+        let event = match local {
+            Some(local) => SessionEvent::Started {
+                local,
+                id: id.clone(),
+                cwd,
+                additional_directories: additional,
+            },
+            None => SessionEvent::Opened {
+                id: id.clone(),
+                cwd,
+                additional_directories: additional,
+            },
+        };
+        self.session_event(event);
         self.setup_result(&id, result);
     }
 
@@ -836,11 +863,13 @@ impl Machine {
     fn order(&mut self, command: ModelCommand) {
         match command {
             ModelCommand::NewSession {
+                local,
                 cwd,
                 additional_directories,
             } => {
                 let params = write::setup(&self.abilities, None, &cwd, &additional_directories);
                 let pending = Pending::Setup {
+                    local: Some(local),
                     cwd,
                     additional: additional_directories,
                 };
@@ -860,6 +889,7 @@ impl Machine {
                     let params =
                         write::setup(&self.abilities, Some(&id.0), &cwd, &additional_directories);
                     let pending = Pending::Setup {
+                        local: None,
                         cwd,
                         additional: additional_directories,
                     };
