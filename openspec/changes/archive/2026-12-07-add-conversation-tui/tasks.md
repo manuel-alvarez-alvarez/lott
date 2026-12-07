@@ -93,6 +93,6 @@ The fake agent learns the messages that the scenarios of the task need.
 
 ## 15. Archive
 
-- [ ] 15.1 Make sure that a test cites each scenario of this change. Open: 39 scenarios have no test that proves them. The report of the task lists them.
+- [ ] 15.1 Make sure that a test cites each scenario of this change. Open: 43 scenarios have no test that proves them. The report of the task lists them.
 - [x] 15.2 Update `README.md` and `ARCHITECTURE.md` for the new state of `lott`.
 - [x] 15.3 Archive this change and validate the tree, as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.

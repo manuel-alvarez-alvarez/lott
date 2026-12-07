@@ -492,7 +492,6 @@ fn the_popup_has_the_navigation_keys_of_the_list_and_no_other_list_key() {
     assert_eq!(run(Context::Popup, "delete"), Some("edit.delete_forward"));
 }
 
-// Scenario: keymap > Default keys of lists and popups > Letter x in the subagent list
 #[test]
 fn the_letter_x_in_a_list_is_text_and_ctrl_x_stops_a_subagent() {
     let key = Key::parse("x").unwrap();
@@ -504,7 +503,6 @@ fn the_letter_x_in_a_list_is_text_and_ctrl_x_stops_a_subagent() {
     assert_eq!(run(Context::List, "ctrl+x"), Some("subagent.cancel"));
 }
 
-// Scenario: keymap > Keys in a popup > Typing in the slash list
 #[test]
 fn a_letter_in_a_popup_is_text_for_the_draft() {
     let key = Key::parse("s").unwrap();
@@ -515,13 +513,11 @@ fn a_letter_in_a_popup_is_text_for_the_draft() {
     );
 }
 
-// Scenario: keymap > Keys in a popup > Backspace in the slash list
 #[test]
 fn backspace_in_a_popup_goes_to_the_composer() {
     assert_eq!(run(Context::Popup, "backspace"), Some("edit.delete_back"));
 }
 
-// Scenario: keymap > Keys in a popup > Global key in a popup
 #[test]
 fn a_key_of_neither_the_popup_nor_the_composer_goes_to_the_global_context() {
     assert_eq!(run(Context::Popup, "ctrl+p"), Some("app.palette"));
