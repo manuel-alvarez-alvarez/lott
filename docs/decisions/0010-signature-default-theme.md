@@ -1,6 +1,6 @@
 # 0010: The scope of the first terminal UI, with a signature default theme
 
-- Status: accepted
+- Status: replaced by [0012](0012-terminal-default-theme-and-live-background.md)
 - Date: 2026-12-07
 - Replaces: [0009](0009-scope-of-the-first-tui.md)
 

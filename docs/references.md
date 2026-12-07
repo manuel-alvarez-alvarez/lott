@@ -18,6 +18,10 @@ These outside pages are the sources of truth. When a page here disagrees with on
 - [Ratatui website](https://ratatui.rs/)
 - [Ratatui API reference](https://docs.rs/ratatui/latest/ratatui/)
 
+## Terminal sequences
+
+- [Dark and light mode detection, mode 2031 (Contour)](https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md): `CSI ? 2031 h` sets the mode, `CSI ? 2031 l` resets it, `CSI ? 997 ; 1 n` reports dark and `CSI ? 997 ; 2 n` reports light.
+
 ## OpenSpec
 
 - [OpenSpec repository](https://github.com/Fission-AI/OpenSpec)
