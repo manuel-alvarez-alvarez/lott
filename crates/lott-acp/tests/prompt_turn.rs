@@ -1,8 +1,12 @@
 //! The `prompt-turn` capability on the whole path: the state of `lott-core`
-//! sends the commands, the v1 machine answers with lines and events, and the
-//! state applies them. This test plays the part of the terminal loop.
+//! sends the commands, the machine of each version answers with lines and
+//! events, and the state applies them. This test plays the part of the
+//! terminal loop.
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::model::{Activity, ContentBlock, Item, MessageKind, NoteKind, Session};
 use lott_core::{Event, Key, KeyCode, State, action};
 use lott_fake_agent::{initialize_result, permission_request, session_update};
@@ -17,19 +21,19 @@ struct Loop {
 
 impl Loop {
     /// A connected agent with the idle session `s1`.
-    fn new() -> Self {
-        Self::with_result(initialize_result(Some("fake"), None))
+    fn new(version: Version) -> Self {
+        Self::with_result(version, initialize_result(Some("fake"), None))
     }
 
     /// A connected agent with steering support and the idle session `s1`.
     fn with_steering() -> Self {
         let mut result = initialize_result(Some("fake"), None);
         result["_meta"] = json!({ "steering": { "supported": true } });
-        Self::with_result(result)
+        Self::with_result(Version::V1, result)
     }
 
-    fn with_result(init: Value) -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn with_result(version: Version, init: Value) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut this = Loop {
             machine,
@@ -45,8 +49,8 @@ impl Loop {
     }
 
     /// A connected agent whose `session/new` request has not been answered yet.
-    fn starting() -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn starting(version: Version) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut this = Loop {
             machine,
@@ -156,9 +160,8 @@ impl Loop {
 }
 
 // Scenario: prompt-turn > Submit in an idle session > Send a prompt
-#[test]
-fn enter_sends_session_prompt_and_adds_the_user_message() {
-    let mut run = Loop::new();
+fn enter_sends_session_prompt_and_adds_the_user_message(version: Version) {
+    let mut run = Loop::new(version);
 
     run.send("fix the test");
 
@@ -183,9 +186,11 @@ fn enter_sends_session_prompt_and_adds_the_user_message() {
 }
 
 // Scenario: prompt-turn > Note at the turn end > Error on the prompt request in v1
+// Only v1: the scenario is the v1 rule ("in v1"). In v2 an error on `session/prompt` means
+// that the agent did not take the prompt (acp-v2 > Prompt that the agent does not take).
 #[test]
 fn an_error_response_writes_the_error_note_and_the_session_is_idle() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.send("fix it");
     let id = run.id_of("session/prompt");
 
@@ -199,9 +204,8 @@ fn an_error_response_writes_the_error_note_and_the_session_is_idle() {
 }
 
 // Scenario: prompt-turn > Turn summary > No summary after an error
-#[test]
-fn the_error_note_is_the_last_item_after_an_error_response() {
-    let mut run = Loop::new();
+fn the_error_note_is_the_last_item_after_an_error_response(version: Version) {
+    let mut run = Loop::new(version);
     run.send("fix it");
     let id = run.id_of("session/prompt");
 
@@ -214,9 +218,11 @@ fn the_error_note_is_the_last_item_after_an_error_response() {
 }
 
 // Scenario: prompt-turn > Prompt that the agent did not take > Error in v1
+// Only v1: the scenario names a v1 agent. acp-v2 > Prompt that the agent does not take gives
+// the v2 rule.
 #[test]
 fn a_v1_error_gives_one_note_and_no_mark_on_the_message() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.send("fix it");
     let id = run.id_of("session/prompt");
 
@@ -243,9 +249,8 @@ fn a_v1_error_gives_one_note_and_no_mark_on_the_message() {
 }
 
 // Scenario: prompt-turn > Turn summary > Summary with token use
-#[test]
-fn the_usage_of_the_response_is_in_the_summary() {
-    let mut run = Loop::new();
+fn the_usage_of_the_response_is_in_the_summary(version: Version) {
+    let mut run = Loop::new(version);
     run.send("go");
     let id = run.id_of("session/prompt");
 
@@ -267,9 +272,11 @@ fn the_usage_of_the_response_is_in_the_summary() {
 }
 
 // Scenario: prompt-turn > Refusal in v1 > Refused prompt in v1
+// Only v1: the scenario names the v1 response. In v2, `lott` does not change these items
+// (prompt-turn > Refusal in v1, and the scenario Refused prompt in v2).
 #[test]
 fn a_refused_v1_turn_dims_its_user_message_and_the_items_after_it() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.send("do it");
     run.line(&session_update(
         "s1",
@@ -295,9 +302,8 @@ fn a_refused_v1_turn_dims_its_user_message_and_the_items_after_it() {
 }
 
 // Scenario: prompt-turn > Interrupt layers > Busy session
-#[test]
-fn esc_in_a_busy_session_writes_session_cancel() {
-    let mut run = Loop::new();
+fn esc_in_a_busy_session_writes_session_cancel(version: Version) {
+    let mut run = Loop::new(version);
     run.send("go");
     assert_eq!(run.count("session/cancel"), 0);
 
@@ -312,9 +318,8 @@ fn esc_in_a_busy_session_writes_session_cancel() {
 }
 
 // Scenario: prompt-turn > Interrupt layers > Idle session
-#[test]
-fn esc_in_an_idle_session_writes_nothing() {
-    let mut run = Loop::new();
+fn esc_in_an_idle_session_writes_nothing(version: Version) {
+    let mut run = Loop::new(version);
     let before = run.lines.len();
 
     run.key("esc");
@@ -323,9 +328,8 @@ fn esc_in_an_idle_session_writes_nothing() {
 }
 
 // Scenario: prompt-turn > Second interrupt > Two interrupts
-#[test]
-fn two_escapes_write_one_cancel() {
-    let mut run = Loop::new();
+fn two_escapes_write_one_cancel(version: Version) {
+    let mut run = Loop::new(version);
     run.send("go");
 
     run.key("esc");
@@ -335,9 +339,8 @@ fn two_escapes_write_one_cancel() {
 }
 
 // Scenario: prompt-turn > Interrupt of a turn > Permission request at the interrupt
-#[test]
-fn an_interrupt_gives_the_waiting_permission_request_the_cancelled_outcome() {
-    let mut run = Loop::new();
+fn an_interrupt_gives_the_waiting_permission_request_the_cancelled_outcome(version: Version) {
+    let mut run = Loop::new(version);
     run.send("go");
     let call = json!({ "toolCallId": "call_1", "title": "Edit main.rs" });
     let options = json!([{ "optionId": "yes", "name": "Yes", "kind": "allow_once" }]);
@@ -358,6 +361,7 @@ fn an_interrupt_gives_the_waiting_permission_request_the_cancelled_outcome() {
     );
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn steering_method_not_found_updates_the_state_hint_and_falls_back() {
     let mut run = Loop::with_steering();
@@ -387,9 +391,8 @@ fn steering_method_not_found_updates_the_state_hint_and_falls_back() {
 
 // Scenario: prompt-turn > Prompt for a session that is not ready > Prompt while the session starts
 // Scenario: prompt-turn > Prompt for a session that is not ready > Session becomes ready
-#[test]
-fn a_prompt_queued_while_starting_sends_when_session_new_answers() {
-    let mut run = Loop::starting();
+fn a_prompt_queued_while_starting_sends_when_session_new_answers(version: Version) {
+    let mut run = Loop::starting(version);
     let new_id = run.id_of("session/new");
 
     run.send("hello");
@@ -410,9 +413,8 @@ fn a_prompt_queued_while_starting_sends_when_session_new_answers() {
 }
 
 // Scenario: prompt-turn > Queue after a normal end > Turn ends with a queue
-#[test]
-fn a_normal_end_writes_done_in_before_the_next_queued_user_message() {
-    let mut run = Loop::new();
+fn a_normal_end_writes_done_in_before_the_next_queued_user_message(version: Version) {
+    let mut run = Loop::new(version);
     run.send("first");
     let first_id = run.id_of("session/prompt");
     run.send("a");
@@ -450,9 +452,8 @@ fn a_normal_end_writes_done_in_before_the_next_queued_user_message() {
 }
 
 // Scenario: prompt-turn > Queue after a normal end > Session that is not visible
-#[test]
-fn a_hidden_session_sends_its_queued_prompt_on_end_turn() {
-    let mut run = Loop::new();
+fn a_hidden_session_sends_its_queued_prompt_on_end_turn(version: Version) {
+    let mut run = Loop::new(version);
     run.send("first");
     let first_id = run.id_of("session/prompt");
     run.send("a");
@@ -474,9 +475,8 @@ fn a_hidden_session_sends_its_queued_prompt_on_end_turn() {
 
 // Scenario: prompt-turn > Paused queue > Turn ends with an interrupt
 // Scenario: prompt-turn > Continue a paused queue > Send the first queued prompt
-#[test]
-fn a_cancelled_turn_pauses_the_queue_and_ctrl_x_resumes_it() {
-    let mut run = Loop::new();
+fn a_cancelled_turn_pauses_the_queue_and_ctrl_x_resumes_it(version: Version) {
+    let mut run = Loop::new(version);
     run.send("first");
     let first_id = run.id_of("session/prompt");
     run.send("a");
@@ -512,9 +512,8 @@ fn a_cancelled_turn_pauses_the_queue_and_ctrl_x_resumes_it() {
 
 // Scenario: prompt-turn > Paused queue > Turn ends with an error
 // Scenario: prompt-turn > Continue a paused queue > New prompt goes first
-#[test]
-fn an_error_pauses_the_queue_and_enter_with_a_new_draft_goes_first() {
-    let mut run = Loop::new();
+fn an_error_pauses_the_queue_and_enter_with_a_new_draft_goes_first(version: Version) {
+    let mut run = Loop::new(version);
     run.send("work");
     let first_id = run.id_of("session/prompt");
     run.send("a");
@@ -546,6 +545,7 @@ fn an_error_pauses_the_queue_and_enter_with_a_new_draft_goes_first() {
 // Scenario: prompt-turn > Send now > Agent with steering
 // Scenario: prompt-turn > Prompt that waits for the agent > Agent has not answered
 // Scenario: prompt-turn > Prompt that waits for the agent > Agent takes a steered prompt
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn steering_shows_sending_until_injected_then_joins_the_timeline() {
     let mut run = Loop::with_steering();
@@ -588,6 +588,7 @@ fn steering_shows_sending_until_injected_then_joins_the_timeline() {
 }
 
 // Scenario: prompt-turn > Prompt that waits for the agent > Agent refuses the prompt
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn a_refused_steering_request_returns_to_the_front_of_the_queue_with_a_footer_message() {
     let mut run = Loop::with_steering();
@@ -611,9 +612,11 @@ fn a_refused_steering_request_returns_to_the_front_of_the_queue_with_a_footer_me
 
 // Scenario: prompt-turn > Send now with an interrupt > Interrupt and send
 // Scenario: prompt-turn > Send now with an interrupt > Turn ends after the interrupt
+// Only v1: the scenario names a v1 agent. In v2, send now sends `session/prompt` at once
+// (acp-v2 > Prompt request of version 2 > Send now in a running session).
 #[test]
 fn send_now_without_steering_interrupts_and_sends_after_cancel() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.send("first");
     let first_id = run.id_of("session/prompt");
     run.send("later");
@@ -639,9 +642,8 @@ fn send_now_without_steering_interrupts_and_sends_after_cancel() {
 
 // Scenario: prompt-turn > No prompt without the user > Prompt suggestion arrives
 // Scenario: prompt-turn > No prompt without the user > Session message arrives
-#[test]
-fn agent_suggestions_and_session_messages_send_no_prompt() {
-    let mut run = Loop::new();
+fn agent_suggestions_and_session_messages_send_no_prompt(version: Version) {
+    let mut run = Loop::new(version);
 
     run.line(&session_update(
         "s1",
@@ -663,9 +665,8 @@ fn agent_suggestions_and_session_messages_send_no_prompt() {
 }
 
 // Scenario: prompt-turn > Agent command as a prompt > Agent command in a busy session
-#[test]
-fn an_advertised_agent_command_is_queued_in_a_busy_session() {
-    let mut run = Loop::new();
+fn an_advertised_agent_command_is_queued_in_a_busy_session(version: Version) {
+    let mut run = Loop::new(version);
     run.line(&session_update(
         "s1",
         json!({
@@ -681,6 +682,64 @@ fn an_advertised_agent_command_is_queued_in_a_busy_session() {
     assert_eq!(run.state.queue_rows(), ["Queued 1: /compact"]);
 }
 
+/// The suffix of the notification of each event: `turn_end` and `error`.
+const TURN_END: &str = ": done";
+const ERROR: &str = ": error";
+
+/// End one turn of `s1` as `end` does, and give the notifications of that end.
+/// The terminal has no focus, so each event of the settings makes a notification.
+fn notifications_at_the_end(version: Version, end: impl FnOnce(&mut Loop, u64)) -> Vec<String> {
+    let mut run = Loop::new(version);
+    run.state.update(Event::Focus(false));
+    run.send("go");
+    let id = run.id_of("session/prompt");
+    assert!(run.state.take_terminal_notifications().is_empty());
+    end(&mut run, id);
+    run.state.take_terminal_notifications()
+}
+
+// Scenario: prompt-turn > Notification events > Event table
+fn each_turn_end_raises_the_event_of_its_row(version: Version) {
+    let end_turn = notifications_at_the_end(version, |run, id| {
+        run.respond(id, json!({ "stopReason": "end_turn" }));
+    });
+    assert_eq!(end_turn.len(), 1, "{end_turn:?}");
+    assert!(end_turn[0].ends_with(TURN_END), "{end_turn:?}");
+
+    let max_tokens = notifications_at_the_end(version, |run, id| {
+        run.respond(id, json!({ "stopReason": "max_tokens" }));
+    });
+    assert_eq!(max_tokens.len(), 1, "{max_tokens:?}");
+    assert!(max_tokens[0].ends_with(TURN_END), "{max_tokens:?}");
+
+    let cancelled = notifications_at_the_end(version, |run, id| {
+        run.respond(id, json!({ "stopReason": "cancelled" }));
+    });
+    assert_eq!(cancelled, Vec::<String>::new());
+
+    let error = notifications_at_the_end(version, |run, id| {
+        run.respond_error(id, -32603, "boom");
+    });
+    assert_eq!(error.len(), 1, "{error:?}");
+    assert!(error[0].ends_with(ERROR), "{error:?}");
+}
+
+// Scenario: prompt-turn > Notification events > Event table
+// This test has the row `end_turn` with a queued prompt.
+fn an_end_that_sends_a_queued_prompt_raises_no_event(version: Version) {
+    let queued = notifications_at_the_end(version, |run, id| {
+        run.send("next");
+        run.respond(id, json!({ "stopReason": "end_turn" }));
+        assert_eq!(
+            run.count("session/prompt"),
+            2,
+            "lott sends the queued prompt"
+        );
+    });
+    assert_eq!(queued, Vec::<String>::new());
+}
+
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn steering_prompt_required_keeps_sending_until_the_turn_ends_and_goes_before_the_queue() {
     let mut run = Loop::with_steering();
@@ -710,6 +769,7 @@ fn steering_prompt_required_keeps_sending_until_the_turn_ends_and_goes_before_th
     assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn a_normal_end_before_injected_steering_drains_the_queue_after_the_reply() {
     let mut run = Loop::with_steering();
@@ -734,6 +794,7 @@ fn a_normal_end_before_injected_steering_drains_the_queue_after_the_reply() {
     assert!(run.state.queue_rows().is_empty());
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn a_normal_end_before_refused_steering_drains_the_returned_prompt_first() {
     let mut run = Loop::with_steering();
@@ -756,6 +817,7 @@ fn a_normal_end_before_refused_steering_drains_the_returned_prompt_first() {
     assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn an_abnormal_end_before_steering_reply_pauses_the_queue_after_the_reply() {
     // Injected after cancelled turn -> queue pauses.
@@ -799,6 +861,7 @@ fn an_abnormal_end_before_steering_reply_pauses_the_queue_after_the_reply() {
     );
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn a_normal_end_before_prompt_required_sends_only_the_steered_prompt() {
     let mut run = Loop::with_steering();
@@ -823,3 +886,22 @@ fn a_normal_end_before_prompt_required_sends_only_the_steered_prompt() {
     );
     assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
 }
+
+in_both_versions!(
+    enter_sends_session_prompt_and_adds_the_user_message,
+    the_error_note_is_the_last_item_after_an_error_response,
+    the_usage_of_the_response_is_in_the_summary,
+    esc_in_a_busy_session_writes_session_cancel,
+    esc_in_an_idle_session_writes_nothing,
+    two_escapes_write_one_cancel,
+    an_interrupt_gives_the_waiting_permission_request_the_cancelled_outcome,
+    a_prompt_queued_while_starting_sends_when_session_new_answers,
+    a_normal_end_writes_done_in_before_the_next_queued_user_message,
+    a_hidden_session_sends_its_queued_prompt_on_end_turn,
+    a_cancelled_turn_pauses_the_queue_and_ctrl_x_resumes_it,
+    an_error_pauses_the_queue_and_enter_with_a_new_draft_goes_first,
+    agent_suggestions_and_session_messages_send_no_prompt,
+    an_advertised_agent_command_is_queued_in_a_busy_session,
+    each_turn_end_raises_the_event_of_its_row,
+    an_end_that_sends_a_queued_prompt_raises_no_event,
+);

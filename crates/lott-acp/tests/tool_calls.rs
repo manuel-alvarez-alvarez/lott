@@ -88,6 +88,8 @@ fn loading() -> Loop {
 }
 
 // Scenario: tool-calls > Tool calls of a session that loads > Replay with an open tool call
+// Only v1: the scenario names `session/load` and the v1 update `tool_call`. v2 opens a
+// stored session with `session/resume` (acp-v2 > Open a stored session with a replay).
 #[test]
 fn a_replayed_open_tool_call_is_stopped_with_no_duration_when_the_load_ends() {
     let mut run = loading();
@@ -102,6 +104,8 @@ fn a_replayed_open_tool_call_is_stopped_with_no_duration_when_the_load_ends() {
 }
 
 // Scenario: tool-calls > Tool calls of a session that loads > Replay with a completed tool call
+// Only v1: the scenario names the v1 update `tool_call` and a v1 load. v2 opens a stored
+// session with `session/resume` (acp-v2 > Open a stored session with a replay).
 #[test]
 fn a_replayed_completed_tool_call_shows_a_check_and_no_duration() {
     let mut run = loading();

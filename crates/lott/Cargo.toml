@@ -123,3 +123,8 @@ harness = false
 [[test]]
 name = "screen_reader"
 harness = false
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "composer"
+harness = false

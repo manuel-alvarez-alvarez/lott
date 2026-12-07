@@ -12,8 +12,10 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{LEAVE_ALTERNATE_SCREEN, QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{
+    LEAVE_ALTERNATE_SCREEN, QUIT, Terminal, Version, VersionTest, in_both_versions, in_v1_only,
+};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{
     Record, SCRIPT_VARIABLE, Script, Step, initialize_result_with_auth, session_update,
 };
@@ -29,7 +31,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         ("user_turns_env_entry_off", user_turns_env_entry_off),
         (
             "risky_entry_stays_off_in_child",
@@ -62,10 +64,6 @@ fn main() -> ExitCode {
             command_fails_and_keeps_agent_and_sessions,
         ),
         (
-            "missing_legacy_program_shows_error",
-            missing_legacy_program_shows_error,
-        ),
-        (
             "login_command_succeeds_restarts_agent",
             login_command_succeeds_restarts_agent,
         ),
@@ -82,30 +80,30 @@ fn main() -> ExitCode {
             failed_prompt_in_visible_session_reopens_and_retries,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    let mut trials = in_both_versions(tests);
+    // Only v1: a legacy terminal method is a `_meta` key, and the `_meta`
+    // rule of legacy terminal auth does not apply in v2 (acp-v2, Meta of
+    // version 2).
+    trials.extend(in_v1_only(&[(
+        "missing_legacy_program_shows_error",
+        missing_legacy_program_shows_error,
+    )]));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("tempdir opens");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("test binary path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -122,6 +120,7 @@ impl Fixture {
 
     fn command_builder(&self, extra_args: &[&OsStr], config: Option<&Path>) -> CommandBuilder {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut cmd);
         cmd.env(SCRIPT_VARIABLE, self.path("script.json"));
         cmd.env("PATH", self.search_path());
         cmd.env_remove("LOTT_CONFIG");
@@ -257,7 +256,7 @@ fn init_with_terminal_method(args: Value, env: Value, caps: Value) -> Value {
 }
 
 // Scenario: authentication > Environment entries of a login command > User turns an entry off
-fn user_turns_env_entry_off() {
+fn user_turns_env_entry_off(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -296,7 +295,7 @@ fn user_turns_env_entry_off() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut cmd = fixture.command_builder(&["--", "fake-agent"].map(OsStr::new), None);
     cmd.env_remove("NO_BROWSER");
     let mut terminal = Terminal::start(cmd);
@@ -321,7 +320,7 @@ fn user_turns_env_entry_off() {
 }
 
 // Scenario: authentication > Risky environment entries > Risky entry stays off
-fn risky_entry_stays_off_in_child() {
+fn risky_entry_stays_off_in_child(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -360,7 +359,7 @@ fn risky_entry_stays_off_in_child() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut cmd = fixture.command_builder(&["--", "fake-agent"].map(OsStr::new), None);
     cmd.env_remove("NO_BROWSER");
     cmd.env_remove("LD_PRELOAD");
@@ -385,7 +384,7 @@ fn risky_entry_stays_off_in_child() {
 }
 
 // Scenario: authentication > Risky environment entries > User turns a risky entry on
-fn user_turns_risky_entry_on() {
+fn user_turns_risky_entry_on(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -424,7 +423,7 @@ fn user_turns_risky_entry_on() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut cmd = fixture.command_builder(&["--", "fake-agent"].map(OsStr::new), None);
     cmd.env_remove("HTTPS_PROXY");
     let mut terminal = Terminal::start(cmd);
@@ -449,7 +448,7 @@ fn user_turns_risky_entry_on() {
 }
 
 // Scenario: authentication > Start of a login command > Run of a standard method
-fn run_of_a_standard_method() {
+fn run_of_a_standard_method(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -488,7 +487,7 @@ fn run_of_a_standard_method() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent", "--acp"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -514,7 +513,7 @@ fn run_of_a_standard_method() {
 }
 
 // Scenario: authentication > Start of a login command > Argument with shell characters
-fn argument_with_shell_characters() {
+fn argument_with_shell_characters(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "$(id)".into(),
@@ -553,7 +552,7 @@ fn argument_with_shell_characters() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -569,7 +568,7 @@ fn argument_with_shell_characters() {
 }
 
 // Scenario: authentication > Environment and streams of a login command > Entry replaces a variable
-fn entry_replaces_agent_variable() {
+fn entry_replaces_agent_variable(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -608,7 +607,7 @@ fn entry_replaces_agent_variable() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start_with_env(
         &["--", "fake-agent"].map(OsStr::new),
         &[("NO_BROWSER", "0")],
@@ -628,7 +627,7 @@ fn entry_replaces_agent_variable() {
 }
 
 // Scenario: authentication > Environment and streams of a login command > Child reads from the terminal
-fn child_reads_from_the_terminal() {
+fn child_reads_from_the_terminal(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -670,7 +669,7 @@ fn child_reads_from_the_terminal() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -691,7 +690,7 @@ fn child_reads_from_the_terminal() {
 
 // Scenario: authentication > Signals and keys during a login command > User presses Ctrl+C
 // Scenario: authentication > Cause of a failed login command > Command killed by a signal
-fn ctrl_c_kills_child_and_lott_continues() {
+fn ctrl_c_kills_child_and_lott_continues(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -712,7 +711,7 @@ fn ctrl_c_kills_child_and_lott_continues() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -750,7 +749,7 @@ fn ctrl_c_kills_child_and_lott_continues() {
 }
 
 // Scenario: authentication > Agent during a login command > Update during the login command
-fn update_during_the_login_command() {
+fn update_during_the_login_command(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -785,7 +784,7 @@ fn update_during_the_login_command() {
             path: "update_sent".into(),
         });
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let cfg = fixture.path("config.toml");
     std::fs::write(&cfg, "[footer]\nitems = [\"session\"]\n").unwrap();
     let mut terminal =
@@ -833,7 +832,7 @@ fn update_during_the_login_command() {
 }
 
 // Scenario: authentication > End of a login command > Command fails
-fn command_fails_and_keeps_agent_and_sessions() {
+fn command_fails_and_keeps_agent_and_sessions(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -849,7 +848,7 @@ fn command_fails_and_keeps_agent_and_sessions() {
         ))
         .new_session("s1", None);
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_session_ready(&terminal);
     let agent_pid = fixture.wait_for_records("agents.jsonl", 1)[0].pid;
@@ -883,7 +882,7 @@ fn command_fails_and_keeps_agent_and_sessions() {
 }
 
 // Scenario: authentication > Cause of a failed login command > Program that does not exist
-fn missing_legacy_program_shows_error() {
+fn missing_legacy_program_shows_error(version: Version) {
     let init = initialize_result_with_auth(
         Some("fake"),
         Some("Fake Agent"),
@@ -906,7 +905,7 @@ fn missing_legacy_program_shows_error() {
         .handshake(init)
         .new_session("s1", None);
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_session_ready(&terminal);
     let agent_pid = fixture.wait_for_records("agents.jsonl", 1)[0].pid;
@@ -938,7 +937,7 @@ fn missing_legacy_program_shows_error() {
 }
 
 // Scenario: authentication > New agent process after a login command > Login command succeeds
-fn login_command_succeeds_restarts_agent() {
+fn login_command_succeeds_restarts_agent(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -981,7 +980,7 @@ fn login_command_succeeds_restarts_agent() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent", "--acp"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
     let pid1 = fixture.wait_for_records("agent1.jsonl", 1)[0].pid;
@@ -1009,7 +1008,7 @@ fn login_command_succeeds_restarts_agent() {
 }
 
 // Scenario: authentication > New agent process after a login command > New process fails the handshake
-fn new_process_fails_handshake_no_third_process() {
+fn new_process_fails_handshake_no_third_process(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -1044,7 +1043,7 @@ fn new_process_fails_handshake_no_third_process() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -1060,7 +1059,7 @@ fn new_process_fails_handshake_no_third_process() {
 }
 
 // Scenario: authentication > Sessions after a login command > Failed new session
-fn failed_new_session_retried_after_terminal_login() {
+fn failed_new_session_retried_after_terminal_login(version: Version) {
     let script = Script::new()
         .then(Step::IfArg {
             arg: "--login".into(),
@@ -1098,7 +1097,7 @@ fn failed_new_session_retried_after_terminal_login() {
         ))
         .new_session_error(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_text(&terminal, "Log in to Fake Agent");
 
@@ -1114,7 +1113,7 @@ fn failed_new_session_retried_after_terminal_login() {
 }
 
 // Scenario: authentication > Sessions after a login command > Failed prompt in the visible session
-fn failed_prompt_in_visible_session_reopens_and_retries() {
+fn failed_prompt_in_visible_session_reopens_and_retries(version: Version) {
     let caps = json!({ "sessionCapabilities": { "resume": {} } });
     let script = Script::new()
         .then(Step::IfArg {
@@ -1159,7 +1158,7 @@ fn failed_prompt_in_visible_session_reopens_and_retries() {
         .read_prompt(None)
         .fail_turn(-32000, "login required");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.start(&["--", "fake-agent"].map(OsStr::new));
     wait_for_session_ready(&terminal);
 

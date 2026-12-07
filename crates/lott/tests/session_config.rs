@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, config_option_update, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -24,14 +24,10 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "shift_tab_cycles_mode_and_updates_footer",
             shift_tab_cycles_mode_and_updates_footer,
-        ),
-        (
-            "legacy_modes_use_set_mode_until_config_options_arrive",
-            legacy_modes_use_set_mode_until_config_options_arrive,
         ),
         (
             "mode_change_sends_before_running_turn_ends",
@@ -46,30 +42,29 @@ fn main() -> ExitCode {
             named_agent_defaults_apply_in_order_and_hold_prompt,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    let mut trials = in_both_versions(tests);
+    // Only v1: v2 has no `modes` and no `session/set_mode` (acp-v2, Methods
+    // that version 2 does not have).
+    trials.extend(in_v1_only(&[(
+        "legacy_modes_use_set_mode_until_config_options_arrive",
+        legacy_modes_use_set_mode_until_config_options_arrive,
+    )]));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -84,6 +79,7 @@ impl Fixture {
 
     fn lott_args(&self, args: &[&OsStr]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -187,8 +183,9 @@ fn ready(fixture: &Fixture) -> Terminal {
     terminal
 }
 
-fn shift_tab_cycles_mode_and_updates_footer() {
+fn shift_tab_cycles_mode_and_updates_footer(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_with(
@@ -219,8 +216,9 @@ fn shift_tab_cycles_mode_and_updates_footer() {
     quit(&mut terminal);
 }
 
-fn legacy_modes_use_set_mode_until_config_options_arrive() {
+fn legacy_modes_use_set_mode_until_config_options_arrive(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_with(
@@ -274,8 +272,9 @@ fn legacy_modes_use_set_mode_until_config_options_arrive() {
     quit(&mut terminal);
 }
 
-fn mode_change_sends_before_running_turn_ends() {
+fn mode_change_sends_before_running_turn_ends(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_with(
@@ -319,8 +318,9 @@ fn mode_change_sends_before_running_turn_ends() {
     quit(&mut terminal);
 }
 
-fn refused_set_request_shows_error_in_footer_and_keeps_mode() {
+fn refused_set_request_shows_error_in_footer_and_keeps_mode(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_with(
@@ -342,8 +342,9 @@ fn refused_set_request_shows_error_in_footer_and_keeps_mode() {
     quit(&mut terminal);
 }
 
-fn named_agent_defaults_apply_in_order_and_hold_prompt() {
+fn named_agent_defaults_apply_in_order_and_hold_prompt(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_with(

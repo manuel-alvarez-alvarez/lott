@@ -1,6 +1,8 @@
 //! The `acp-v1` capability: lines in, lines and model state out.
 //!
-//! Most tests drive the v1 machine directly. The tests of the process run the
+//! Most tests drive the v1 machine directly. The tests that also prove a
+//! scenario of another capability run in ACP v1 and in ACP v2, through the
+//! machine of `common`. The tests of the process run the
 //! adapter on a real agent process. This test binary is also that agent: with
 //! the argument `--fake-agent <script>`, `main` runs the script of the fake agent.
 
@@ -12,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use libtest_mimic::{Arguments, Trial};
 use lott_acp::Acp;
-use lott_acp::v1::{Machine, Output};
 use lott_core::model::{
     Activity, Choice, CompactionStatus, ConfigValue, ContentBlock, ContextUse, Cost, EntryStatus,
     FieldKind, FormSchema, Item, ItemKey, LocalId, Message, MessageKind, Note, NoteKind,
@@ -30,6 +31,12 @@ use lott_fake_agent::{
 };
 use serde_json::{Value, json};
 
+// This file does not use the macro of `common`.
+#[allow(unused_macros)]
+mod common;
+
+use common::{Machine, Output, Version};
+
 const FAKE_AGENT: &str = "--fake-agent";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -42,6 +49,21 @@ macro_rules! trials {
     };
 }
 
+/// The trials `v1::<name>` and `v2::<name>` of functions that take the
+/// [`Version`].
+macro_rules! trials_in_both_versions {
+    ($($name:ident),* $(,)?) => {{
+        let mut trials = Vec::new();
+        for (prefix, version) in [("v1", Version::V1), ("v2", Version::V2)] {
+            $(trials.push(Trial::test(format!("{prefix}::{}", stringify!($name)), move || {
+                $name(version);
+                Ok(())
+            }));)*
+        }
+        trials
+    }};
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(FAKE_AGENT) {
@@ -49,7 +71,7 @@ fn main() -> ExitCode {
         let script: Script = serde_json::from_str(&text).expect("the script is valid");
         return lott_fake_agent::run(&script);
     }
-    let tests = trials![
+    let mut tests = trials![
         initialize_has_the_client_capabilities_of_the_spec,
         initialize_has_no_session_cursors,
         request_ids_start_at_1_and_increase,
@@ -98,9 +120,7 @@ fn main() -> ExitCode {
         the_agent_withdraws_a_permission_request,
         a_late_withdrawal_sends_nothing,
         a_choice_list_with_no_entry_takes_the_keys_without_a_crash,
-        an_unknown_mode_writes_a_warning_note,
         an_interrupt_cancels_a_waiting_question,
-        a_cancel_after_the_answer_of_a_question_sends_nothing,
         the_completion_of_an_accepted_url_question_reaches_the_session,
         an_extension_notification_sends_nothing,
         each_session_update_has_its_model_effect,
@@ -161,10 +181,7 @@ fn main() -> ExitCode {
         an_interrupt_cancels_after_session_cancel,
         an_update_after_the_interrupt_applies,
         a_cancelled_response_ends_the_turn,
-        an_interrupt_of_the_parent_keeps_the_child_request,
-        a_child_request_gets_the_choice_of_the_user,
         stopping_a_child_cancels_it_and_its_requests,
-        a_cancelled_child_gets_its_requests_cancelled,
         the_turn_end_cancels_a_waiting_request,
         a_close_cancels_a_waiting_question_first,
         updates_before_the_load_response_are_history,
@@ -202,6 +219,13 @@ fn main() -> ExitCode {
         updated_at_has_three_states,
         a_malformed_block_of_a_list_is_dropped_and_marked,
     ];
+    tests.extend(trials_in_both_versions![
+        an_unknown_mode_writes_a_warning_note,
+        a_cancel_after_the_answer_of_a_question_sends_nothing,
+        a_child_request_gets_the_choice_of_the_user,
+        an_interrupt_of_the_parent_keeps_the_child_request,
+        a_cancelled_child_gets_its_requests_cancelled,
+    ]);
     libtest_mimic::run(&Arguments::from_args(), tests).exit_code()
 }
 
@@ -221,7 +245,13 @@ const CWD: &str = "/work/app";
 impl Harness {
     /// A machine that sent `initialize` and got `result`.
     fn with_result(result: Value) -> Self {
-        let mut machine = Machine::new("fake-agent");
+        Self::with_result_in(Version::V1, result)
+    }
+
+    /// A machine of `version` that sent `initialize` and got `result` in
+    /// the v1 form.
+    fn with_result_in(version: Version, result: Value) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut harness = Harness {
             machine,
@@ -242,7 +272,13 @@ impl Harness {
 
     /// A connected agent with these capabilities and the live session `s1`.
     fn session(capabilities: Value) -> Self {
-        let mut harness = Self::agent(capabilities);
+        Self::session_in(Version::V1, capabilities)
+    }
+
+    /// A connected agent of `version` with these capabilities and the live
+    /// session `s1`.
+    fn session_in(version: Version, capabilities: Value) -> Self {
+        let mut harness = Self::with_result_in(version, initialize_result_with(capabilities));
         harness.new_session(json!({ "sessionId": "s1" }));
         harness
     }
@@ -695,6 +731,7 @@ fn session_fork_with_the_capability() {
 // Status view of the `initialize` result
 
 // Scenario: diagnostics > Status values that are not known > Agent without agent information
+// Only v1: the scenario names `agentInfo`. v2 has `info` (acp-v2 > Agent information of version 2).
 fn the_status_has_not_reported_without_agent_information() {
     let harness = Harness::with_result(json!({ "protocolVersion": 1 }));
     let lines = harness.state.status_lines();
@@ -708,6 +745,7 @@ fn the_status_has_not_reported_without_agent_information() {
 }
 
 // Scenario: diagnostics > Capability lines of the status view > Agent with the base of the protocol
+// Only v1: the scenario names a version 1 result and `agentCapabilities`.
 fn the_status_has_no_capability_without_agent_capabilities() {
     let harness = Harness::with_result(json!({ "protocolVersion": 1 }));
     let lines = harness.state.status_lines();
@@ -720,6 +758,7 @@ fn the_status_has_no_capability_without_agent_capabilities() {
 }
 
 // Scenario: diagnostics > Capability lines of the status view > Agent that can load sessions
+// Only v1: the scenario names a version 1 result and `loadSession`.
 fn the_status_shows_session_load_from_the_initialize_result() {
     let harness = Harness::agent(json!({ "loadSession": true }));
     let lines = harness.state.status_lines();
@@ -1507,8 +1546,8 @@ fn a_late_withdrawal_sends_nothing() {
 }
 
 // Scenario: elicitation > Unknown mode > Mode that lott does not know
-fn an_unknown_mode_writes_a_warning_note() {
-    let mut harness = Harness::session(json!({}));
+fn an_unknown_mode_writes_a_warning_note(version: Version) {
+    let mut harness = Harness::session_in(version, json!({}));
     let params = json!({ "sessionId": "s1", "mode": "voice", "message": "Speak" });
     harness.line(&request(9, "elicitation/create", params));
     assert_eq!(harness.response(9)["error"]["code"], -32602);
@@ -1532,6 +1571,7 @@ fn an_unknown_mode_writes_a_warning_note() {
 }
 
 // Scenario: elicitation > Question that ends without the user > Interrupt with a question that waits
+// Only v1: the scenario names v1. acp-v2 > Waiting requests after an interrupt of version 2 gives the v2 rule.
 fn an_interrupt_cancels_a_waiting_question() {
     let mut harness = Harness::session(json!({}));
     harness.prompt(1);
@@ -1543,8 +1583,8 @@ fn an_interrupt_cancels_a_waiting_question() {
 }
 
 // Scenario: elicitation > No answer without the user > Cancel after the answer
-fn a_cancel_after_the_answer_of_a_question_sends_nothing() {
-    let mut harness = Harness::session(json!({}));
+fn a_cancel_after_the_answer_of_a_question_sends_nothing(version: Version) {
+    let mut harness = Harness::session_in(version, json!({}));
     form_question(&mut harness, 9, "s1");
     harness.command(ModelCommand::AnswerQuestion {
         request: request_id(9),
@@ -2817,8 +2857,8 @@ fn a_cancelled_response_ends_the_turn() {
 
 // Requests of a child session after an interrupt
 
-fn child_with_request() -> Harness {
-    let mut harness = Harness::session(json!({}));
+fn child_with_request(version: Version) -> Harness {
+    let mut harness = Harness::session_in(version, json!({}));
     harness.prompt(1);
     announce_child(
         &mut harness,
@@ -2832,8 +2872,8 @@ fn child_with_request() -> Harness {
 
 // Scenario: acp-v1 > Requests of a child session after an interrupt > Child request stays after the interrupt of the parent
 // Scenario: subagents > Interrupt of a parent > Request of a child at the interrupt of the parent
-fn an_interrupt_of_the_parent_keeps_the_child_request() {
-    let harness = child_with_request();
+fn an_interrupt_of_the_parent_keeps_the_child_request(version: Version) {
+    let harness = child_with_request(version);
     assert!(harness.responses(9).is_empty());
     assert_eq!(harness.get("c1").requests.len(), 1);
     let cancels = harness.sent("session/cancel");
@@ -2842,8 +2882,8 @@ fn an_interrupt_of_the_parent_keeps_the_child_request() {
 }
 
 // Scenario: subagents > Requests of a child session > Answer for a child
-fn a_child_request_gets_the_choice_of_the_user() {
-    let mut harness = Harness::session(json!({}));
+fn a_child_request_gets_the_choice_of_the_user(version: Version) {
+    let mut harness = Harness::session_in(version, json!({}));
     announce_child(&mut harness, "c1", json!({}));
     ask_permission(&mut harness, 9, "c1");
     harness.command(ModelCommand::AnswerPermission {
@@ -2879,8 +2919,8 @@ fn stopping_a_child_cancels_it_and_its_requests() {
 
 // Scenario: acp-v1 > Requests of a child session after an interrupt > Child reports the cancel
 // Scenario: subagents > Interrupt of a parent > Child reports the cancel
-fn a_cancelled_child_gets_its_requests_cancelled() {
-    let mut harness = child_with_request();
+fn a_cancelled_child_gets_its_requests_cancelled(version: Version) {
+    let mut harness = child_with_request(version);
     announce_child(
         &mut harness,
         "c1",

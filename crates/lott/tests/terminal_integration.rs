@@ -20,9 +20,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{
-    ENTER_ALTERNATE_SCREEN, LEAVE_ALTERNATE_SCREEN, NAME_AND_VERSION, QUIT, Terminal, screen_of,
+    ENTER_ALTERNATE_SCREEN, LEAVE_ALTERNATE_SCREEN, NAME_AND_VERSION, QUIT, Terminal, Version,
+    VersionTest, in_both_versions, screen_of,
 };
-use libtest_mimic::{Arguments, Trial};
+use libtest_mimic::Arguments;
 use lott_core::State;
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use lott_tui::{PROBE_TIMEOUT, ProbeResults, QUIT_HINT};
@@ -69,7 +70,8 @@ fn main() -> ExitCode {
         return lott_fake_agent::run_from_env();
     }
 
-    let tests: &[(&str, fn())] = &[
+    // Each test starts the fake agent. It runs in ACP v1 and in ACP v2.
+    let tests: &[VersionTest] = &[
         (
             "probe_table_order_and_program_status_toggle",
             probe_table_order_and_program_status_toggle,
@@ -94,13 +96,10 @@ fn main() -> ExitCode {
             "shift_and_enter_with_the_protocol",
             shift_and_enter_with_the_protocol,
         ),
-        ("protocol_off_at_the_exit", protocol_off_at_the_exit),
         (
             "shift_and_enter_without_the_protocol",
             shift_and_enter_without_the_protocol,
         ),
-        ("no_flags_without_support", no_flags_without_support),
-        ("paste_with_a_line_break", paste_with_a_line_break),
         (
             "focus_report_does_not_reach_draft",
             focus_report_does_not_reach_draft,
@@ -121,8 +120,6 @@ fn main() -> ExitCode {
             "redraw_action_writes_each_cell_of_the_screen",
             redraw_action_writes_each_cell_of_the_screen,
         ),
-        ("cursor_in_the_composer", cursor_in_the_composer),
-        ("cursor_in_a_viewer", cursor_in_a_viewer),
         (
             "suspend_and_resume_restores_and_keeps_draft",
             suspend_and_resume_restores_and_keeps_draft,
@@ -151,19 +148,15 @@ fn main() -> ExitCode {
             "vim_cursor_shape_and_its_restore",
             vim_cursor_shape_and_its_restore,
         ),
+        ("protocol_off_at_the_exit", protocol_off_at_the_exit),
+        ("no_flags_without_support", no_flags_without_support),
+        ("paste_with_a_line_break", paste_with_a_line_break),
+        ("cursor_in_the_composer", cursor_in_the_composer),
+        ("cursor_in_a_viewer", cursor_in_a_viewer),
     ];
 
     let args = Arguments::from_args();
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    if libtest_mimic::run(&args, trials).has_failed() {
+    if libtest_mimic::run(&args, in_both_versions(tests)).has_failed() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -252,14 +245,15 @@ fn run_crash_with_modes() -> ExitCode {
 /// optional configuration file.
 struct Env {
     dir: TempDir,
+    version: Version,
 }
 
 impl Env {
-    fn new() -> Self {
+    fn new(version: Version) -> Self {
         let dir = tempfile::tempdir().expect("tempdir opens");
         let self_exe = std::env::current_exe().expect("test binary path");
         symlink(&self_exe, dir.path().join("fake-agent")).expect("fake-agent symlink");
-        Env { dir }
+        Env { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -281,6 +275,7 @@ impl Env {
     fn lott_command(&self, script: &Script, config: Option<&Path>) -> CommandBuilder {
         let script_path = self.write_script(script);
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.env(SCRIPT_VARIABLE, script_path);
         command.env_remove("LOTT_CONFIG");
         if let Some(config) = config {
@@ -301,11 +296,10 @@ impl Env {
         command.env(SCRIPT_VARIABLE, script_path);
         command.env("XDG_CONFIG_HOME", self.dir.path());
         command.env_remove("LOTT_CONFIG");
-        command.args([
-            env!("CARGO_BIN_EXE_lott"),
-            "--",
-            self.path("fake-agent").to_str().unwrap(),
-        ]);
+        command.arg(env!("CARGO_BIN_EXE_lott"));
+        // The option of the version goes after the program, which is `lott`.
+        self.version.select(&mut command);
+        command.args(["--", self.path("fake-agent").to_str().unwrap()]);
         command
     }
 }
@@ -357,8 +351,8 @@ fn composer_lines(terminal: &Terminal) -> Vec<String> {
 }
 
 // Scenario: terminal-integration > Start probes > Probe table
-fn probe_table_order_and_program_status_toggle() {
-    let env = Env::new();
+fn probe_table_order_and_program_status_toggle(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -398,8 +392,8 @@ fn probe_table_order_and_program_status_toggle() {
 }
 
 // Scenario: terminal-integration > Start probes > Terminal answers only the last probe
-fn terminal_answers_only_the_last_probe() {
-    let env = Env::new();
+fn terminal_answers_only_the_last_probe(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_until_fast("DA1 query arrives", |t| t.output().contains(QUERY_DA1));
 
@@ -424,8 +418,8 @@ fn terminal_answers_only_the_last_probe() {
 }
 
 // Scenario: terminal-integration > Start probes > Synchronized output is not known
-fn synchronized_output_is_not_known() {
-    let env = Env::new();
+fn synchronized_output_is_not_known(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?2026;0$y\x1b[?62;c");
@@ -443,9 +437,9 @@ fn synchronized_output_is_not_known() {
 }
 
 // Scenario: terminal-integration > Time limit of the probes > Terminal that does not answer
-fn terminal_that_does_not_answer_draws_within_100_ms() {
+fn terminal_that_does_not_answer_draws_within_100_ms(version: Version) {
     assert!(PROBE_TIMEOUT <= Duration::from_millis(100));
-    let env = Env::new();
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_until_fast("probes written", |t| t.output().contains(QUERY_DA1));
     let probes_at = Instant::now();
@@ -468,8 +462,8 @@ fn terminal_that_does_not_answer_draws_within_100_ms() {
 }
 
 // Scenario: terminal-integration > Late answers to the probes > Late background answer
-fn late_background_answer_is_dropped() {
-    let env = Env::new();
+fn late_background_answer_is_dropped(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -488,8 +482,8 @@ fn late_background_answer_is_dropped() {
 }
 
 // Scenario: terminal-integration > Extended keyboard protocol > Shift and Enter with the protocol
-fn shift_and_enter_with_the_protocol() {
-    let env = Env::new();
+fn shift_and_enter_with_the_protocol(version: Version) {
+    let env = Env::new(version);
     let saved = env.path("agent-stdin.jsonl");
     let script = Script::new()
         .then(Step::Read {
@@ -528,8 +522,8 @@ fn shift_and_enter_with_the_protocol() {
 }
 
 // Scenario: terminal-integration > Extended keyboard protocol > Protocol off at the exit
-fn protocol_off_at_the_exit() {
-    let env = Env::new();
+fn protocol_off_at_the_exit(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?0u\x1b[?62;c");
@@ -545,8 +539,8 @@ fn protocol_off_at_the_exit() {
 }
 
 // Scenario: terminal-integration > Terminal without the extended keyboard protocol > Shift and Enter without the protocol
-fn shift_and_enter_without_the_protocol() {
-    let env = Env::new();
+fn shift_and_enter_without_the_protocol(version: Version) {
+    let env = Env::new(version);
     // Bind `enter` in composer to `transcript.view` so running the action of
     // `enter` is directly observable on screen.
     let cfg = env.write_config("[keys.composer]\n\"transcript.view\" = [\"enter\"]\n");
@@ -575,8 +569,8 @@ fn shift_and_enter_without_the_protocol() {
 }
 
 // Scenario: terminal-integration > Terminal without the extended keyboard protocol > No flags without support
-fn no_flags_without_support() {
-    let env = Env::new();
+fn no_flags_without_support(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?62;c");
@@ -591,8 +585,8 @@ fn no_flags_without_support() {
 }
 
 // Scenario: terminal-integration > Paste and focus modes > Paste with a line break
-fn paste_with_a_line_break() {
-    let env = Env::new();
+fn paste_with_a_line_break(version: Version) {
+    let env = Env::new(version);
     let saved = env.path("agent-stdin.jsonl");
     let script = Script::new()
         .then(Step::Read {
@@ -633,8 +627,8 @@ fn paste_with_a_line_break() {
 }
 
 // Scenario: terminal-integration > Paste and focus modes > Focus report
-fn focus_report_does_not_reach_draft() {
-    let env = Env::new();
+fn focus_report_does_not_reach_draft(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -650,8 +644,8 @@ fn focus_report_does_not_reach_draft() {
 }
 
 // Scenario: terminal-integration > Synchronized output > Frame with support
-fn frame_with_synchronized_output_support() {
-    let env = Env::new();
+fn frame_with_synchronized_output_support(version: Version) {
+    let env = Env::new(version);
     let go = env.path("go");
     let script = Script::new()
         .then(Step::Read { save: None })
@@ -684,8 +678,8 @@ fn frame_with_synchronized_output_support() {
 }
 
 // Scenario: terminal-integration > Synchronized output > Frame without support
-fn frame_without_synchronized_output_support() {
-    let env = Env::new();
+fn frame_without_synchronized_output_support(version: Version) {
+    let env = Env::new(version);
     let go = env.path("go");
     let script = Script::new()
         .then(Step::Read { save: None })
@@ -710,8 +704,8 @@ fn frame_without_synchronized_output_support() {
 }
 
 // Scenario: terminal-integration > Changed cells only > One footer change
-fn one_footer_change_writes_no_transcript_cell() {
-    let env = Env::new();
+fn one_footer_change_writes_no_transcript_cell(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -739,8 +733,8 @@ fn one_footer_change_writes_no_transcript_cell() {
 }
 
 // Scenario: terminal-integration > Changed cells only > Redraw action
-fn redraw_action_writes_each_cell_of_the_screen() {
-    let env = Env::new();
+fn redraw_action_writes_each_cell_of_the_screen(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
     terminal.press(b"hello");
@@ -760,8 +754,8 @@ fn redraw_action_writes_each_cell_of_the_screen() {
 }
 
 // Scenario: terminal-integration > Cursor > Cursor in the composer
-fn cursor_in_the_composer() {
-    let env = Env::new();
+fn cursor_in_the_composer(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -781,8 +775,8 @@ fn cursor_in_the_composer() {
 }
 
 // Scenario: terminal-integration > Cursor > Cursor in a viewer
-fn cursor_in_a_viewer() {
-    let env = Env::new();
+fn cursor_in_a_viewer(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -799,8 +793,8 @@ fn cursor_in_a_viewer() {
 
 // Scenario: terminal-integration > Suspend > Suspend and resume
 // Scenario: terminal-integration > Suspend > Mouse after a resume
-fn suspend_and_resume_restores_and_keeps_draft() {
-    let env = Env::new();
+fn suspend_and_resume_restores_and_keeps_draft(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.job_control_command(&silent_agent()));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?0u\x1b[?2026;2$y\x1b[?62;c");
@@ -855,8 +849,8 @@ fn suspend_and_resume_restores_and_keeps_draft() {
 }
 
 // Scenario: terminal-integration > Agent during a suspend > Agent writes while lott is stopped
-fn agent_writes_while_lott_is_stopped() {
-    let env = Env::new();
+fn agent_writes_while_lott_is_stopped(version: Version) {
+    let env = Env::new(version);
     let record_path = env.path("agent.record");
     let go = env.path("agent.go");
     let alive = env.path("agent.alive");
@@ -934,8 +928,8 @@ fn agent_writes_while_lott_is_stopped() {
 }
 
 // Scenario: terminal-integration > Input decoding > Unknown sequence
-fn unknown_sequence_is_dropped_as_a_whole() {
-    let env = Env::new();
+fn unknown_sequence_is_dropped_as_a_whole(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     terminal.wait_for_first_screen();
 
@@ -951,8 +945,8 @@ fn unknown_sequence_is_dropped_as_a_whole() {
 }
 
 // Scenario: terminal-integration > Input decoding > Escape key alone
-fn escape_key_alone_runs_after_50_ms() {
-    let env = Env::new();
+fn escape_key_alone_runs_after_50_ms(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?62;c");
@@ -974,8 +968,8 @@ fn escape_key_alone_runs_after_50_ms() {
 }
 
 // Scenario: terminal-integration > Input decoding > Split arrow key
-fn split_arrow_key_reads_up_and_not_escape() {
-    let env = Env::new();
+fn split_arrow_key_reads_up_and_not_escape(version: Version) {
+    let env = Env::new(version);
     // Bind `up` in composer to `transcript.view` so reading `up` is visible,
     // and verify that with the viewer open, split `ESC` + 10 ms + `[A` does
     // not run `esc` (does not close the viewer).
@@ -1016,8 +1010,8 @@ fn split_arrow_key_reads_up_and_not_escape() {
 
 // Scenario: terminal-integration > Restore of each terminal feature > Restore table
 // Scenario: terminal-integration > Restore of each terminal feature > Restore after a crash
-fn restore_table_on_exit_and_crash() {
-    let env = Env::new();
+fn restore_table_on_exit_and_crash(version: Version) {
+    let env = Env::new(version);
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
     wait_for_probes(&terminal);
     terminal.press(b"\x1b[?0u\x1b[?2026;2$y\x1b[?62;c");
@@ -1056,11 +1050,11 @@ fn restore_table_on_exit_and_crash() {
 
 /// The vim mode sets the cursor shape, and the restore gives the terminal
 /// its default shape back.
-fn vim_cursor_shape_and_its_restore() {
+fn vim_cursor_shape_and_its_restore(version: Version) {
     const BAR: &str = "\x1b[6 q";
     const BLOCK: &str = "\x1b[2 q";
     const DEFAULT_SHAPE: &str = "\x1b[0 q";
-    let env = Env::new();
+    let env = Env::new(version);
     let cfg = env.write_config("[composer]\nvim = true\n");
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), Some(&cfg)));
     terminal.wait_for_first_screen();

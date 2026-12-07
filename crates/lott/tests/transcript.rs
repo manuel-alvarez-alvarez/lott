@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, compaction_summary_chunk, compaction_update, initialize_result,
     notice_update,
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary",
             warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary,
@@ -40,30 +40,22 @@ fn main() -> ExitCode {
             quit_with_the_setting_off_prints_no_export_text,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -88,6 +80,7 @@ impl Fixture {
     fn lott_with(&self, extra: &[&OsStr]) -> Terminal {
         let agent = self.path("bin/fake-agent");
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(extra);
         command.args(["--".as_ref(), agent.as_os_str()]);
         command.cwd(self.dir.path());
@@ -129,8 +122,9 @@ fn quit(terminal: &mut Terminal) -> u32 {
 
 // Scenario: transcript > Notices from the agent > Warning notice
 // Scenario: transcript > Compaction items > Summary in chunks and then replaced
-fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary() {
+fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(Step::Read {
                 save: Some("init.jsonl".into()),
@@ -210,17 +204,17 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary() {
     wait_for_text(&terminal, "│ok");
     terminal.press(b"\x7f\x7f");
 
-    // D6: `initialize` advertises `session.notices` and `session.compaction`.
+    // D6: the v1 `initialize` advertises `session.notices` and
+    // `session.compaction`. The v2 `initialize` declares no capability for
+    // them (acp-v2, Updates without a capability).
     let init_line = fixture.wait_for_lines("init.jsonl");
     let init: Value = serde_json::from_str(&init_line[0]).expect("valid JSON");
-    assert_eq!(
-        init["params"]["clientCapabilities"]["session"]["notices"],
-        json!({})
-    );
-    assert_eq!(
-        init["params"]["clientCapabilities"]["session"]["compaction"],
-        json!({})
-    );
+    let (session, expected) = match version {
+        Version::V1 => (&init["params"]["clientCapabilities"]["session"], json!({})),
+        Version::V2 => (&init["params"]["capabilities"]["session"], Value::Null),
+    };
+    assert_eq!(session["notices"], expected);
+    assert_eq!(session["compaction"], expected);
 
     // `Ctrl+O` opens the compaction summary and shows `final`, not `one` or `two`.
     terminal.press(b"\x0f");
@@ -233,8 +227,9 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary() {
     assert_eq!(quit(&mut terminal), 0);
 }
 
-fn one_prompt_session() -> Fixture {
+fn one_prompt_session(version: Version) -> Fixture {
     Fixture::new(
+        version,
         Script::new()
             .then(Step::Read { save: None })
             .then(Step::Respond {
@@ -259,8 +254,8 @@ fn send_prompt(terminal: &mut Terminal) {
 }
 
 // Scenario: transcript > Transcript at the exit > Quit with the setting on
-fn quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen() {
-    let fixture = one_prompt_session();
+fn quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen(version: Version) {
+    let fixture = one_prompt_session(version);
     let mut terminal = fixture.lott_printing(true);
     send_prompt(&mut terminal);
 
@@ -274,8 +269,8 @@ fn quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen() {
 }
 
 // Scenario: transcript > Transcript at the exit > Quit with the setting off
-fn quit_with_the_setting_off_prints_no_export_text() {
-    let fixture = one_prompt_session();
+fn quit_with_the_setting_off_prints_no_export_text(version: Version) {
+    let fixture = one_prompt_session(version);
     let mut terminal = fixture.lott_printing(false);
     send_prompt(&mut terminal);
 

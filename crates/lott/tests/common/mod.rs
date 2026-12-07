@@ -324,3 +324,62 @@ fn modes(master: &(dyn MasterPty + Send)) -> String {
         cfgetospeed(&modes),
     )
 }
+
+/// The version of ACP that one run of a test speaks.
+///
+/// A test writes its script in the ACP v1 form. For [`Version::V2`],
+/// [`Version::select`] makes `lott` ask for v2 and makes the fake agent speak
+/// v2 through its bridge. Thus one test runs a scenario in both versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    V1,
+    V2,
+}
+
+impl Version {
+    /// Select this version for the `lott` of `command`. Call it before the
+    /// other arguments, because its option goes before `--`.
+    pub fn select(self, command: &mut CommandBuilder) {
+        if self == Version::V2 {
+            command.args(["--protocol", "2"]);
+            command.env(lott_fake_agent::V2_VARIABLE, "1");
+        }
+    }
+}
+
+/// The name of a test and its function, which takes the [`Version`].
+pub type VersionTest = (&'static str, fn(Version));
+
+/// One trial for each test and version, with the names `v1::<name>` and
+/// `v2::<name>`.
+pub fn in_both_versions(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
+    [Version::V1, Version::V2]
+        .into_iter()
+        .flat_map(|version| {
+            let prefix = match version {
+                Version::V1 => "v1",
+                Version::V2 => "v2",
+            };
+            tests.iter().map(move |&(name, test)| {
+                libtest_mimic::Trial::test(format!("{prefix}::{name}"), move || {
+                    test(version);
+                    Ok(())
+                })
+            })
+        })
+        .collect()
+}
+
+/// One trial for each test, in ACP v1 only, with the name `v1::<name>`. Use
+/// it for a test whose scenario does not apply to v2.
+pub fn in_v1_only(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
+    tests
+        .iter()
+        .map(|&(name, test)| {
+            libtest_mimic::Trial::test(format!("v1::{name}"), move || {
+                test(Version::V1);
+                Ok(())
+            })
+        })
+        .collect()
+}

@@ -14,7 +14,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{ENTER_ALTERNATE_SCREEN, Terminal};
+use common::{ENTER_ALTERNATE_SCREEN, Terminal, Version, VersionTest, in_both_versions};
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result, initialize_result_with,
@@ -28,7 +28,19 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
+    // These tests start no agent.
     let tests: &[(&str, fn())] = &[
+        (
+            "output_on_a_pipe_exits_before_the_agent",
+            output_on_a_pipe_exits_before_the_agent,
+        ),
+        (
+            "a_start_failure_prints_its_lines",
+            a_start_failure_prints_its_lines,
+        ),
+    ];
+    // These tests start the fake agent. They run in ACP v1 and in ACP v2.
+    let versioned: &[VersionTest] = &[
         (
             "the_option_keeps_the_primary_screen_and_shows_the_prompt",
             the_option_keeps_the_primary_screen_and_shows_the_prompt,
@@ -49,10 +61,6 @@ fn main() -> ExitCode {
         (
             "a_usual_terminal_gets_bracketed_paste_and_no_osc",
             a_usual_terminal_gets_bracketed_paste_and_no_osc,
-        ),
-        (
-            "output_on_a_pipe_exits_before_the_agent",
-            output_on_a_pipe_exits_before_the_agent,
         ),
         (
             "a_direct_prompt_shows_once_without_a_label",
@@ -77,10 +85,6 @@ fn main() -> ExitCode {
         (
             "the_connection_prints_one_line_at_each_end",
             the_connection_prints_one_line_at_each_end,
-        ),
-        (
-            "a_start_failure_prints_its_lines",
-            a_start_failure_prints_its_lines,
         ),
         ("up_reads_the_prompt_history", up_reads_the_prompt_history),
         (
@@ -158,11 +162,6 @@ fn main() -> ExitCode {
             the_tool_call_lines_print_the_final_status,
         ),
         (
-            "a_request_prints_its_title_diff_and_options",
-            a_request_prints_its_title_diff_and_options,
-        ),
-        ("a_long_diff_is_cut", a_long_diff_is_cut),
-        (
             "zero_cancels_the_request_and_the_turn",
             zero_cancels_the_request_and_the_turn,
         ),
@@ -232,6 +231,15 @@ fn main() -> ExitCode {
             "a_mention_of_a_file_goes_to_the_prompt",
             a_mention_of_a_file_goes_to_the_prompt,
         ),
+        (
+            "a_request_prints_its_title_diff_and_options",
+            a_request_prints_its_title_diff_and_options,
+        ),
+        ("a_long_diff_is_cut", a_long_diff_is_cut),
+        (
+            "the_mode_draws_no_footer_for_a_usage_update",
+            the_mode_draws_no_footer_for_a_usage_update,
+        ),
     ];
     let trials = tests
         .iter()
@@ -241,6 +249,7 @@ fn main() -> ExitCode {
                 Ok(())
             })
         })
+        .chain(in_both_versions(versioned))
         .collect();
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
@@ -253,16 +262,22 @@ const BELL: char = '\x07';
 /// A directory for one test, with the link `bin/fake-agent` and the files of the agent.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
+    /// A fixture for a test that starts no agent.
     fn new(script: Script) -> Self {
+        Self::in_version(Version::V1, script)
+    }
+
+    fn in_version(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -271,6 +286,7 @@ impl Fixture {
 
     fn command(&self, args: &[&OsStr]) -> CommandBuilder {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -449,8 +465,11 @@ fn one_turn(messages: &[String]) -> Script {
 }
 
 // Scenario: accessibility > Screen reader mode > Mode from the option
-fn the_option_keeps_the_primary_screen_and_shows_the_prompt() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn the_option_keeps_the_primary_screen_and_shows_the_prompt(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
 
     assert!(!terminal.output().contains(ENTER_ALTERNATE_SCREEN));
@@ -460,8 +479,11 @@ fn the_option_keeps_the_primary_screen_and_shows_the_prompt() {
 }
 
 // Scenario: accessibility > Screen reader mode > Mode from the setting
-fn the_setting_starts_the_screen_reader_mode() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn the_setting_starts_the_screen_reader_mode(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = fixture.lott_with_config("[ui]\nscreen_reader = true\n", false);
     wait_for_ready(&terminal);
 
@@ -471,11 +493,14 @@ fn the_setting_starts_the_screen_reader_mode() {
 
 // Scenario: accessibility > Output of the screen reader mode > Lines in order
 // Scenario: accessibility > Labelled items > Label table
-fn two_paragraphs_print_as_lines_in_order() {
-    let fixture = Fixture::new(one_turn(&[agent_message_chunk(
-        "s1",
-        "First paragraph.\n\nSecond paragraph.",
-    )]));
+fn two_paragraphs_print_as_lines_in_order(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        one_turn(&[agent_message_chunk(
+            "s1",
+            "First paragraph.\n\nSecond paragraph.",
+        )]),
+    );
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     fixture.wait_for_lines("prompt.jsonl", 1);
@@ -501,8 +526,11 @@ fn two_paragraphs_print_as_lines_in_order() {
 }
 
 // Scenario: accessibility > Output of the screen reader mode > Resize
-fn a_resize_writes_nothing() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn a_resize_writes_nothing(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
     terminal.resize(100, 30);
     let mark = terminal.mark();
@@ -518,8 +546,8 @@ fn a_resize_writes_nothing() {
 
 // Scenario: accessibility > Escape sequences in the screen reader mode > Dumb terminal
 // Scenario: accessibility > Terminal for the screen reader mode > Output on a pipe
-fn a_dumb_terminal_receives_no_escape() {
-    let fixture = Fixture::new(one_turn(&[agent_message_chunk("s1", "Done.")]));
+fn a_dumb_terminal_receives_no_escape(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[agent_message_chunk("s1", "Done.")]));
     let mut terminal = fixture.lott_with_term("dumb");
     wait_for_ready(&terminal);
     terminal.press(b"go\r");
@@ -536,8 +564,8 @@ fn a_dumb_terminal_receives_no_escape() {
 }
 
 // Scenario: accessibility > Escape sequences in the screen reader mode > Usual terminal
-fn a_usual_terminal_gets_bracketed_paste_and_no_osc() {
-    let fixture = Fixture::new(one_turn(&[agent_message_chunk("s1", "Done.")]));
+fn a_usual_terminal_gets_bracketed_paste_and_no_osc(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[agent_message_chunk("s1", "Done.")]));
     let mut terminal = fixture.lott_with_term("xterm-256color");
     wait_for_ready(&terminal);
     terminal.press(b"go\r");
@@ -574,8 +602,8 @@ fn output_on_a_pipe_exits_before_the_agent() {
 
 // Scenario: accessibility > Prompt of the user in the output > Direct prompt
 // Scenario: accessibility > Input line > Send a prompt
-fn a_direct_prompt_shows_once_without_a_label() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn a_direct_prompt_shows_once_without_a_label(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
 
     terminal.press(b"fix the test\r");
@@ -604,8 +632,9 @@ fn a_direct_prompt_shows_once_without_a_label() {
 }
 
 // Scenario: accessibility > Prompt of the user in the output > Queued prompt
-fn a_queued_prompt_prints_when_lott_sends_it() {
-    let fixture = Fixture::new(
+fn a_queued_prompt_prints_when_lott_sends_it(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         one_turn(&[])
             .read_prompt(Some("prompt.jsonl".into()))
             .end_turn("end_turn"),
@@ -629,8 +658,9 @@ fn a_queued_prompt_prints_when_lott_sends_it() {
 
 // Scenario: accessibility > Agent message by paragraphs > Chunks of one paragraph
 // Scenario: accessibility > Agent message by paragraphs > End of the turn
-fn a_paragraph_prints_when_its_end_arrives() {
-    let fixture = Fixture::new(
+fn a_paragraph_prints_when_its_end_arrives(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -682,8 +712,8 @@ fn a_paragraph_prints_when_its_end_arrives() {
 }
 
 // Scenario: accessibility > Status lines > Short turn
-fn the_status_lines_tell_the_start_and_the_end() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn the_status_lines_tell_the_start_and_the_end(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_line(&terminal, "Working.");
@@ -716,8 +746,9 @@ fn the_status_lines_tell_the_start_and_the_end() {
 
 // Scenario: accessibility > Status lines > Turn that the user interrupted
 // Scenario: accessibility > Interrupt and quit in the screen reader mode > Interrupt a turn
-fn an_interrupted_turn_prints_the_stop_note() {
-    let fixture = Fixture::new(
+fn an_interrupted_turn_prints_the_stop_note(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -743,8 +774,9 @@ fn an_interrupted_turn_prints_the_stop_note() {
 }
 
 // Scenario: accessibility > Progress in the screen reader mode > Connection
-fn the_connection_prints_one_line_at_each_end() {
-    let fixture = Fixture::new(
+fn the_connection_prints_one_line_at_each_end(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(Step::Read { save: None })
             .then(Step::Sleep { milliseconds: 500 })
@@ -787,8 +819,8 @@ fn a_start_failure_prints_its_lines() {
 }
 
 // Scenario: accessibility > Input line > History
-fn up_reads_the_prompt_history() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn up_reads_the_prompt_history(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
     terminal.press(b"fix the test\r");
     fixture.wait_for_lines("prompt.jsonl", 1);
@@ -807,8 +839,11 @@ fn up_reads_the_prompt_history() {
 }
 
 // Scenario: accessibility > Input line > Key of the full screen key map
-fn a_key_of_the_full_screen_key_map_does_nothing() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn a_key_of_the_full_screen_key_map_does_nothing(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
     let mark = terminal.mark();
 
@@ -821,8 +856,8 @@ fn a_key_of_the_full_screen_key_map_does_nothing() {
 }
 
 // Scenario: accessibility > Input of more than one line > Two lines
-fn a_backslash_continues_the_input() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn a_backslash_continues_the_input(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
 
     terminal.press(b"first\\\r");
@@ -837,8 +872,8 @@ fn a_backslash_continues_the_input() {
 }
 
 // Scenario: accessibility > Input of more than one line > Paste of two lines
-fn a_paste_of_two_lines_sends_nothing() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn a_paste_of_two_lines_sends_nothing(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
 
     terminal.press(b"\x1b[200~a\nb\x1b[201~");
@@ -857,8 +892,9 @@ fn a_paste_of_two_lines_sends_nothing() {
 }
 
 // Scenario: accessibility > Output during input > Agent writes while the user types
-fn output_waits_while_the_user_types() {
-    let fixture = Fixture::new(
+fn output_waits_while_the_user_types(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -910,8 +946,8 @@ fn permission_script() -> Script {
 }
 
 // Scenario: accessibility > Output during input > Request while the user types
-fn a_request_rings_at_once_and_prints_after_the_input() {
-    let fixture = Fixture::new(permission_script());
+fn a_request_rings_at_once_and_prints_after_the_input(version: Version) {
+    let fixture = Fixture::in_version(version, permission_script());
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_line(&terminal, "Working.");
@@ -927,8 +963,9 @@ fn a_request_rings_at_once_and_prints_after_the_input() {
 }
 
 // Scenario: accessibility > Mentions and shell commands in the input > Shell command
-fn a_shell_command_prints_its_item() {
-    let fixture = Fixture::new(
+fn a_shell_command_prints_its_item(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -951,8 +988,11 @@ fn a_shell_command_prints_its_item() {
 }
 
 // Scenario: accessibility > Actions as slash commands > Actions without effect
-fn actions_without_effect_tell_so() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn actions_without_effect_tell_so(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
     let actions = [
         "app.redraw",
@@ -986,8 +1026,9 @@ fn actions_without_effect_tell_so() {
 }
 
 // Scenario: accessibility > Actions as slash commands > Send now
-fn send_now_takes_the_prompt_as_its_argument() {
-    let fixture = Fixture::new(
+fn send_now_takes_the_prompt_as_its_argument(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(initialize_result_with_steering(
                 Some("fake"),
@@ -1007,7 +1048,12 @@ fn send_now_takes_the_prompt_as_its_argument() {
     terminal.press(b"/prompt.send_now stop and read the log\r");
 
     let steer: Value = serde_json::from_str(&fixture.wait_for_lines("steer.jsonl", 1)[0]).unwrap();
-    assert_eq!(steer["method"], "_session/steering");
+    // In v2, the send-now action is a `session/prompt` (acp-v2 > Prompt request of version 2).
+    let method = match version {
+        Version::V1 => "_session/steering",
+        Version::V2 => "session/prompt",
+    };
+    assert_eq!(steer["method"], method);
     assert_eq!(
         steer["params"]["prompt"][0]["text"],
         "stop and read the log"
@@ -1017,8 +1063,9 @@ fn send_now_takes_the_prompt_as_its_argument() {
 }
 
 // Scenario: accessibility > Actions as slash commands > Action without a slash name
-fn an_action_runs_with_its_id() {
-    let fixture = Fixture::new(
+fn an_action_runs_with_its_id(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1039,8 +1086,11 @@ fn an_action_runs_with_its_id() {
 }
 
 // Scenario: accessibility > Help and agent commands in the screen reader mode > Help list
-fn help_lists_the_actions_with_an_effect() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn help_lists_the_actions_with_an_effect(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
 
     terminal.press(b"/help\r");
@@ -1057,8 +1107,9 @@ fn help_lists_the_actions_with_an_effect() {
 }
 
 // Scenario: accessibility > Help and agent commands in the screen reader mode > Agent commands
-fn commands_lists_the_agent_commands() {
-    let fixture = Fixture::new(
+fn commands_lists_the_agent_commands(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1084,8 +1135,11 @@ fn commands_lists_the_agent_commands() {
 }
 
 // Scenario: accessibility > End of a form > Cancel command without a form
-fn cancel_without_a_form_tells_so() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn cancel_without_a_form_tells_so(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
 
     terminal.press(b"/cancel\r");
@@ -1095,8 +1149,8 @@ fn cancel_without_a_form_tells_so() {
 }
 
 // Scenario: accessibility > Bell > Bell for a request
-fn the_bell_rings_once_for_a_request() {
-    let fixture = Fixture::new(permission_script());
+fn the_bell_rings_once_for_a_request(version: Version) {
+    let fixture = Fixture::in_version(version, permission_script());
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_line(&terminal, "Working.");
@@ -1109,8 +1163,9 @@ fn the_bell_rings_once_for_a_request() {
 }
 
 // Scenario: accessibility > Bell > Bell when the agent exits
-fn the_bell_rings_once_when_the_agent_exits() {
-    let fixture = Fixture::new(
+fn the_bell_rings_once_when_the_agent_exits(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1128,8 +1183,8 @@ fn the_bell_rings_once_when_the_agent_exits() {
 }
 
 // Scenario: accessibility > Bell settings > Bell at the end of a turn
-fn the_bell_rings_at_the_end_of_a_turn_with_no_osc() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn the_bell_rings_at_the_end_of_a_turn_with_no_osc(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = fixture.lott_with_config("[notifications]\nmethod = \"osc9\"\n", true);
     wait_for_ready(&terminal);
     terminal.press(b"go\r");
@@ -1144,8 +1199,8 @@ fn the_bell_rings_at_the_end_of_a_turn_with_no_osc() {
 }
 
 // Scenario: accessibility > Bell settings > Bell is off
-fn the_events_setting_turns_a_bell_off() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn the_events_setting_turns_a_bell_off(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal =
         fixture.lott_with_config("[notifications]\nevents = [\"needs_you\"]\n", true);
     wait_for_ready(&terminal);
@@ -1164,10 +1219,13 @@ fn the_events_setting_turns_a_bell_off() {
 }
 
 // Scenario: accessibility > Interrupt and quit in the screen reader mode > Clear the line
-fn ctrl_c_clears_the_line_first() {
-    let fixture = Fixture::new(one_turn(&[]).then(Step::Read {
-        save: Some("after.jsonl".into()),
-    }));
+fn ctrl_c_clears_the_line_first(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        one_turn(&[]).then(Step::Read {
+            save: Some("after.jsonl".into()),
+        }),
+    );
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_line(&terminal, "Working.");
@@ -1187,8 +1245,11 @@ fn ctrl_c_clears_the_line_first() {
 }
 
 // Scenario: accessibility > Interrupt and quit in the screen reader mode > Quit with two keys
-fn two_ctrl_c_quit_with_status_0() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn two_ctrl_c_quit_with_status_0(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
 
     terminal.press(b"\x03");
@@ -1200,8 +1261,9 @@ fn two_ctrl_c_quit_with_status_0() {
 }
 
 // Scenario: accessibility > Same behaviour in the two front ends > Same queue rule
-fn a_failed_turn_keeps_the_queued_prompt() {
-    let fixture = Fixture::new(
+fn a_failed_turn_keeps_the_queued_prompt(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1236,8 +1298,9 @@ fn a_failed_turn_keeps_the_queued_prompt() {
 
 // Scenario: accessibility > Tool calls in the screen reader mode > Completed tool call
 // Scenario: accessibility > Tool calls in the screen reader mode > Failed tool call
-fn the_tool_call_lines_print_the_final_status() {
-    let fixture = Fixture::new(
+fn the_tool_call_lines_print_the_final_status(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1324,8 +1387,8 @@ fn saved(fixture: &Fixture, count: usize) -> Vec<Value> {
 }
 
 // Scenario: accessibility > Permission requests in the screen reader mode > Request with a diff
-fn a_request_prints_its_title_diff_and_options() {
-    let fixture = Fixture::new(diff_request("one\ntwo\n", "one\nTWO\nthree\n", 0));
+fn a_request_prints_its_title_diff_and_options(version: Version) {
+    let fixture = Fixture::in_version(version, diff_request("one\ntwo\n", "one\nTWO\nthree\n", 0));
     let terminal = ready(&fixture);
     let mut terminal = terminal;
     terminal.press(b"go\r");
@@ -1351,9 +1414,9 @@ fn a_request_prints_its_title_diff_and_options() {
 }
 
 // Scenario: accessibility > Permission requests in the screen reader mode > Long diff
-fn a_long_diff_is_cut() {
+fn a_long_diff_is_cut(version: Version) {
     let new: String = (1..=100).map(|n| format!("line {n}\n")).collect();
-    let fixture = Fixture::new(diff_request("", &new, 0));
+    let fixture = Fixture::in_version(version, diff_request("", &new, 0));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
 
@@ -1366,8 +1429,8 @@ fn a_long_diff_is_cut() {
 }
 
 // Scenario: accessibility > Permission requests in the screen reader mode > Cancel a request
-fn zero_cancels_the_request_and_the_turn() {
-    let fixture = Fixture::new(diff_request("a\n", "b\n", 2));
+fn zero_cancels_the_request_and_the_turn(version: Version) {
+    let fixture = Fixture::in_version(version, diff_request("a\n", "b\n", 2));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_input_line(&terminal, "Number: ");
@@ -1391,8 +1454,8 @@ fn zero_cancels_the_request_and_the_turn() {
 }
 
 // Scenario: accessibility > Input while a request waits > Text in place of a number
-fn text_in_place_of_a_number_is_no_prompt() {
-    let fixture = Fixture::new(diff_request("a\n", "b\n", 1));
+fn text_in_place_of_a_number_is_no_prompt(version: Version) {
+    let fixture = Fixture::in_version(version, diff_request("a\n", "b\n", 1));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_input_line(&terminal, "Number: ");
@@ -1413,8 +1476,8 @@ fn text_in_place_of_a_number_is_no_prompt() {
 }
 
 // Scenario: accessibility > Input while a request waits > Slash command during a request
-fn a_slash_command_runs_while_a_request_waits() {
-    let fixture = Fixture::new(diff_request("a\n", "b\n", 1));
+fn a_slash_command_runs_while_a_request_waits(version: Version) {
+    let fixture = Fixture::in_version(version, diff_request("a\n", "b\n", 1));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_input_line(&terminal, "Number: ");
@@ -1433,15 +1496,15 @@ fn a_slash_command_runs_while_a_request_waits() {
 }
 
 // Scenario: accessibility > Same behaviour in the two front ends > Same permission answer
-fn the_two_front_ends_send_the_same_answer() {
-    let reader = Fixture::new(diff_request("a\n", "b\n", 1));
+fn the_two_front_ends_send_the_same_answer(version: Version) {
+    let reader = Fixture::in_version(version, diff_request("a\n", "b\n", 1));
     let mut terminal = ready(&reader);
     terminal.press(b"go\r");
     wait_for_input_line(&terminal, "Number: ");
     terminal.press(b"1\r");
     let from_reader = saved(&reader, 1).remove(0);
 
-    let full = Fixture::new(diff_request("a\n", "b\n", 1));
+    let full = Fixture::in_version(version, diff_request("a\n", "b\n", 1));
     let agent = full.path("bin/fake-agent");
     let mut command = full.command(&["--".as_ref(), agent.as_os_str()]);
     command.env("TERM", "xterm-256color");
@@ -1467,8 +1530,11 @@ fn the_two_front_ends_send_the_same_answer() {
 }
 
 // Scenario: accessibility > Interrupt and quit in the screen reader mode > Interrupt a command before the line
-fn ctrl_c_interrupts_a_command_and_keeps_the_line() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn ctrl_c_interrupts_a_command_and_keeps_the_line(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = ready(&fixture);
     terminal.press(b"!trap 'echo caught; exit 3' INT; touch started; sleep 60 & wait\r");
     terminal.wait_until("the command runs", |_| fixture.path("started").exists());
@@ -1546,8 +1612,8 @@ fn mode_script() -> Script {
 }
 
 // Scenario: accessibility > Menus > Mode picker
-fn the_mode_menu_selects_and_cancels() {
-    let fixture = Fixture::new(mode_script());
+fn the_mode_menu_selects_and_cancels(version: Version) {
+    let fixture = Fixture::in_version(version, mode_script());
     let mut terminal = ready(&fixture);
 
     terminal.press(b"/mode\r");
@@ -1564,8 +1630,8 @@ fn the_mode_menu_selects_and_cancels() {
 }
 
 // Scenario: accessibility > Menus > Number that is not in the menu
-fn a_number_outside_the_menu_asks_again() {
-    let fixture = Fixture::new(mode_script());
+fn a_number_outside_the_menu_asks_again(version: Version) {
+    let fixture = Fixture::in_version(version, mode_script());
     let mut terminal = ready(&fixture);
     terminal.press(b"/mode\r");
     wait_for_number(&terminal);
@@ -1583,8 +1649,8 @@ fn a_number_outside_the_menu_asks_again() {
 }
 
 // Scenario: accessibility > Menus > Cancel a menu
-fn zero_cancels_a_menu() {
-    let fixture = Fixture::new(mode_script());
+fn zero_cancels_a_menu(version: Version) {
+    let fixture = Fixture::in_version(version, mode_script());
     let mut terminal = ready(&fixture);
     terminal.press(b"/mode\r");
     wait_for_number(&terminal);
@@ -1634,8 +1700,8 @@ fn stored_sessions(fixture_dir: &Path, titles: &[String]) -> Value {
 }
 
 /// A fixture with an agent that lists the sessions `titles`.
-fn listing_fixture(title: &str, titles: &[String], more: Script) -> Fixture {
-    let fixture = Fixture::new(Script::new());
+fn listing_fixture(version: Version, title: &str, titles: &[String], more: Script) -> Fixture {
+    let fixture = Fixture::in_version(version, Script::new());
     let stored = stored_sessions(fixture.dir.path(), titles);
     let mut script = listing_agent(title, stored);
     script.0.extend(more.0);
@@ -1644,9 +1710,9 @@ fn listing_fixture(title: &str, titles: &[String], more: Script) -> Fixture {
 }
 
 // Scenario: accessibility > Long menus and row actions > Session list of 45 rows
-fn a_long_menu_prints_twenty_choices_at_a_time() {
+fn a_long_menu_prints_twenty_choices_at_a_time(version: Version) {
     let titles: Vec<String> = (1..=44).map(|n| format!("Task {n:02}")).collect();
-    let fixture = listing_fixture("Live task", &titles, Script::new());
+    let fixture = listing_fixture(version, "Live task", &titles, Script::new());
     let mut terminal = ready(&fixture);
 
     terminal.press(b"/sessions\r");
@@ -1671,8 +1737,13 @@ fn a_long_menu_prints_twenty_choices_at_a_time() {
 }
 
 // Scenario: accessibility > Long menus and row actions > Filter a menu
-fn a_text_filters_the_session_menu() {
-    let fixture = listing_fixture("Port race", &["Fix docs".to_owned()], Script::new());
+fn a_text_filters_the_session_menu(version: Version) {
+    let fixture = listing_fixture(
+        version,
+        "Port race",
+        &["Fix docs".to_owned()],
+        Script::new(),
+    );
     let mut terminal = ready(&fixture);
     terminal.press(b"/sessions\r");
     terminal.wait_until("the stored session shows", |terminal| {
@@ -1699,8 +1770,8 @@ fn a_text_filters_the_session_menu() {
 }
 
 // Scenario: accessibility > Long menus and row actions > Actions of a queued prompt
-fn a_queued_prompt_has_a_menu_of_actions() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn a_queued_prompt_has_a_menu_of_actions(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_line(&terminal, "Working.");
@@ -1734,27 +1805,31 @@ fn a_queued_prompt_has_a_menu_of_actions() {
 
 // Scenario: accessibility > Change of the visible session > Switch to a session with a request
 // Scenario: accessibility > Sessions in the screen reader mode > Other session needs the user
-fn a_switch_prints_the_waiting_request() {
-    let fixture = Fixture::new(
-        Script::new()
-            .handshake(agent())
-            .new_session("s1", None)
-            .new_session("s2", Some("new.jsonl".into()))
-            .then(Step::Write {
-                line: session_info_update("s2", Some(Some("Port race")), None),
-            })
-            .wait_for("ask")
-            .request_permission(
-                7,
-                "s2",
-                json!({ "toolCallId": "t1", "title": "Edit src/main.rs" }),
-                json!([
-                    { "optionId": "allow-1", "name": "Allow", "kind": "allow_once" },
-                    { "optionId": "reject-1", "name": "Reject", "kind": "reject_once" },
-                ]),
-            )
-            .read_line(Some("saved.jsonl".into())),
-    );
+fn a_switch_prints_the_waiting_request(version: Version) {
+    let script = Script::new()
+        .handshake(agent())
+        .new_session("s1", None)
+        .new_session("s2", Some("new.jsonl".into()))
+        .then(Step::Write {
+            line: session_info_update("s2", Some(Some("Port race")), None),
+        })
+        .wait_for("ask")
+        .request_permission(
+            7,
+            "s2",
+            json!({ "toolCallId": "t1", "title": "Edit src/main.rs" }),
+            json!([
+                { "optionId": "allow-1", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "reject-1", "name": "Reject", "kind": "reject_once" },
+            ]),
+        );
+    // In v2, each agent with sessions lists them (acp-v2 > Capabilities of
+    // version 2). So `/sessions` sends `session/list`, and the agent answers it.
+    let script = match version {
+        Version::V1 => script,
+        Version::V2 => script.list_sessions(json!([]), None, None),
+    };
+    let fixture = Fixture::in_version(version, script.read_line(Some("saved.jsonl".into())));
     let mut terminal = ready(&fixture);
     terminal.press(b"/new\r");
     fixture.wait_for_lines("new.jsonl", 1);
@@ -1795,7 +1870,7 @@ fn a_switch_prints_the_waiting_request() {
 }
 
 // Scenario: accessibility > Change of the visible session > Stored session with a long history
-fn a_stored_session_prints_from_its_last_user_message() {
+fn a_stored_session_prints_from_its_last_user_message(version: Version) {
     let mut replay = Script::new().then(Step::Read {
         save: Some("load.jsonl".into()),
     });
@@ -1813,7 +1888,7 @@ fn a_stored_session_prints_from_its_last_user_message() {
         })
         .agent_message("old0", "Done.")
         .then(Step::Respond { result: json!({}) });
-    let fixture = listing_fixture("Live task", &["Old work".to_owned()], replay);
+    let fixture = listing_fixture(version, "Live task", &["Old work".to_owned()], replay);
     let mut terminal = ready(&fixture);
     terminal.press(b"/sessions\r");
     terminal.wait_until("the stored session shows", |terminal| {
@@ -1828,7 +1903,12 @@ fn a_stored_session_prints_from_its_last_user_message() {
     terminal.press(format!("{number}\r").as_bytes());
 
     let load: Value = serde_json::from_str(&fixture.wait_for_lines("load.jsonl", 1)[0]).unwrap();
-    assert_eq!(load["method"], "session/load");
+    // In v2, a stored session opens with `session/resume` (acp-v2 > Open a stored session with a replay).
+    let method = match version {
+        Version::V1 => "session/load",
+        Version::V2 => "session/resume",
+    };
+    assert_eq!(load["method"], method);
     wait_for_line(&terminal, "Done.");
     let after: Vec<String> = lines_since(&terminal, mark)
         .into_iter()
@@ -1892,8 +1972,8 @@ fn form_ready(fixture: &Fixture) -> Terminal {
 }
 
 // Scenario: accessibility > Forms in the screen reader mode > Two fields
-fn a_form_asks_one_field_at_a_time() {
-    let fixture = Fixture::new(form_script(1));
+fn a_form_asks_one_field_at_a_time(version: Version) {
+    let fixture = Fixture::in_version(version, form_script(1));
     let mut terminal = form_ready(&fixture);
     assert_eq!(
         output_lines(&terminal)[place_of(&terminal, "Name") + 1],
@@ -1919,8 +1999,8 @@ fn a_form_asks_one_field_at_a_time() {
 }
 
 // Scenario: accessibility > Form answer that is not valid > Required field with an empty answer
-fn an_empty_answer_to_a_required_field_asks_again() {
-    let fixture = Fixture::new(form_script(1));
+fn an_empty_answer_to_a_required_field_asks_again(version: Version) {
+    let fixture = Fixture::in_version(version, form_script(1));
     let mut terminal = form_ready(&fixture);
 
     terminal.press(b"\r");
@@ -1933,8 +2013,8 @@ fn an_empty_answer_to_a_required_field_asks_again() {
 }
 
 // Scenario: accessibility > Form answer that is not valid > Number that is not a choice
-fn a_number_that_is_no_choice_asks_again() {
-    let fixture = Fixture::new(form_script(1));
+fn a_number_that_is_no_choice_asks_again(version: Version) {
+    let fixture = Fixture::in_version(version, form_script(1));
     let mut terminal = form_ready(&fixture);
     terminal.press(b"Ada\r");
     wait_for_line(&terminal, "2. blue");
@@ -1953,8 +2033,8 @@ fn a_number_that_is_no_choice_asks_again() {
 }
 
 // Scenario: accessibility > End of a form > Decline a form
-fn decline_ends_the_form() {
-    let fixture = Fixture::new(form_script(1));
+fn decline_ends_the_form(version: Version) {
+    let fixture = Fixture::in_version(version, form_script(1));
     let mut terminal = form_ready(&fixture);
     terminal.press(b"Ada\r");
     wait_for_line(&terminal, "2. blue");
@@ -1969,8 +2049,9 @@ fn decline_ends_the_form() {
 }
 
 // Scenario: accessibility > End of a form > Two choices
-fn a_field_takes_more_than_one_number() {
-    let fixture = Fixture::new(
+fn a_field_takes_more_than_one_number(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -2007,8 +2088,8 @@ fn a_field_takes_more_than_one_number() {
 }
 
 // Scenario: accessibility > Mentions and shell commands in the input > Mention of a file
-fn a_mention_of_a_file_goes_to_the_prompt() {
-    let fixture = Fixture::new(one_turn(&[]));
+fn a_mention_of_a_file_goes_to_the_prompt(version: Version) {
+    let fixture = Fixture::in_version(version, one_turn(&[]));
     std::fs::create_dir(fixture.path("src")).unwrap();
     std::fs::write(fixture.path("src/main.rs"), "fn main() {}\n").unwrap();
     let mut terminal = ready(&fixture);
@@ -2034,5 +2115,37 @@ fn a_mention_of_a_file_goes_to_the_prompt() {
     assert!(text.contains("@nothing"), "{text:?}");
     assert!(!text.contains("@src/main.rs"), "{text:?}");
     fixture.open_gate("gate");
+    quit(&mut terminal);
+}
+
+// Scenario: status-line > No footer in the screen reader mode > Screen reader mode
+fn the_mode_draws_no_footer_for_a_usage_update(version: Version) {
+    let usage = session_update(
+        "s1",
+        json!({ "sessionUpdate": "usage_update", "used": 50000, "size": 200000 }),
+    );
+    let message = agent_message_chunk("s1", "Context is in use.");
+    let fixture = Fixture::in_version(version, one_turn(&[usage, message]));
+    let mut terminal = ready(&fixture);
+    terminal.press(b"go\r");
+    fixture.wait_for_lines("prompt.jsonl", 1);
+    fixture.open_gate("gate");
+
+    // The agent sent the usage before the message, so `lott` applied it.
+    wait_for_line(&terminal, "Context is in use.");
+    terminal.wait_until("the turn ends", |terminal| {
+        output_lines(terminal)
+            .iter()
+            .any(|l| l.starts_with("Done in"))
+    });
+
+    let lines = output_lines(&terminal);
+    assert!(!lines.iter().any(|l| l.contains("ctx 25%")), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("? help · / commands · @ files")),
+        "{lines:?}"
+    );
     quit(&mut terminal);
 }

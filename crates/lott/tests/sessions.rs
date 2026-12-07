@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result, initialize_result_with,
     permission_request, session_capabilities, session_info_update,
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "the_session_request_has_the_directory_of_the_run",
             the_session_request_has_the_directory_of_the_run,
@@ -47,6 +47,10 @@ fn main() -> ExitCode {
         (
             "a_login_error_shows_no_session_failed_text",
             a_login_error_shows_no_session_failed_text,
+        ),
+        (
+            "a_login_error_opens_the_login_view_and_not_session_failed",
+            a_login_error_opens_the_login_view_and_not_session_failed,
         ),
         (
             "a_new_try_after_a_failure_keeps_the_draft",
@@ -73,10 +77,6 @@ fn main() -> ExitCode {
             the_resume_line_comes_after_the_terminal_restore,
         ),
         (
-            "resume_with_an_id_opens_that_session_in_the_directory_of_the_run",
-            resume_with_an_id_opens_that_session_in_the_directory_of_the_run,
-        ),
-        (
             "continue_opens_the_newest_session_of_the_directory",
             continue_opens_the_newest_session_of_the_directory,
         ),
@@ -85,31 +85,30 @@ fn main() -> ExitCode {
             an_added_directory_goes_to_the_session_and_the_index_file_has_it,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    let mut trials = in_both_versions(tests);
+    // Only v1: the scenario names `session/load`, which v2 does not have
+    // (acp-v2, Methods that version 2 does not have).
+    trials.extend(in_v1_only(&[(
+        "resume_with_an_id_opens_that_session_in_the_directory_of_the_run",
+        resume_with_an_id_opens_that_session_in_the_directory_of_the_run,
+    )]));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the files of the agent.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -127,6 +126,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(options);
         command.args(args);
         for (name, value) in env {
@@ -189,8 +189,9 @@ fn agent() -> Value {
 }
 
 // Scenario: sessions > First session > Session in the directory of the run
-fn the_session_request_has_the_directory_of_the_run() {
+fn the_session_request_has_the_directory_of_the_run(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", Some("new.jsonl".into())),
@@ -209,10 +210,13 @@ fn the_session_request_has_the_directory_of_the_run() {
 }
 
 // Scenario: sessions > Session setup states > Agent has not answered
-fn an_unanswered_session_request_shows_the_starting_session() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).then(Step::Read {
-        save: Some("new.jsonl".into()),
-    }));
+fn an_unanswered_session_request_shows_the_starting_session(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().handshake(agent()).then(Step::Read {
+            save: Some("new.jsonl".into()),
+        }),
+    );
     let mut terminal = fixture.lott();
     fixture.wait_for_lines("new.jsonl");
 
@@ -225,8 +229,11 @@ fn an_unanswered_session_request_shows_the_starting_session() {
 }
 
 // Scenario: sessions > First session > Session is ready
-fn the_answer_makes_the_session_ready() {
-    let fixture = Fixture::new(Script::new().handshake(agent()).new_session("s1", None));
+fn the_answer_makes_the_session_ready(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().handshake(agent()).new_session("s1", None),
+    );
     let mut terminal = fixture.lott();
 
     terminal.wait_until("the session is ready", |terminal| {
@@ -238,8 +245,9 @@ fn the_answer_makes_the_session_ready() {
 }
 
 // Scenario: sessions > Session start failure > First session fails
-fn a_failed_first_session_shows_the_error() {
+fn a_failed_first_session_shows_the_error(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_error(-32603, "boom"),
@@ -253,8 +261,9 @@ fn a_failed_first_session_shows_the_error() {
 }
 
 // The login view of the capability `authentication` is not part of this test.
-fn a_login_error_shows_no_session_failed_text() {
+fn a_login_error_shows_no_session_failed_text(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_error(-32000, "Authentication required"),
@@ -269,9 +278,28 @@ fn a_login_error_shows_no_session_failed_text() {
     quit(&mut terminal);
 }
 
-// Scenario: sessions > Draft and queue after a setup failure > New try after a failure
-fn a_new_try_after_a_failure_keeps_the_draft() {
+// Scenario: sessions > Session start failure > Agent needs a login
+fn a_login_error_opens_the_login_view_and_not_session_failed(version: Version) {
+    let mut init = agent();
+    init["authMethods"] = json!([{ "id": "api-key", "name": "API key" }]);
     let fixture = Fixture::new(
+        version,
+        Script::new()
+            .handshake(init)
+            .new_session_error(-32000, "Authentication required"),
+    );
+    let terminal = fixture.lott();
+
+    wait_for_text(&terminal, "Log in to Fake Agent");
+
+    let screen = terminal.screen().contents();
+    assert!(!screen.contains("Session failed"), "{screen}");
+}
+
+// Scenario: sessions > Draft and queue after a setup failure > New try after a failure
+fn a_new_try_after_a_failure_keeps_the_draft(version: Version) {
+    let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session_error(-32603, "boom")
@@ -302,12 +330,12 @@ fn agent_with_list() -> Value {
 }
 
 // Scenario: sessions > Live session limit > New session at the limit
-fn live_session_limit_stops_at_eight_live_sessions() {
+fn live_session_limit_stops_at_eight_live_sessions(version: Version) {
     let mut script = Script::new().handshake(agent());
     for i in 1..=8 {
         script = script.new_session(&format!("s{i}"), Some("new.jsonl".into()));
     }
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let mut terminal = fixture.lott();
     fixture.wait_for_line_count("new.jsonl", 1);
     wait_for_text_gone(&terminal, "Starting session");
@@ -327,8 +355,9 @@ fn live_session_limit_stops_at_eight_live_sessions() {
 
 // Scenario: sessions > State of each live session > Update for a session that is not visible
 // Scenario: sessions > Next session that waits > Jump to the session that waits
-fn switching_sessions_keeps_drafts_updates_and_jumps_to_waiting() {
+fn switching_sessions_keeps_drafts_updates_and_jumps_to_waiting(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -380,8 +409,9 @@ fn switching_sessions_keeps_drafts_updates_and_jumps_to_waiting() {
 // Scenario: sessions > Stored sessions from the agent > List of this directory
 // Scenario: sessions > Stored sessions from the agent > Change to all directories
 // Scenario: sessions > Filter of the session list > Filter by title
-fn session_list_requests_cwd_toggles_scope_and_filters() {
+fn session_list_requests_cwd_toggles_scope_and_filters(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent_with_list())
             .new_session("s1", None)
@@ -445,8 +475,9 @@ fn session_list_requests_cwd_toggles_scope_and_filters() {
 
 // Scenario: sessions > Failure of the session list > Error on the second page
 // Scenario: sessions > Failure of the session list > Try again
-fn session_list_error_stays_and_retries_on_enter() {
+fn session_list_error_stays_and_retries_on_enter(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent_with_list())
             .new_session("s1", None)
@@ -493,9 +524,10 @@ fn session_list_error_stays_and_retries_on_enter() {
 
 // Scenario: sessions > Additional directories > Agent takes more directories
 // Scenario: sessions > Local session index > New session is in the index
-fn an_added_directory_goes_to_the_session_and_the_index_file_has_it() {
+fn an_added_directory_goes_to_the_session_and_the_index_file_has_it(version: Version) {
     let capabilities = json!({ "sessionCapabilities": { "additionalDirectories": {} } });
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(initialize_result_with(capabilities))
             .new_session("s1", Some("new.jsonl".into())),
@@ -546,8 +578,9 @@ fn agent_that_loads() -> Value {
 }
 
 // Scenario: sessions > Resume hint at the exit > One session with a prompt
-fn the_resume_line_comes_after_the_terminal_restore() {
+fn the_resume_line_comes_after_the_terminal_restore(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent_that_loads())
             .new_session("s1", None)
@@ -575,8 +608,9 @@ fn the_resume_line_comes_after_the_terminal_restore() {
 }
 
 // Scenario: sessions > Resume option > Resume by ID
-fn resume_with_an_id_opens_that_session_in_the_directory_of_the_run() {
+fn resume_with_an_id_opens_that_session_in_the_directory_of_the_run(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent_that_loads())
             .open_session(Some("open.jsonl".into())),
@@ -596,8 +630,9 @@ fn resume_with_an_id_opens_that_session_in_the_directory_of_the_run() {
 }
 
 // Scenario: sessions > Continue the last session > Newest session on the second page
-fn continue_opens_the_newest_session_of_the_directory() {
+fn continue_opens_the_newest_session_of_the_directory(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent_that_loads())
             .list_sessions(
@@ -616,7 +651,13 @@ fn continue_opens_the_newest_session_of_the_directory() {
 
     let request: Value = serde_json::from_str(&fixture.wait_for_lines("open.jsonl")[0]).unwrap();
 
-    assert_eq!(request["method"], "session/load");
+    // v2 opens a stored session with `session/resume` (acp-v2, Open a stored
+    // session with a replay).
+    let method = match version {
+        Version::V1 => "session/load",
+        Version::V2 => "session/resume",
+    };
+    assert_eq!(request["method"], method);
     assert_eq!(request["params"]["sessionId"], "s2");
     quit(&mut terminal);
 }

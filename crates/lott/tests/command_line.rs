@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{ENTER_ALTERNATE_SCREEN, QUIT, Terminal};
+use common::{ENTER_ALTERNATE_SCREEN, QUIT, Terminal, Version, VersionTest, in_both_versions};
 use libtest_mimic::{Arguments, Trial};
 use lott::cli::{self, Action, CommandLine, ResolvedTarget, SessionStart, Target, UnknownAgent};
 use lott_core::AgentCommand;
@@ -33,32 +33,8 @@ fn main() -> ExitCode {
     }
     let tests: &[(&str, fn())] = &[
         (
-            "agent_name_starts_the_configured_program",
-            agent_name_starts_the_configured_program,
-        ),
-        (
-            "program_after_the_separator_starts_the_agent",
-            program_after_the_separator_starts_the_agent,
-        ),
-        (
             "option_before_the_separator_passes_no_argument_to_the_agent",
             option_before_the_separator_passes_no_argument_to_the_agent,
-        ),
-        (
-            "command_arguments_reach_the_agent_unchanged",
-            command_arguments_reach_the_agent_unchanged,
-        ),
-        (
-            "option_names_after_the_separator_reach_the_agent",
-            option_names_after_the_separator_reach_the_agent,
-        ),
-        (
-            "default_agent_from_configuration_starts_its_program",
-            default_agent_from_configuration_starts_its_program,
-        ),
-        (
-            "agent_name_on_command_line_wins_over_default_agent",
-            agent_name_on_command_line_wins_over_default_agent,
         ),
         (
             "missing_default_agent_reports_unknown_agent_and_exits_2",
@@ -117,10 +93,6 @@ fn main() -> ExitCode {
             fault_before_help_reports_the_fault_and_exits_2,
         ),
         (
-            "help_as_a_prompt_value_starts_the_agent_without_printing_help",
-            help_as_a_prompt_value_starts_the_agent_without_printing_help,
-        ),
-        (
             "every_usage_error_writes_two_lines_and_exits_2",
             every_usage_error_writes_two_lines_and_exits_2,
         ),
@@ -165,10 +137,6 @@ fn main() -> ExitCode {
             add_dir_resolves_symlinks_keeps_order_and_drops_duplicates,
         ),
         (
-            "config_option_reads_the_given_file_and_rejects_a_missing_file",
-            config_option_reads_the_given_file_and_rejects_a_missing_file,
-        ),
-        (
             "exit_status_table_matches_each_implemented_cause",
             exit_status_table_matches_each_implemented_cause,
         ),
@@ -181,6 +149,41 @@ fn main() -> ExitCode {
             additional_parse_and_target_resolution_edge_cases,
         ),
     ];
+    // These tests start the fake agent. They run in ACP v1 and in ACP v2.
+    let versioned: &[VersionTest] = &[
+        (
+            "agent_name_starts_the_configured_program",
+            agent_name_starts_the_configured_program,
+        ),
+        (
+            "program_after_the_separator_starts_the_agent",
+            program_after_the_separator_starts_the_agent,
+        ),
+        (
+            "command_arguments_reach_the_agent_unchanged",
+            command_arguments_reach_the_agent_unchanged,
+        ),
+        (
+            "option_names_after_the_separator_reach_the_agent",
+            option_names_after_the_separator_reach_the_agent,
+        ),
+        (
+            "default_agent_from_configuration_starts_its_program",
+            default_agent_from_configuration_starts_its_program,
+        ),
+        (
+            "agent_name_on_command_line_wins_over_default_agent",
+            agent_name_on_command_line_wins_over_default_agent,
+        ),
+        (
+            "help_as_a_prompt_value_starts_the_agent_without_printing_help",
+            help_as_a_prompt_value_starts_the_agent_without_printing_help,
+        ),
+        (
+            "config_option_reads_the_given_file_and_rejects_a_missing_file",
+            config_option_reads_the_given_file_and_rejects_a_missing_file,
+        ),
+    ];
     let trials = tests
         .iter()
         .map(|&(name, test)| {
@@ -189,6 +192,7 @@ fn main() -> ExitCode {
                 Ok(())
             })
         })
+        .chain(in_both_versions(versioned))
         .collect();
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
@@ -197,16 +201,22 @@ fn main() -> ExitCode {
 /// and the fake-agent script file.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
+    /// A fixture for a test that starts no agent, or that selects the version itself.
     fn new(script: Script) -> Self {
+        Self::in_version(Version::V1, script)
+    }
+
+    fn in_version(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -240,6 +250,7 @@ impl Fixture {
 
     fn lott_without_wait(&self, args: &[&OsStr]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -332,8 +343,8 @@ fn stderr_of(output: &Output) -> String {
 }
 
 // Scenario: command-line > Command forms > Agent name
-fn agent_name_starts_the_configured_program() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn agent_name_starts_the_configured_program(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     fixture.write_config("[agents.fake]\ncommand = \"fake-agent\"\n");
 
     let mut terminal = fixture.lott(&os_args(&["fake"]));
@@ -343,8 +354,8 @@ fn agent_name_starts_the_configured_program() {
 }
 
 // Scenario: command-line > Command forms > Program after the separator
-fn program_after_the_separator_starts_the_agent() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn program_after_the_separator_starts_the_agent(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
 
     let mut terminal = fixture.lott(&os_args(&["--", "fake-agent"]));
 
@@ -382,8 +393,8 @@ fn option_before_the_separator_passes_no_argument_to_the_agent() {
 }
 
 // Scenario: command-line > Agent program after the separator > Command with arguments
-fn command_arguments_reach_the_agent_unchanged() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn command_arguments_reach_the_agent_unchanged(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
 
     let args = ["--", "fake-agent", "--flag", "two words", "$HOME"];
     let mut terminal = fixture.lott(&os_args(&args));
@@ -397,8 +408,8 @@ fn command_arguments_reach_the_agent_unchanged() {
 }
 
 // Scenario: command-line > Agent program after the separator > Option name after the separator
-fn option_names_after_the_separator_reach_the_agent() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn option_names_after_the_separator_reach_the_agent(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
 
     let args = ["--", "fake-agent", "--help", "--config", "x"];
     let mut terminal = fixture.lott(&os_args(&args));
@@ -413,8 +424,8 @@ fn option_names_after_the_separator_reach_the_agent() {
 }
 
 // Scenario: command-line > Default agent > Default agent from the configuration
-fn default_agent_from_configuration_starts_its_program() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn default_agent_from_configuration_starts_its_program(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     fixture.write_config("default_agent = \"fake\"\n[agents.fake]\ncommand = \"fake-agent\"\n");
 
     let mut terminal = fixture.lott(&[]);
@@ -424,8 +435,8 @@ fn default_agent_from_configuration_starts_its_program() {
 }
 
 // Scenario: command-line > Default agent > Agent name wins over the default
-fn agent_name_on_command_line_wins_over_default_agent() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn agent_name_on_command_line_wins_over_default_agent(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     fixture.write_config(
         "default_agent = \"fake\"\n[agents.fake]\ncommand = \"fake-agent\"\nargs = [\"--fake\"]\n[agents.other]\ncommand = \"fake-agent\"\nargs = [\"--other\"]\n",
     );
@@ -732,8 +743,8 @@ fn fault_before_help_reports_the_fault_and_exits_2() {
 }
 
 // Scenario: command-line > Arguments from left to right > Help as a value
-fn help_as_a_prompt_value_starts_the_agent_without_printing_help() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn help_as_a_prompt_value_starts_the_agent_without_printing_help(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
 
     let parsed = parse_run(
         &["--prompt", "--help", "--", "fake-agent"],
@@ -980,8 +991,8 @@ fn add_dir_resolves_symlinks_keeps_order_and_drops_duplicates() {
     );
 }
 
-fn config_option_reads_the_given_file_and_rejects_a_missing_file() {
-    let fixture = Fixture::new(Script::new());
+fn config_option_reads_the_given_file_and_rejects_a_missing_file(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new());
     let custom = fixture.path("custom.toml");
     fs::write(&custom, "[ui]\nsparkle = true\n").unwrap();
 

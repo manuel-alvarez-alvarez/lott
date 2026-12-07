@@ -1,17 +1,20 @@
-//! Wire tests of the `sessions` capability on the ACP v1 machine:
+//! Wire tests of the `sessions` capability in ACP v1 and ACP v2:
 //! `session/list` parameters (`cwd`, `cursor`), responses, errors and
 //! `session_info_update` timestamps.
 
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::model::{Field, SessionEvent, SessionUpdate};
 use lott_core::{AgentEvent, ModelCommand};
 use serde_json::{Value, json};
 
-fn connected_machine(list: bool) -> Machine {
-    let mut machine = Machine::new("fake");
+fn connected_machine(version: Version, list: bool) -> Machine {
+    let mut machine = Machine::new(version, "fake");
     let _ = machine.start();
     let capabilities = if list {
         json!({ "sessionCapabilities": { "list": {} } })
@@ -52,9 +55,8 @@ fn events(outputs: Vec<Output>) -> Vec<AgentEvent> {
         .collect()
 }
 
-#[test]
-fn list_sessions_sends_cwd_and_cursor_when_given() {
-    let mut machine = connected_machine(true);
+fn list_sessions_sends_cwd_and_cursor_when_given(version: Version) {
+    let mut machine = connected_machine(version, true);
 
     let first = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
@@ -73,9 +75,8 @@ fn list_sessions_sends_cwd_and_cursor_when_given() {
     assert_eq!(second[0]["params"], json!({ "cursor": "c2" }));
 }
 
-#[test]
-fn list_sessions_error_emits_session_list_failed() {
-    let mut machine = connected_machine(true);
+fn list_sessions_error_emits_session_list_failed(version: Version) {
+    let mut machine = connected_machine(version, true);
     let sent = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
         cursor: Some("c2".into()),
@@ -95,9 +96,8 @@ fn list_sessions_error_emits_session_list_failed() {
     );
 }
 
-#[test]
-fn stale_list_sessions_response_is_ignored_after_a_newer_request() {
-    let mut machine = connected_machine(true);
+fn stale_list_sessions_response_is_ignored_after_a_newer_request(version: Version) {
+    let mut machine = connected_machine(version, true);
     let first = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
         cursor: None,
@@ -133,9 +133,8 @@ fn stale_list_sessions_response_is_ignored_after_a_newer_request() {
 }
 
 // Scenario: sessions > Time of the last activity > Time that is not valid
-#[test]
-fn invalid_updated_at_in_session_info_update_keeps_the_field() {
-    let mut machine = connected_machine(false);
+fn invalid_updated_at_in_session_info_update_keeps_the_field(version: Version) {
+    let mut machine = connected_machine(version, false);
     let sent = sent_json(machine.command(ModelCommand::NewSession {
         local: lott_core::model::LocalId(1),
         cwd: PathBuf::from("/work/app"),
@@ -201,6 +200,13 @@ fn invalid_updated_at_in_session_info_update_keeps_the_field() {
     }
 }
 
+in_both_versions!(
+    list_sessions_sends_cwd_and_cursor_when_given,
+    list_sessions_error_emits_session_list_failed,
+    stale_list_sessions_response_is_ignored_after_a_newer_request,
+    invalid_updated_at_in_session_info_update_keeps_the_field,
+);
+
 // The session operations: the machine and the state in one loop. The keys
 // go to the state, its commands go to the machine, and the lines of the
 // agent go to the machine.
@@ -209,7 +215,7 @@ mod operations {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
-    use lott_acp::v1::{Machine, Output};
+    use crate::common::{Machine, Output, Version};
     use lott_core::model::{Item, MessageKind, NoteKind, Session, ToolStatus};
     use lott_core::shell::{Dialog, Focus, Overlay};
     use lott_core::{
@@ -234,15 +240,20 @@ mod operations {
     impl Loop {
         /// A connected agent with `capabilities` in `/work/app`, and the
         /// unanswered `session/new` of the run.
-        fn connect(capabilities: Value) -> Self {
-            Self::connect_with(capabilities, |_| {})
+        fn connect(version: Version, capabilities: Value) -> Self {
+            Self::connect_with(version, capabilities, |_| {})
         }
 
-        fn connect_with(capabilities: Value, setup: impl FnOnce(&mut State)) -> Self {
-            Self::with_state(State::default(), capabilities, setup)
+        fn connect_with(
+            version: Version,
+            capabilities: Value,
+            setup: impl FnOnce(&mut State),
+        ) -> Self {
+            Self::with_state(version, State::default(), capabilities, setup)
         }
 
         fn with_state(
+            version: Version,
             mut state: State,
             capabilities: Value,
             setup: impl FnOnce(&mut State),
@@ -252,7 +263,7 @@ mod operations {
                 identity: AGENT.into(),
             });
             setup(&mut state);
-            let mut machine = Machine::new("fake-agent");
+            let mut machine = Machine::new(version, "fake-agent");
             let start = machine.start();
             let mut run = Loop {
                 machine,
@@ -266,8 +277,8 @@ mod operations {
         }
 
         /// A connected agent with the ready session `s1`.
-        fn session(capabilities: Value) -> Self {
-            let mut run = Self::connect(capabilities);
+        fn session(version: Version, capabilities: Value) -> Self {
+            let mut run = Self::connect(version, capabilities);
             run.ready("s1");
             run
         }
@@ -324,6 +335,27 @@ mod operations {
                 .map(|(_, m)| m)
                 .expect("a setup request");
             self.answer(method, json!({ "sessionId": id }));
+        }
+
+        /// The last request that opens a stored session: `session/load` or
+        /// `session/resume`.
+        fn open_request(&self) -> &'static str {
+            ["session/load", "session/resume"]
+                .into_iter()
+                .filter_map(|m| self.sent(m).last().map(|v| (v["id"].as_u64(), m)))
+                .max()
+                .map(|(_, m)| m)
+                .expect("an open request")
+        }
+
+        /// Run `session.close`. Give the result to the `session/close` that
+        /// it sends, if it sends one.
+        fn close(&mut self) {
+            let count = self.sent("session/close").len();
+            self.run("session.close");
+            if self.sent("session/close").len() > count {
+                self.answer("session/close", json!({}));
+            }
         }
 
         fn press(&mut self, name: &str) {
@@ -533,8 +565,8 @@ mod operations {
     }
 
     /// A ready `s1`, and a list with the stored session `s9` of `/work/other` selected.
-    fn stored_selected(capabilities: Value) -> Loop {
-        let mut run = Loop::session(capabilities);
+    fn stored_selected(version: Version, capabilities: Value) -> Loop {
+        let mut run = Loop::session(version, capabilities);
         run.list_and_select(json!([stored("s9", "/work/other")]), "s9");
         run
     }
@@ -546,9 +578,8 @@ mod operations {
     // Additional directories
 
     // Scenario: sessions > Additional directories > Agent takes more directories
-    #[test]
-    fn the_session_request_has_the_additional_directories() {
-        let run = Loop::connect_with(can(&["additionalDirectories"]), with_dirs);
+    fn the_session_request_has_the_additional_directories(version: Version) {
+        let run = Loop::connect_with(version, can(&["additionalDirectories"]), with_dirs);
         assert_eq!(
             run.last("session/new")["params"]["additionalDirectories"],
             json!(["/work/lib"])
@@ -556,9 +587,8 @@ mod operations {
     }
 
     // Scenario: sessions > Additional directories > Agent takes no more directories
-    #[test]
-    fn an_agent_without_more_directories_gets_no_field_and_a_note() {
-        let mut run = Loop::connect_with(json!({}), with_dirs);
+    fn an_agent_without_more_directories_gets_no_field_and_a_note(version: Version) {
+        let mut run = Loop::connect_with(version, json!({}), with_dirs);
         let params = &run.last("session/new")["params"];
         assert!(params.get("additionalDirectories").is_none(), "{params}");
         run.ready("s1");
@@ -573,9 +603,11 @@ mod operations {
     }
 
     // Scenario: sessions > Additional directories > Stored session gets the same directories
+    // Only v1: the scenario names `session/load` (acp-v2 > Methods that version 2 does not have).
     #[test]
     fn a_stored_session_opens_with_the_additional_directories() {
         let mut run = Loop::connect_with(
+            Version::V1,
             session_capabilities(true, &["list", "additionalDirectories"]),
             with_dirs,
         );
@@ -591,9 +623,15 @@ mod operations {
     // Live session limit
 
     // Scenario: sessions > Live session limit > Open a stored session at the limit
+    // Only v1: the scenario names `session/load` (acp-v2 > Methods that version 2 does not have).
     #[test]
     fn a_stored_session_does_not_open_at_the_limit() {
-        let mut run = Loop::with_state(max_live(1), session_capabilities(true, &["list"]), |_| {});
+        let mut run = Loop::with_state(
+            Version::V1,
+            max_live(1),
+            session_capabilities(true, &["list"]),
+            |_| {},
+        );
         run.ready("s1");
         run.list_and_select(json!([stored("s9", "/work/other")]), "s9");
         run.press("enter");
@@ -605,20 +643,18 @@ mod operations {
     // Local session index
 
     // Scenario: sessions > Local session index > New session is in the index
-    #[test]
-    fn a_new_session_is_in_the_index() {
-        let run = Loop::session(json!({}));
+    fn a_new_session_is_in_the_index(version: Version) {
+        let run = Loop::session(version, json!({}));
         assert_eq!(run.entries(), [("s1".into(), PathBuf::from("/work/app"))]);
         assert_eq!(run.state.session_index().entries()[0].agent, AGENT);
     }
 
     // Scenario: sessions > Local session index > Index is full
-    #[test]
-    fn a_full_index_drops_the_oldest_entry() {
+    fn a_full_index_drops_the_oldest_entry(version: Version) {
         let entries = (0..INDEX_LIMIT as u64)
             .map(|n| entry(AGENT, &format!("old{n}"), "/work/app", 1000 + n))
             .collect();
-        let mut run = Loop::connect_with(json!({}), with_index(entries));
+        let mut run = Loop::connect_with(version, json!({}), with_index(entries));
         let oldest = format!("old{}", INDEX_LIMIT - 1);
         assert!(run.entries().iter().any(|(id, _)| *id == oldest));
 
@@ -631,9 +667,8 @@ mod operations {
     }
 
     // A cleared title is `null` in the index: an entry keeps no old title.
-    #[test]
-    fn a_cleared_title_is_null_in_the_index() {
-        let mut run = Loop::session(json!({}));
+    fn a_cleared_title_is_null_in_the_index(version: Version) {
+        let mut run = Loop::session(version, json!({}));
         run.line(&session_info_update("s1", Some(Some("Port race")), None));
         assert_eq!(
             run.state.session_index().entries()[0].title.as_deref(),
@@ -645,11 +680,10 @@ mod operations {
 
     // An opened stored session keeps the title of its row until the agent
     // changes it.
-    #[test]
-    fn an_opened_session_has_the_title_of_its_row() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+    fn an_opened_session_has_the_title_of_its_row(version: Version) {
+        let mut run = stored_selected(version, session_capabilities(true, &["list"]));
         run.press("enter");
-        run.answer("session/load", json!({}));
+        run.answer(run.open_request(), json!({}));
         assert_eq!(run.get("s9").title.as_deref(), Some("Title s9"));
         let entry = run
             .state
@@ -664,10 +698,12 @@ mod operations {
     // Stored sessions from the local index
 
     // Scenario: sessions > Stored sessions from the local index > Agent without a list
+    // Only v1: a v2 agent with sessions can always list them
+    // (acp-v2 > Capabilities of version 2).
     #[test]
     fn an_agent_without_a_list_shows_the_index() {
         let entries = vec![entry(AGENT, "s5", "/work/app", 60)];
-        let mut run = Loop::connect_with(json!({}), with_index(entries));
+        let mut run = Loop::connect_with(Version::V1, json!({}), with_index(entries));
         run.ready("s1");
         run.press("f2");
         assert!(run.rows().contains(&"s5".to_owned()), "{:?}", run.rows());
@@ -675,13 +711,15 @@ mod operations {
     }
 
     // Scenario: sessions > Stored sessions from the local index > Entry of a different agent
+    // Only v1: a v2 agent with sessions can always list them, so the
+    // index gives no rows (acp-v2 > Capabilities of version 2).
     #[test]
     fn an_entry_of_a_different_agent_does_not_show() {
         let entries = vec![
             entry("other-agent", "s6", "/work/app", 60),
             entry(AGENT, "s5", "/work/app", 60),
         ];
-        let mut run = Loop::connect_with(json!({}), with_index(entries));
+        let mut run = Loop::connect_with(Version::V1, json!({}), with_index(entries));
         run.ready("s1");
         run.press("f2");
         run.press("tab");
@@ -690,10 +728,9 @@ mod operations {
     }
 
     // Scenario: sessions > Stored sessions from the local index > Agent with a list
-    #[test]
-    fn an_agent_with_a_list_hides_the_index() {
+    fn an_agent_with_a_list_hides_the_index(version: Version) {
         let entries = vec![entry(AGENT, "s5", "/work/app", 60)];
-        let mut run = Loop::connect_with(can(&["list"]), with_index(entries));
+        let mut run = Loop::connect_with(version, can(&["list"]), with_index(entries));
         run.ready("s1");
         run.press("f2");
         run.answer("session/list", json!({ "sessions": [] }));
@@ -703,9 +740,10 @@ mod operations {
     // Open a stored session
 
     // Scenario: sessions > Open a stored session > Agent can load
+    // Only v1: the scenario names `session/load` and a v1 agent.
     #[test]
     fn a_stored_session_opens_with_load_in_its_directory() {
-        let mut run = stored_selected(session_capabilities(true, &["list", "resume"]));
+        let mut run = stored_selected(Version::V1, session_capabilities(true, &["list", "resume"]));
         run.press("enter");
         let params = &run.last("session/load")["params"];
         assert_eq!(params["sessionId"], "s9");
@@ -714,17 +752,21 @@ mod operations {
     }
 
     // Scenario: sessions > Open a stored session > Agent can only resume
+    // Only v1: the scenario is for a v1 agent. A v2 resume has a replay
+    // (acp-v2 > Open a stored session with a replay).
     #[test]
     fn a_stored_session_opens_with_resume_without_load() {
-        let mut run = stored_selected(can(&["list", "resume"]));
+        let mut run = stored_selected(Version::V1, can(&["list", "resume"]));
         run.press("enter");
         assert_eq!(run.last("session/resume")["params"]["sessionId"], "s9");
     }
 
     // Scenario: sessions > Open a stored session > Agent can do neither
+    // Only v1: a v2 agent with sessions can always resume them
+    // (acp-v2 > Capabilities of version 2).
     #[test]
     fn a_stored_session_does_not_open_without_load_or_resume() {
-        let mut run = stored_selected(can(&["list"]));
+        let mut run = stored_selected(Version::V1, can(&["list"]));
         let count = run.lines.len();
         run.press("enter");
         assert_eq!(run.lines.len(), count, "lott sends no request");
@@ -734,9 +776,10 @@ mod operations {
     // Loading session
 
     // Scenario: sessions > Loading session > Replay ends
+    // Only v1: the scenario names `session/load` (acp-v2 > Methods that version 2 does not have).
     #[test]
     fn the_replay_is_the_timeline_at_the_response() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+        let mut run = stored_selected(Version::V1, session_capabilities(true, &["list"]));
         run.press("enter");
         assert_eq!(run.state.focus(), Focus::Composer, "the list closed");
         assert_eq!(run.visible(), "s9");
@@ -757,9 +800,11 @@ mod operations {
     // Resume without history
 
     // Scenario: sessions > Resume without history > Stored session opened with resume
+    // Only v1: the scenario is for a v1 agent. A v2 resume has a replay
+    // (acp-v2 > Open a stored session with a replay).
     #[test]
     fn a_resumed_session_starts_with_a_note() {
-        let mut run = stored_selected(can(&["list", "resume"]));
+        let mut run = stored_selected(Version::V1, can(&["list", "resume"]));
         run.press("enter");
         run.answer("session/resume", json!({}));
         let items = run.get("s9").timeline.items();
@@ -772,14 +817,14 @@ mod operations {
     // Open failure
 
     // Scenario: sessions > Open failure > Agent does not know the session
-    #[test]
-    fn an_unknown_session_leaves_the_index_and_the_list() {
+    fn an_unknown_session_leaves_the_index_and_the_list(version: Version) {
         let entries = vec![entry(AGENT, "s9", "/work/app", 60)];
-        let mut run = Loop::connect_with(json!({ "loadSession": true }), with_index(entries));
+        let mut run =
+            Loop::connect_with(version, json!({ "loadSession": true }), with_index(entries));
         run.ready("s1");
-        run.list_and_select(json!([]), "s9");
+        run.list_and_select(json!([stored("s9", "/work/app")]), "s9");
         run.press("enter");
-        run.answer_error("session/load", -32002, "not found");
+        run.answer_error(run.open_request(), -32002, "not found");
 
         assert_eq!(run.footer(), Some("The agent does not know this session"));
         assert!(!run.entries().iter().any(|(id, _)| id == "s9"));
@@ -789,12 +834,11 @@ mod operations {
     }
 
     // Scenario: sessions > Open failure > Other error
-    #[test]
-    fn an_open_error_shows_the_session_of_before() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+    fn an_open_error_shows_the_session_of_before(version: Version) {
+        let mut run = stored_selected(version, session_capabilities(true, &["list"]));
         run.press("enter");
         assert_eq!(run.visible(), "s9");
-        run.answer_error("session/load", -32603, "boom");
+        run.answer_error(run.open_request(), -32603, "boom");
 
         assert_eq!(run.footer(), Some("Error -32603: boom"));
         assert_eq!(run.visible(), "s1");
@@ -804,12 +848,11 @@ mod operations {
     // Open failure with a cut history
 
     // Scenario: sessions > Open failure with a cut history > Error in the middle of a replay
-    #[test]
-    fn an_error_in_the_replay_keeps_a_cut_history() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+    fn an_error_in_the_replay_keeps_a_cut_history(version: Version) {
+        let mut run = stored_selected(version, session_capabilities(true, &["list"]));
         run.press("enter");
         run.line(&agent_message_chunk("s9", "hello"));
-        run.answer_error("session/load", -32603, "boom");
+        run.answer_error(run.open_request(), -32603, "boom");
 
         assert_eq!(run.texts("s9"), ["hello", "The history is not complete"]);
         assert_eq!(run.footer(), Some("Error -32603: boom"));
@@ -821,9 +864,8 @@ mod operations {
     }
 
     // Scenario: sessions > Open failure with a cut history > Agent exits in a replay
-    #[test]
-    fn an_exit_in_the_replay_keeps_a_cut_history() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+    fn an_exit_in_the_replay_keeps_a_cut_history(version: Version) {
+        let mut run = stored_selected(version, session_capabilities(true, &["list"]));
         run.press("enter");
         run.line(&agent_message_chunk("s9", "hello"));
         run.exit_agent();
@@ -842,9 +884,8 @@ mod operations {
     // Close a session
 
     // Scenario: sessions > Close a session > Close with the capability
-    #[test]
-    fn a_close_sends_session_close_and_the_result_ends_the_session() {
-        let mut run = Loop::session(can(&["close"]));
+    fn a_close_sends_session_close_and_the_result_ends_the_session(version: Version) {
+        let mut run = Loop::session(version, can(&["close"]));
         run.press("ctrl+n");
         run.ready("s2");
         run.run("session.previous");
@@ -866,9 +907,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close a session > Agent no longer has the session
-    #[test]
-    fn a_close_answered_with_not_found_ends_the_session() {
-        let mut run = Loop::session(can(&["close"]));
+    fn a_close_answered_with_not_found_ends_the_session(version: Version) {
+        let mut run = Loop::session(version, can(&["close"]));
         run.run("session.close");
         run.answer_error("session/close", -32002, "gone");
         assert!(run.live().is_empty());
@@ -876,9 +916,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close a session > Close fails
-    #[test]
-    fn a_failed_close_keeps_the_session() {
-        let mut run = Loop::session(can(&["close"]));
+    fn a_failed_close_keeps_the_session(version: Version) {
+        let mut run = Loop::session(version, can(&["close"]));
         run.run("session.close");
         run.answer_error("session/close", -32603, "boom");
         assert_eq!(run.live(), ["s1"]);
@@ -886,9 +925,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close a session > Disconnected session
-    #[test]
-    fn a_disconnected_session_closes_with_no_request() {
-        let mut run = Loop::session(can(&["close"]));
+    fn a_disconnected_session_closes_with_no_request(version: Version) {
+        let mut run = Loop::session(version, can(&["close"]));
         run.exit_agent();
         let count = run.lines.len();
         run.run("session.close");
@@ -898,8 +936,8 @@ mod operations {
 
     // Close without the capability
 
-    fn busy() -> Loop {
-        let mut run = Loop::session(json!({}));
+    fn busy(version: Version) -> Loop {
+        let mut run = Loop::session(version, json!({}));
         run.type_text("work");
         run.press("enter");
         assert_eq!(run.sent("session/prompt").len(), 1);
@@ -907,9 +945,11 @@ mod operations {
     }
 
     // Scenario: sessions > Close without the capability > Busy session
+    // Only v1: a v2 agent with sessions can always close them
+    // (acp-v2 > Capabilities of version 2).
     #[test]
     fn a_busy_session_gets_a_cancel_and_leaves_at_once() {
-        let mut run = busy();
+        let mut run = busy(Version::V1);
         run.run("session.close");
         run.press("y");
         assert_eq!(
@@ -920,9 +960,11 @@ mod operations {
     }
 
     // Scenario: sessions > Close without the capability > Idle session
+    // Only v1: a v2 agent with sessions can always close them
+    // (acp-v2 > Capabilities of version 2).
     #[test]
     fn an_idle_session_leaves_with_no_request() {
-        let mut run = Loop::session(json!({}));
+        let mut run = Loop::session(Version::V1, json!({}));
         let count = run.lines.len();
         run.run("session.close");
         assert_eq!(run.lines.len(), count);
@@ -930,9 +972,11 @@ mod operations {
     }
 
     // Scenario: sessions > Close without the capability > Late update
+    // Only v1: a v2 agent with sessions can always close them, so lott
+    // drops no session (acp-v2 > Capabilities of version 2).
     #[test]
     fn an_update_after_the_drop_changes_no_timeline() {
-        let mut run = Loop::session(json!({}));
+        let mut run = Loop::session(Version::V1, json!({}));
         run.press("ctrl+n");
         run.ready("s2");
         run.run("session.close");
@@ -947,9 +991,8 @@ mod operations {
     // Close confirmation
 
     // Scenario: sessions > Close confirmation > Busy session
-    #[test]
-    fn a_busy_session_asks_first() {
-        let mut run = busy();
+    fn a_busy_session_asks_first(version: Version) {
+        let mut run = busy(version);
         let count = run.lines.len();
         run.run("session.close");
         assert_eq!(run.state.focus(), Focus::Dialog(Dialog::Confirm));
@@ -961,9 +1004,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close confirmation > Idle session with a queue
-    #[test]
-    fn a_queue_is_in_the_question() {
-        let mut run = busy();
+    fn a_queue_is_in_the_question(version: Version) {
+        let mut run = busy(version);
         run.type_text("one");
         run.press("enter");
         run.type_text("two");
@@ -981,9 +1023,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close confirmation > Idle session with no queue
-    #[test]
-    fn an_idle_session_with_no_queue_closes_at_once() {
-        let mut run = Loop::session(can(&["close"]));
+    fn an_idle_session_with_no_queue_closes_at_once(version: Version) {
+        let mut run = Loop::session(version, can(&["close"]));
         run.run("session.close");
         assert_eq!(run.state.confirmation_text(), None);
         assert_eq!(run.state.focus(), Focus::Composer);
@@ -991,9 +1032,8 @@ mod operations {
     }
 
     // Scenario: sessions > Close confirmation > User answers no
-    #[test]
-    fn no_keeps_the_session() {
-        let mut run = busy();
+    fn no_keeps_the_session(version: Version) {
+        let mut run = busy(version);
         run.run("session.close");
         run.press("n");
         assert_eq!(run.live(), ["s1"]);
@@ -1005,19 +1045,25 @@ mod operations {
     // Confirmation dialog
 
     // Scenario: sessions > Confirmation dialog > Yes with a letter
-    #[test]
-    fn y_continues_the_close() {
-        let mut run = busy();
+    fn y_continues_the_close(version: Version) {
+        let mut run = busy(version);
         run.run("session.close");
         run.press("y");
+        // The close continues: lott sends `session/close` when the agent can
+        // close sessions, and `session/cancel` when it cannot.
+        if !run.sent("session/close").is_empty() {
+            run.answer("session/close", json!({}));
+        }
         assert!(run.live().is_empty());
-        assert_eq!(run.sent("session/cancel").len(), 1);
+        assert_eq!(
+            run.sent("session/cancel").len() + run.sent("session/close").len(),
+            1
+        );
     }
 
     // Scenario: sessions > Confirmation dialog > Enter
-    #[test]
-    fn enter_answers_yes_to_a_delete() {
-        let mut run = stored_selected(can(&["list", "delete"]));
+    fn enter_answers_yes_to_a_delete(version: Version) {
+        let mut run = stored_selected(version, can(&["list", "delete"]));
         run.press("delete");
         assert_eq!(
             run.state.confirmation_text(),
@@ -1031,9 +1077,8 @@ mod operations {
     }
 
     // Scenario: sessions > Confirmation dialog > Escape
-    #[test]
-    fn escape_closes_the_confirmation() {
-        let mut run = busy();
+    fn escape_closes_the_confirmation(version: Version) {
+        let mut run = busy(version);
         run.run("session.close");
         run.press("esc");
         assert_eq!(run.state.confirmation_text(), None);
@@ -1045,8 +1090,8 @@ mod operations {
 
     // View after a session leaves
 
-    fn three() -> Loop {
-        let mut run = Loop::session(json!({}));
+    fn three(version: Version) -> Loop {
+        let mut run = Loop::session(version, json!({}));
         run.press("ctrl+n");
         run.ready("s2");
         run.press("ctrl+n");
@@ -1055,40 +1100,36 @@ mod operations {
     }
 
     // Scenario: sessions > View after a session leaves > Close the second of three sessions
-    #[test]
-    fn the_session_before_shows_after_a_close() {
-        let mut run = three();
+    fn the_session_before_shows_after_a_close(version: Version) {
+        let mut run = three(version);
         run.run("session.previous");
         assert_eq!(run.visible(), "s2");
-        run.run("session.close");
+        run.close();
         assert_eq!(run.visible(), "s1");
     }
 
     // Scenario: sessions > View after a session leaves > Close the first session
-    #[test]
-    fn the_next_session_shows_after_the_first_closes() {
-        let mut run = Loop::session(json!({}));
+    fn the_next_session_shows_after_the_first_closes(version: Version) {
+        let mut run = Loop::session(version, json!({}));
         run.press("ctrl+n");
         run.ready("s2");
         run.run("session.previous");
         assert_eq!(run.visible(), "s1");
-        run.run("session.close");
+        run.close();
         assert_eq!(run.visible(), "s2");
     }
 
     // Scenario: sessions > View after a session leaves > Close the last live session
-    #[test]
-    fn the_list_opens_after_the_last_session() {
-        let mut run = Loop::session(json!({}));
-        run.run("session.close");
+    fn the_list_opens_after_the_last_session(version: Version) {
+        let mut run = Loop::session(version, json!({}));
+        run.close();
         assert_eq!(run.state.focus(), Focus::Overlay(Overlay::SessionList));
     }
 
     // Scenario: sessions > View after a session leaves > Escape from the list with no live session
-    #[test]
-    fn escape_from_an_empty_list_makes_a_session() {
-        let mut run = Loop::session(json!({}));
-        run.run("session.close");
+    fn escape_from_an_empty_list_makes_a_session(version: Version) {
+        let mut run = Loop::session(version, json!({}));
+        run.close();
         let count = run.sent("session/new").len();
         run.press("esc");
         assert_eq!(run.sent("session/new").len(), count + 1);
@@ -1097,10 +1138,9 @@ mod operations {
     // Delete a stored session
 
     // Scenario: sessions > Delete a stored session > Delete a stored session
-    #[test]
-    fn a_deleted_session_leaves_the_list_and_the_index() {
+    fn a_deleted_session_leaves_the_list_and_the_index(version: Version) {
         let entries = vec![entry(AGENT, "s9", "/work/other", 60)];
-        let mut run = Loop::connect_with(can(&["list", "delete"]), with_index(entries));
+        let mut run = Loop::connect_with(version, can(&["list", "delete"]), with_index(entries));
         run.ready("s1");
         run.list_and_select(json!([stored("s9", "/work/other")]), "s9");
         run.press("delete");
@@ -1116,9 +1156,8 @@ mod operations {
     }
 
     // Scenario: sessions > Delete a stored session > User answers no
-    #[test]
-    fn escape_keeps_the_stored_row() {
-        let mut run = stored_selected(can(&["list", "delete"]));
+    fn escape_keeps_the_stored_row(version: Version) {
+        let mut run = stored_selected(version, can(&["list", "delete"]));
         run.press("delete");
         run.press("esc");
         assert!(run.sent("session/delete").is_empty());
@@ -1127,9 +1166,8 @@ mod operations {
     }
 
     // Scenario: sessions > Delete a stored session > Agent cannot delete
-    #[test]
-    fn no_delete_without_the_capability() {
-        let mut run = stored_selected(can(&["list"]));
+    fn no_delete_without_the_capability(version: Version) {
+        let mut run = stored_selected(version, can(&["list"]));
         let count = run.lines.len();
         run.press("delete");
         assert_eq!(run.lines.len(), count);
@@ -1137,9 +1175,8 @@ mod operations {
     }
 
     // Scenario: sessions > Delete a stored session > Agent no longer has the session
-    #[test]
-    fn a_delete_answered_with_not_found_removes_the_row() {
-        let mut run = stored_selected(can(&["list", "delete"]));
+    fn a_delete_answered_with_not_found_removes_the_row(version: Version) {
+        let mut run = stored_selected(version, can(&["list", "delete"]));
         run.press("delete");
         run.press("y");
         run.answer_error("session/delete", -32002, "gone");
@@ -1149,9 +1186,8 @@ mod operations {
     // Delete on a live row
 
     // Scenario: sessions > Delete on a live row > Delete key on a live session
-    #[test]
-    fn delete_on_a_live_row_asks_for_a_close() {
-        let mut run = Loop::session(can(&["list", "delete"]));
+    fn delete_on_a_live_row_asks_for_a_close(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "delete"]));
         run.list_and_select(json!([]), "s1");
         let count = run.lines.len();
         run.press("delete");
@@ -1163,9 +1199,8 @@ mod operations {
     // Fork a session
 
     // Scenario: sessions > Fork a session > Fork the visible session
-    #[test]
-    fn the_fork_of_the_visible_session_shows_at_once() {
-        let mut run = Loop::session(can(&["fork"]));
+    fn the_fork_of_the_visible_session_shows_at_once(version: Version) {
+        let mut run = Loop::session(version, can(&["fork"]));
         run.type_text("/fork");
         run.press("enter");
         let params = &run.last("session/fork")["params"];
@@ -1179,9 +1214,8 @@ mod operations {
     }
 
     // Scenario: sessions > Fork a session > Fork a stored session from the list
-    #[test]
-    fn ctrl_f_forks_a_stored_row() {
-        let mut run = stored_selected(can(&["list", "fork"]));
+    fn ctrl_f_forks_a_stored_row(version: Version) {
+        let mut run = stored_selected(version, can(&["list", "fork"]));
         run.press("ctrl+f");
         let params = &run.last("session/fork")["params"];
         assert_eq!(params["sessionId"], "s9");
@@ -1189,9 +1223,8 @@ mod operations {
     }
 
     // Scenario: sessions > Fork a session > Agent cannot fork
-    #[test]
-    fn no_fork_without_the_capability() {
-        let mut run = Loop::session(json!({}));
+    fn no_fork_without_the_capability(version: Version) {
+        let mut run = Loop::session(version, json!({}));
         let count = run.lines.len();
         run.run("session.fork");
         assert_eq!(run.lines.len(), count);
@@ -1201,9 +1234,8 @@ mod operations {
     // Timeline of a fork
 
     // Scenario: sessions > Timeline of a fork > Fork of a live session
-    #[test]
-    fn the_fork_copies_the_timeline() {
-        let mut run = Loop::session(can(&["fork"]));
+    fn the_fork_copies_the_timeline(version: Version) {
+        let mut run = Loop::session(version, can(&["fork"]));
         run.line(&session_info_update("s1", Some(Some("Port race")), None));
         run.line(&user_message_chunk("s1", "hi"));
         run.line(&agent_message_chunk("s1", "hello"));
@@ -1213,9 +1245,8 @@ mod operations {
     }
 
     // Scenario: sessions > Timeline of a fork > Tool call that still runs
-    #[test]
-    fn a_running_tool_call_stops_in_the_fork() {
-        let mut run = Loop::session(can(&["fork"]));
+    fn a_running_tool_call_stops_in_the_fork(version: Version) {
+        let mut run = Loop::session(version, can(&["fork"]));
         run.line(&tool_call("s1", "call_1", "Run", "in_progress"));
         run.run("session.fork");
         run.ready("s2");
@@ -1235,9 +1266,8 @@ mod operations {
     }
 
     // Scenario: sessions > Timeline of a fork > Fork of a stored session
-    #[test]
-    fn the_fork_of_a_stored_session_starts_with_a_note() {
-        let mut run = Loop::session(can(&["list", "fork"]));
+    fn the_fork_of_a_stored_session_starts_with_a_note(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "fork"]));
         let old = json!([{ "sessionId": "s9", "cwd": "/work/app", "title": "Old work" }]);
         run.list_and_select(old, "s9");
         run.run("session.fork");
@@ -1265,9 +1295,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename a session > Title of the response
-    #[test]
-    fn the_session_gets_the_title_of_the_response() {
-        let mut run = Loop::session(can(&["title"]));
+    fn the_session_gets_the_title_of_the_response(version: Version) {
+        let mut run = Loop::session(version, can(&["title"]));
         run.type_text("/rename  port race ");
         run.press("enter");
         assert_eq!(
@@ -1281,9 +1310,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename a session > Agent refuses the title
-    #[test]
-    fn a_refused_title_keeps_the_old_title() {
-        let mut run = Loop::session(can(&["title"]));
+    fn a_refused_title_keeps_the_old_title(version: Version) {
+        let mut run = Loop::session(version, can(&["title"]));
         run.line(&session_info_update("s1", Some(Some("Port race")), None));
         run.type_text("/rename Too long");
         run.press("enter");
@@ -1293,9 +1321,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename a session > Agent cannot rename
-    #[test]
-    fn no_rename_without_the_capability() {
-        let mut run = Loop::session(json!({}));
+    fn no_rename_without_the_capability(version: Version) {
+        let mut run = Loop::session(version, json!({}));
         let count = run.lines.len();
         run.type_text("/rename New name");
         run.press("enter");
@@ -1305,8 +1332,8 @@ mod operations {
 
     // Rename input
 
-    fn renaming() -> Loop {
-        let mut run = Loop::session(can(&["title"]));
+    fn renaming(version: Version) -> Loop {
+        let mut run = Loop::session(version, can(&["title"]));
         run.line(&session_info_update("s1", Some(Some("Port race")), None));
         run.run("session.rename");
         assert_eq!(run.state.focus(), Focus::Dialog(Dialog::Rename));
@@ -1315,9 +1342,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename input > Change the title in the input
-    #[test]
-    fn enter_sends_the_text_of_the_input() {
-        let mut run = renaming();
+    fn enter_sends_the_text_of_the_input(version: Version) {
+        let mut run = renaming(version);
         run.press("end");
         run.type_text(" fix");
         run.press("enter");
@@ -1329,9 +1355,8 @@ mod operations {
     }
 
     // The input has the kill ring of the composer: a kill and a yank.
-    #[test]
-    fn a_killed_title_comes_back_with_a_yank() {
-        let mut run = renaming();
+    fn a_killed_title_comes_back_with_a_yank(version: Version) {
+        let mut run = renaming(version);
         run.press("end");
         run.press("ctrl+w");
         assert_eq!(run.state.rename_input().unwrap().text(), "Port ");
@@ -1346,9 +1371,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename input > Empty text
-    #[test]
-    fn an_empty_title_sends_nothing() {
-        let mut run = renaming();
+    fn an_empty_title_sends_nothing(version: Version) {
+        let mut run = renaming(version);
         run.press("end");
         run.press("ctrl+u");
         assert_eq!(run.state.rename_input().unwrap().text(), "");
@@ -1358,9 +1382,8 @@ mod operations {
     }
 
     // Scenario: sessions > Rename input > Escape
-    #[test]
-    fn escape_closes_the_input() {
-        let mut run = renaming();
+    fn escape_closes_the_input(version: Version) {
+        let mut run = renaming(version);
         run.type_text("x");
         run.press("esc");
         assert!(run.sent("session/set_title").is_empty());
@@ -1371,10 +1394,16 @@ mod operations {
     // Session actions without a connection
 
     // Scenario: sessions > Session actions without a connection > Open a stored session after the agent exited
+    // Only v1: a v2 agent with sessions can always list them, so the local
+    // index gives no stored row (acp-v2 > Capabilities of version 2).
     #[test]
     fn a_stored_row_does_not_open_after_the_exit() {
         let entries = vec![entry(AGENT, "s5", "/work/app", 60)];
-        let mut run = Loop::connect_with(json!({ "loadSession": true }), with_index(entries));
+        let mut run = Loop::connect_with(
+            Version::V1,
+            json!({ "loadSession": true }),
+            with_index(entries),
+        );
         run.ready("s1");
         run.exit_agent();
         run.press("f2");
@@ -1388,17 +1417,19 @@ mod operations {
     // Session actions on a session that is not ready
 
     // Scenario: sessions > Session actions on a session that is not ready > Reason table
+    // Only v1: a row of the table names `session/load` (acp-v2 > Methods
+    // that version 2 does not have).
     #[test]
     fn each_action_in_each_state_gives_its_reason() {
         // `session.close` while the `session/new` of the visible session is pending.
-        let mut run = Loop::connect(can(&["close", "title", "fork", "list"]));
+        let mut run = Loop::connect(Version::V1, can(&["close", "title", "fork", "list"]));
         let count = run.lines.len();
         run.run("session.close");
         assert_eq!(run.lines.len(), count);
         assert_eq!(run.footer(), Some("The session is not ready"));
 
         // `session.rename` while the `session/load` of the visible session is pending.
-        let mut run = stored_selected(session_capabilities(true, &["list", "title"]));
+        let mut run = stored_selected(Version::V1, session_capabilities(true, &["list", "title"]));
         run.press("enter");
         let count = run.lines.len();
         run.run("session.rename");
@@ -1406,7 +1437,7 @@ mod operations {
         assert_eq!(run.footer(), Some("The session is not ready"));
 
         // `session.fork` after the agent answered a request of the visible session with -32002.
-        let mut run = Loop::session(can(&["fork", "title"]));
+        let mut run = Loop::session(Version::V1, can(&["fork", "title"]));
         run.type_text("/rename x");
         run.press("enter");
         run.answer_error("session/set_title", -32002, "gone");
@@ -1416,7 +1447,7 @@ mod operations {
         assert_eq!(run.footer(), Some("The session is disconnected"));
 
         // `session.close` on a selected stored row of the session list.
-        let mut run = stored_selected(can(&["list", "close"]));
+        let mut run = stored_selected(Version::V1, can(&["list", "close"]));
         let count = run.lines.len();
         run.press("ctrl+w");
         assert_eq!(run.lines.len(), count);
@@ -1426,9 +1457,8 @@ mod operations {
     // Session that the agent lost
 
     // Scenario: sessions > Session that the agent lost > Prompt for a lost session
-    #[test]
-    fn a_lost_session_is_disconnected_and_the_others_work() {
-        let mut run = Loop::session(json!({}));
+    fn a_lost_session_is_disconnected_and_the_others_work(version: Version) {
+        let mut run = Loop::session(version, json!({}));
         run.press("ctrl+n");
         run.ready("s2");
         run.run("session.previous");
@@ -1455,12 +1485,11 @@ mod operations {
         assert_eq!(run.last("session/prompt")["params"]["sessionId"], "s2");
     }
 
-    #[test]
-    fn a_user_message_of_the_replay_is_a_user_message() {
-        let mut run = stored_selected(session_capabilities(true, &["list"]));
+    fn a_user_message_of_the_replay_is_a_user_message(version: Version) {
+        let mut run = stored_selected(version, session_capabilities(true, &["list"]));
         run.press("enter");
         run.line(&user_message_chunk("s9", "hi"));
-        run.answer("session/load", json!({}));
+        run.answer(run.open_request(), json!({}));
         let kinds: Vec<MessageKind> = run
             .get("s9")
             .timeline
@@ -1473,4 +1502,53 @@ mod operations {
             .collect();
         assert_eq!(kinds, [MessageKind::User]);
     }
+
+    in_both_versions!(
+        a_lost_session_is_disconnected_and_the_others_work,
+        the_session_request_has_the_additional_directories,
+        an_agent_without_more_directories_gets_no_field_and_a_note,
+        a_new_session_is_in_the_index,
+        a_full_index_drops_the_oldest_entry,
+        a_cleared_title_is_null_in_the_index,
+        an_opened_session_has_the_title_of_its_row,
+        an_agent_with_a_list_hides_the_index,
+        an_unknown_session_leaves_the_index_and_the_list,
+        an_open_error_shows_the_session_of_before,
+        an_error_in_the_replay_keeps_a_cut_history,
+        an_exit_in_the_replay_keeps_a_cut_history,
+        a_close_sends_session_close_and_the_result_ends_the_session,
+        a_close_answered_with_not_found_ends_the_session,
+        a_failed_close_keeps_the_session,
+        a_disconnected_session_closes_with_no_request,
+        a_busy_session_asks_first,
+        a_queue_is_in_the_question,
+        an_idle_session_with_no_queue_closes_at_once,
+        no_keeps_the_session,
+        y_continues_the_close,
+        enter_answers_yes_to_a_delete,
+        escape_closes_the_confirmation,
+        the_session_before_shows_after_a_close,
+        the_next_session_shows_after_the_first_closes,
+        the_list_opens_after_the_last_session,
+        escape_from_an_empty_list_makes_a_session,
+        a_deleted_session_leaves_the_list_and_the_index,
+        escape_keeps_the_stored_row,
+        no_delete_without_the_capability,
+        a_delete_answered_with_not_found_removes_the_row,
+        delete_on_a_live_row_asks_for_a_close,
+        the_fork_of_the_visible_session_shows_at_once,
+        ctrl_f_forks_a_stored_row,
+        no_fork_without_the_capability,
+        the_fork_copies_the_timeline,
+        a_running_tool_call_stops_in_the_fork,
+        the_fork_of_a_stored_session_starts_with_a_note,
+        the_session_gets_the_title_of_the_response,
+        a_refused_title_keeps_the_old_title,
+        no_rename_without_the_capability,
+        enter_sends_the_text_of_the_input,
+        a_killed_title_comes_back_with_a_yank,
+        an_empty_title_sends_nothing,
+        escape_closes_the_input,
+        a_user_message_of_the_replay_is_a_user_message,
+    );
 }

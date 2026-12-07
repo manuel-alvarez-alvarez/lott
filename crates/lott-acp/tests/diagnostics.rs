@@ -1,6 +1,7 @@
 //! Wire-level rules of the `diagnostics` capability in `lott-acp`.
 //!
-//! This test binary also runs as the fake agent when passed `--fake-agent <script>`.
+//! This test binary also runs as the fake agent when passed `--fake-agent`.
+//! The agent reads its script from the file that the environment names.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,35 +11,53 @@ use std::time::{Duration, Instant};
 
 use libtest_mimic::{Arguments, Trial};
 use lott_acp::Acp;
-use lott_acp::v1::Machine;
 use lott_core::diagnostics::{
     Direction, EntryKind, IgnoreReason, LogEntry, MAX_ERROR_LINE_CHARS, WireItem, WireTap,
 };
 use lott_core::model::{ContentBlock, LocalId, PromptId, SessionId};
+use lott_core::settings::Protocol;
 use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State};
-use lott_fake_agent::{Script, Step, initialize_result, notification, session_update};
+use lott_fake_agent::{
+    SCRIPT_VARIABLE, Script, Step, V2_VARIABLE, initialize_result, items_plan, notification,
+    plan_entry, session_update,
+};
 use serde_json::json;
+
+// This file has its own `main`, so it does not use the test macro of `common`.
+#[allow(unused_macros)]
+mod common;
+
+use common::{Machine, Version};
 
 const FAKE_AGENT: &str = "--fake-agent";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// One trial for each test and version, with the names `v1::<name>` and
+/// `v2::<name>`. Each test takes the [`Version`] of its run.
 macro_rules! trials {
     ($($name:ident),* $(,)?) => {
-        vec![$(Trial::test(stringify!($name), || {
-            $name();
-            Ok(())
-        })),*]
+        [Version::V1, Version::V2]
+            .into_iter()
+            .flat_map(|version| {
+                let prefix = match version {
+                    Version::V1 => "v1",
+                    Version::V2 => "v2",
+                };
+                [$(Trial::test(format!("{prefix}::{}", stringify!($name)), move || {
+                    $name(version);
+                    Ok(())
+                })),*]
+            })
+            .collect::<Vec<_>>()
     };
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(FAKE_AGENT) {
-        let text = std::fs::read_to_string(&args[2]).expect("the script file is readable");
-        let script: Script = serde_json::from_str(&text).expect("the script is valid");
-        return lott_fake_agent::run(&script);
+        return lott_fake_agent::run_from_env();
     }
-    let tests = trials![
+    let mut tests = trials![
         log_persists_across_a_new_agent_process,
         entry_of_a_request_records_direction_kind_method_id_and_size,
         entry_of_an_invalid_line_records_direction_kind_and_size,
@@ -46,8 +65,15 @@ fn main() -> ExitCode {
         applied_message_has_no_ignored_mark,
         one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue,
         unknown_notification_and_stderr_do_not_change_transcript_or_footer,
-        terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap,
     ];
+    // Only v1: see the test.
+    tests.push(Trial::test(
+        "terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap",
+        || {
+            terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap();
+            Ok(())
+        },
+    ));
     libtest_mimic::run(&Arguments::from_args(), tests).exit_code()
 }
 
@@ -70,14 +96,30 @@ impl WireTap for RecordingTap {
     }
 }
 
-fn fake_agent_command(dir: &tempfile::TempDir, name: &str, script: &Script) -> AgentCommand {
+/// The command of a fake agent that runs `script`. With [`Version::V2`],
+/// `lott` asks for v2 and the agent speaks v2 through its bridge.
+fn fake_agent_command(
+    version: Version,
+    dir: &tempfile::TempDir,
+    name: &str,
+    script: &Script,
+) -> AgentCommand {
     let path = dir.path().join(name);
     script.write_to(&path);
-    AgentCommand {
+    let mut command = AgentCommand {
         program: std::env::current_exe().unwrap().into_os_string(),
-        args: vec![FAKE_AGENT.into(), path.into_os_string()],
+        args: vec![FAKE_AGENT.into()],
         ..AgentCommand::default()
+    };
+    command.env.insert(
+        SCRIPT_VARIABLE.to_owned(),
+        path.to_string_lossy().into_owned(),
+    );
+    if version == Version::V2 {
+        command.env.insert(V2_VARIABLE.to_owned(), "1".to_owned());
+        command.protocol = Protocol::V2;
     }
+    command
 }
 
 fn wait_until(claim: &str, holds: impl Fn() -> bool) {
@@ -88,8 +130,8 @@ fn wait_until(claim: &str, holds: impl Fn() -> bool) {
     }
 }
 
-fn connected_machine_with_session() -> Machine {
-    let mut machine = Machine::new("fake-agent");
+fn connected_machine_with_session(version: Version) -> Machine {
+    let mut machine = Machine::new(version, "fake-agent");
     let _ = machine.start();
     let _ = machine.receive(
         &json!({
@@ -131,7 +173,7 @@ fn receive_entry(machine: &mut Machine, line: &str) -> LogEntry {
 }
 
 // Scenario: diagnostics > Protocol log in memory > Log after a new agent process
-fn log_persists_across_a_new_agent_process() {
+fn log_persists_across_a_new_agent_process(version: Version) {
     let dir = tempfile::tempdir().unwrap();
     let state = Arc::new(Mutex::new(State::default()));
 
@@ -141,7 +183,7 @@ fn log_persists_across_a_new_agent_process() {
         .then(Step::Write {
             line: notification("_vendor/first", json!({})),
         });
-    let first_cmd = fake_agent_command(&dir, "first.json", &first_script);
+    let first_cmd = fake_agent_command(version, &dir, "first.json", &first_script);
     let s1 = Arc::clone(&state);
     let link1 = Acp::new().connect(
         first_cmd,
@@ -163,7 +205,7 @@ fn log_persists_across_a_new_agent_process() {
     // Second agent process starts (e.g. after terminal login) feeding the same State.
     let second_script =
         Script::new().handshake(initialize_result(Some("second"), Some("Second Agent")));
-    let second_cmd = fake_agent_command(&dir, "second.json", &second_script);
+    let second_cmd = fake_agent_command(version, &dir, "second.json", &second_script);
     let s2 = Arc::clone(&state);
     let link2 = Acp::new().connect(
         second_cmd,
@@ -193,8 +235,8 @@ fn log_persists_across_a_new_agent_process() {
 }
 
 // Scenario: diagnostics > Data of a log entry > Entry of a request
-fn entry_of_a_request_records_direction_kind_method_id_and_size() {
-    let mut machine = Machine::new("fake-agent");
+fn entry_of_a_request_records_direction_kind_method_id_and_size(version: Version) {
+    let mut machine = Machine::new(version, "fake-agent");
     // Advance request IDs 1..=6 so the next request has id 7.
     let _ = machine.start(); // id 1: initialize
     let _ = machine.receive(
@@ -227,13 +269,17 @@ fn entry_of_a_request_records_direction_kind_method_id_and_size() {
     let _ = machine.take_wire();
 
     // Build a prompt whose serialized `session/prompt` JSON-RPC line is exactly 1024 bytes.
-    let probe = json!({
+    let mut probe = json!({
         "jsonrpc": "2.0",
         "id": 7,
         "method": "session/prompt",
         "params": { "sessionId": "s1", "prompt": [{ "type": "text", "text": "" }] }
-    })
-    .to_string();
+    });
+    if version == Version::V2 {
+        // A v2 prompt also has an `idempotencyKey` of 36 characters.
+        probe["params"]["idempotencyKey"] = json!("0".repeat(36));
+    }
+    let probe = probe.to_string();
     let pad = "a".repeat(1024 - probe.len());
     let _ = machine.command(ModelCommand::Prompt {
         session: SessionId::from("s1"),
@@ -255,8 +301,8 @@ fn entry_of_a_request_records_direction_kind_method_id_and_size() {
 }
 
 // Scenario: diagnostics > Data of a log entry > Entry of an invalid line
-fn entry_of_an_invalid_line_records_direction_kind_and_size() {
-    let mut machine = connected_machine_with_session();
+fn entry_of_an_invalid_line_records_direction_kind_and_size(version: Version) {
+    let mut machine = connected_machine_with_session(version);
 
     let entry = receive_entry(&mut machine, "hello");
 
@@ -267,8 +313,8 @@ fn entry_of_an_invalid_line_records_direction_kind_and_size() {
 }
 
 // Scenario: diagnostics > Marks for ignored messages > Reason table
-fn all_eight_ignored_causes_produce_their_reason() {
-    let mut machine = connected_machine_with_session();
+fn all_eight_ignored_causes_produce_their_reason(version: Version) {
+    let mut machine = connected_machine_with_session(version);
 
     let cases: Vec<(&str, String, IgnoreReason, &str)> = vec![
         (
@@ -309,15 +355,14 @@ fn all_eight_ignored_causes_produce_their_reason() {
         ),
         (
             "item dropped",
-            session_update(
+            // A `plan_update` has the same form in v1 and in v2.
+            items_plan(
                 "s1",
-                json!({
-                    "sessionUpdate": "plan",
-                    "entries": [
-                        { "content": "good", "priority": "high", "status": "pending" },
-                        { "bad": true }
-                    ]
-                }),
+                "p1",
+                vec![
+                    plan_entry("good", "high", "pending"),
+                    json!({ "bad": true }),
+                ],
             ),
             IgnoreReason::ItemDropped,
             "item dropped",
@@ -349,8 +394,8 @@ fn all_eight_ignored_causes_produce_their_reason() {
 }
 
 // Scenario: diagnostics > Marks for ignored messages > Message that lott applies
-fn applied_message_has_no_ignored_mark() {
-    let mut machine = connected_machine_with_session();
+fn applied_message_has_no_ignored_mark(version: Version) {
+    let mut machine = connected_machine_with_session(version);
 
     let entry = receive_entry(
         &mut machine,
@@ -370,7 +415,7 @@ fn applied_message_has_no_ignored_mark() {
 }
 
 // Scenario: diagnostics > Long line of the agent error output > Line of 1 MiB
-fn one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue() {
+fn one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue(version: Version) {
     let dir = tempfile::tempdir().unwrap();
     let big_line = "e".repeat(1 << 20);
     let script = Script::new()
@@ -379,7 +424,7 @@ fn one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue() {
         .then(Step::Write {
             line: notification("_vendor/after_big_stderr", json!({})),
         });
-    let cmd = fake_agent_command(&dir, "big_stderr.json", &script);
+    let cmd = fake_agent_command(version, &dir, "big_stderr.json", &script);
     let state = Arc::new(Mutex::new(State::default()));
     let s = Arc::clone(&state);
 
@@ -407,7 +452,7 @@ fn one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue() {
 }
 
 // Scenario: diagnostics > Log is not in the transcript > Unknown notification
-fn unknown_notification_and_stderr_do_not_change_transcript_or_footer() {
+fn unknown_notification_and_stderr_do_not_change_transcript_or_footer(version: Version) {
     let dir = tempfile::tempdir().unwrap();
     let script = Script::new()
         .handshake(initialize_result(Some("fake"), Some("Fake Agent")))
@@ -421,7 +466,7 @@ fn unknown_notification_and_stderr_do_not_change_transcript_or_footer() {
         .then(Step::Stderr {
             line: "debug".into(),
         });
-    let cmd = fake_agent_command(&dir, "unknown_notif.json", &script);
+    let cmd = fake_agent_command(version, &dir, "unknown_notif.json", &script);
     let state = Arc::new(Mutex::new(State::default()));
     let s = Arc::clone(&state);
 
@@ -468,6 +513,8 @@ fn unknown_notification_and_stderr_do_not_change_transcript_or_footer() {
     );
 }
 
+// Only v1: the test checks the v1 `env` object form `"TOKEN": "***"`. A v2 `env` is a list of
+// objects with `name` and `value` (acp-v2 > Auth of version 2).
 fn terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap() {
     let dir = tempfile::tempdir().unwrap();
     let mut result = initialize_result(Some("fake"), Some("Fake Agent"));
@@ -479,7 +526,7 @@ fn terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap() {
         "env": { "TOKEN": "s3cret" }
     }]);
     let script = Script::new().handshake(result);
-    let cmd = fake_agent_command(&dir, "secret.json", &script);
+    let cmd = fake_agent_command(Version::V1, &dir, "secret.json", &script);
     let tap = RecordingTap::new();
     let state = Arc::new(Mutex::new(State::default()));
     let s = Arc::clone(&state);

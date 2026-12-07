@@ -1,9 +1,12 @@
 //! Wire and state tests of notices and compaction items of the `transcript`
-//! capability on the ACP v1 adapter, using `lott-fake-agent` message builders.
+//! capability in both versions of ACP, using `lott-fake-agent` message builders.
 
 use std::path::PathBuf;
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::model::Activity;
 use lott_core::{Event, Key, ModelCommand, Settings, State};
 use lott_fake_agent::{
@@ -19,8 +22,8 @@ struct Loop {
 }
 
 impl Loop {
-    fn new(init: Value) -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn new(version: Version, init: Value) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut state = State::new(Settings::default(), Vec::new());
         state.set_directory(PathBuf::from("/work/app"));
@@ -37,7 +40,7 @@ impl Loop {
     }
 
     fn restart(&mut self, init: Value) {
-        self.machine = Machine::new("fake-agent");
+        self.machine = Machine::new(self.machine.version(), "fake-agent");
         self.lines.clear();
         self.state.update(Event::AgentStarting);
         let start = self.machine.start();
@@ -104,9 +107,11 @@ impl Loop {
     }
 }
 
+// Only v1: v2 has no `clientCapabilities` for notices and compaction (acp-v2,
+// Updates without a capability).
 #[test]
 fn v1_initialize_advertises_notices_and_compaction_capabilities() {
-    let run = Loop::new(initialize_result(Some("fake"), None));
+    let run = Loop::new(Version::V1, initialize_result(Some("fake"), None));
     let init = run
         .lines
         .iter()
@@ -118,9 +123,8 @@ fn v1_initialize_advertises_notices_and_compaction_capabilities() {
 }
 
 // Scenario: transcript > Notices from the agent > Warning notice
-#[test]
-fn wire_warning_notice_renders_bold_title_description_and_opens_no_dialog() {
-    let mut run = Loop::new(initialize_result(Some("fake"), None));
+fn wire_warning_notice_renders_bold_title_description_and_opens_no_dialog(version: Version) {
+    let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     run.line(&notice_update(
         "s1",
         "warning",
@@ -141,18 +145,16 @@ fn wire_warning_notice_renders_bold_title_description_and_opens_no_dialog() {
 }
 
 // Scenario: transcript > Notices from the agent > Unknown severity and Markdown marks
-#[test]
-fn wire_unknown_severity_notice_shows_info_mark_and_literal_markdown() {
-    let mut run = Loop::new(initialize_result(Some("fake"), None));
+fn wire_unknown_severity_notice_shows_info_mark_and_literal_markdown(version: Version) {
+    let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     run.line(&notice_update("s1", "debug", "**x**", None));
 
     assert_eq!(run.rows(), ["· **x**"]);
 }
 
 // Scenario: transcript > Notices from the agent > Error notice during a turn
-#[test]
-fn wire_error_notice_during_pending_prompt_keeps_session_running() {
-    let mut run = Loop::new(initialize_result(Some("fake"), None));
+fn wire_error_notice_during_pending_prompt_keeps_session_running(version: Version) {
+    let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     run.state.update(Event::Paste("work".into()));
     run.key("enter");
     assert_eq!(run.state.visible().unwrap().activity(), Activity::Running);
@@ -164,10 +166,9 @@ fn wire_error_notice_during_pending_prompt_keeps_session_running() {
 }
 
 // Scenario: transcript > Notices are not history > Session opened again
-#[test]
-fn wire_reloading_session_after_restart_without_notice_in_replay_removes_notice() {
+fn wire_reloading_session_after_restart_without_notice_in_replay_removes_notice(version: Version) {
     let init = initialize_result_with(json!({ "loadSession": true }));
-    let mut run = Loop::new(init.clone());
+    let mut run = Loop::new(version, init.clone());
     run.line(&notice_update(
         "s1",
         "warning",
@@ -186,7 +187,12 @@ fn wire_reloading_session_after_restart_without_notice_in_replay_removes_notice(
         cwd: PathBuf::from("/work/app"),
         additional_directories: Vec::new(),
     });
-    let load_id = run.id_of("session/load");
+    // In v2, `lott` opens a stored session with `session/resume`.
+    let load = match version {
+        Version::V1 => "session/load",
+        Version::V2 => "session/resume",
+    };
+    let load_id = run.id_of(load);
     run.line(&session_update(
         "s1",
         json!({
@@ -202,8 +208,7 @@ fn wire_reloading_session_after_restart_without_notice_in_replay_removes_notice(
 }
 
 // Scenario: transcript > Compaction items > Compaction table
-#[test]
-fn wire_compaction_statuses_match_compaction_table() {
+fn wire_compaction_statuses_match_compaction_table(version: Version) {
     let cases = [
         ("in_progress", None, "⠋ Compacting context"),
         ("completed", None, "Context compacted"),
@@ -213,16 +218,15 @@ fn wire_compaction_statuses_match_compaction_table() {
         ("archived", None, "⠋ Compacting context"),
     ];
     for (status, error, expected) in cases {
-        let mut run = Loop::new(initialize_result(Some("fake"), None));
+        let mut run = Loop::new(version, initialize_result(Some("fake"), None));
         run.line(&compaction_update("s1", "c1", status, None, error));
         assert_eq!(run.rows(), [expected], "status {status:?}");
     }
 }
 
 // Scenario: transcript > Compaction items > Summary in chunks and then replaced
-#[test]
-fn wire_compaction_summary_chunks_replaced_on_completion_and_opened_with_detail() {
-    let mut run = Loop::new(initialize_result(Some("fake"), None));
+fn wire_compaction_summary_chunks_replaced_on_completion_and_opened_with_detail(version: Version) {
+    let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     run.line(&compaction_summary_chunk("s1", "c1", "one"));
     run.line(&compaction_summary_chunk("s1", "c1", "two"));
     run.line(&compaction_update(
@@ -241,9 +245,8 @@ fn wire_compaction_summary_chunks_replaced_on_completion_and_opened_with_detail(
 }
 
 // Scenario: transcript > Compaction items > Earlier items stay
-#[test]
-fn wire_compaction_keeps_ten_earlier_items_and_places_compaction_after_them() {
-    let mut run = Loop::new(initialize_result(Some("fake"), None));
+fn wire_compaction_keeps_ten_earlier_items_and_places_compaction_after_them(version: Version) {
+    let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     for i in 1..=10 {
         run.line(&session_update(
             "s1",
@@ -270,3 +273,13 @@ fn wire_compaction_keeps_ten_earlier_items_and_places_compaction_after_them() {
     }
     assert_eq!(full_rows[20], "Context compacted");
 }
+
+in_both_versions!(
+    wire_warning_notice_renders_bold_title_description_and_opens_no_dialog,
+    wire_unknown_severity_notice_shows_info_mark_and_literal_markdown,
+    wire_error_notice_during_pending_prompt_keeps_session_running,
+    wire_reloading_session_after_restart_without_notice_in_replay_removes_notice,
+    wire_compaction_statuses_match_compaction_table,
+    wire_compaction_summary_chunks_replaced_on_completion_and_opened_with_detail,
+    wire_compaction_keeps_ten_earlier_items_and_places_compaction_after_them,
+);

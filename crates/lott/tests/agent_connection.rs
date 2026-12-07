@@ -15,8 +15,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal, flowing_text};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, flowing_text, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "output_on_a_pipe_starts_no_agent",
             output_on_a_pipe_starts_no_agent,
@@ -37,10 +37,6 @@ fn main() -> ExitCode {
         (
             "an_agent_that_exits_does_not_start_again",
             an_agent_that_exits_does_not_start_again,
-        ),
-        (
-            "the_first_message_is_the_initialize_request",
-            the_first_message_is_the_initialize_request,
         ),
         (
             "a_silent_agent_does_not_stop_the_first_screen",
@@ -75,10 +71,6 @@ fn main() -> ExitCode {
         (
             "an_error_response_fails_the_handshake",
             an_error_response_fails_the_handshake,
-        ),
-        (
-            "another_protocol_version_fails_the_handshake_and_stops_the_agent",
-            another_protocol_version_fails_the_handshake_and_stops_the_agent,
         ),
         (
             "a_result_without_a_version_fails_the_handshake",
@@ -155,31 +147,38 @@ fn main() -> ExitCode {
             a_restart_without_the_program_shows_a_start_failure,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    let mut trials = in_both_versions(tests);
+    trials.extend(in_v1_only(&[
+        // Only v1: the scenario names `clientInfo`, `clientCapabilities` and
+        // `protocolVersion` 1 (acp-v2, Initialize parameters of version 2).
+        (
+            "the_first_message_is_the_initialize_request",
+            the_first_message_is_the_initialize_request,
+        ),
+        // Only v1: `lott` asks for version 1 in the scenario. In v2 the
+        // version 2 answer is the correct answer (acp-v2, Version of the response).
+        (
+            "another_protocol_version_fails_the_handshake_and_stops_the_agent",
+            another_protocol_version_fails_the_handshake_and_stops_the_agent,
+        ),
+    ]));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the files of the agent.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -208,6 +207,7 @@ impl Fixture {
 
     fn lott_without_wait(&self, args: &[&OsStr]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -223,7 +223,12 @@ impl Fixture {
 
     /// Start `lott` without a terminal: standard output is a pipe.
     fn lott_on_a_pipe(&self, args: &[&OsStr]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_lott"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lott"));
+        if self.version == Version::V2 {
+            command.args(["--protocol", "2"]);
+            command.env(lott_fake_agent::V2_VARIABLE, "1");
+        }
+        command
             .args(args)
             .current_dir(self.dir.path())
             .env(SCRIPT_VARIABLE, self.path("script.json"))
@@ -315,8 +320,8 @@ fn connected_agent() -> Value {
 }
 
 // Scenario: agent-connection > No agent without a terminal > Output goes to a pipe
-fn output_on_a_pipe_starts_no_agent() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn output_on_a_pipe_starts_no_agent(version: Version) {
+    let fixture = Fixture::new(version, Script::new().then(record("start.jsonl")));
     let agent = fixture.agent();
 
     let output = fixture.lott_on_a_pipe(&["--".as_ref(), agent.as_os_str()]);
@@ -327,13 +332,15 @@ fn output_on_a_pipe_starts_no_agent() {
 }
 
 // Scenario: agent-connection > One agent process > Successful run
-fn one_run_starts_the_agent_once_with_the_cwd_and_env_of_lott() {
+fn one_run_starts_the_agent_once_with_the_cwd_and_env_of_lott(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent()),
     );
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+    version.select(&mut command);
     command.args(["--".as_ref(), fixture.agent().as_os_str()]);
     command.cwd(fixture.dir.path());
     command.env(SCRIPT_VARIABLE, fixture.path("script.json"));
@@ -357,8 +364,9 @@ fn one_run_starts_the_agent_once_with_the_cwd_and_env_of_lott() {
 }
 
 // Scenario: agent-connection > One agent process > Agent exits
-fn an_agent_that_exits_does_not_start_again() {
+fn an_agent_that_exits_does_not_start_again(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent())
@@ -374,10 +382,13 @@ fn an_agent_that_exits_does_not_start_again() {
 }
 
 // Scenario: agent-connection > Initialize request > First message
-fn the_first_message_is_the_initialize_request() {
-    let fixture = Fixture::new(Script::new().then(Step::Read {
-        save: Some("first.jsonl".into()),
-    }));
+fn the_first_message_is_the_initialize_request(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(Step::Read {
+            save: Some("first.jsonl".into()),
+        }),
+    );
     let mut terminal = fixture.lott_with_agent();
 
     let first = fixture.wait_for_lines("first.jsonl", 1);
@@ -399,8 +410,8 @@ fn the_first_message_is_the_initialize_request() {
 }
 
 // Scenario: agent-connection > First screen before the agent answers > Silent agent
-fn a_silent_agent_does_not_stop_the_first_screen() {
-    let fixture = Fixture::new(Script::new());
+fn a_silent_agent_does_not_stop_the_first_screen(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
 
     let mut terminal = fixture.lott_with_agent();
 
@@ -409,10 +420,13 @@ fn a_silent_agent_does_not_stop_the_first_screen() {
 }
 
 // Scenario: agent-connection > Connection state > Agent has not answered
-fn the_screen_shows_connecting_until_the_agent_answers() {
-    let fixture = Fixture::new(Script::new().then(Step::Read {
-        save: Some("first.jsonl".into()),
-    }));
+fn the_screen_shows_connecting_until_the_agent_answers(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(Step::Read {
+            save: Some("first.jsonl".into()),
+        }),
+    );
     let mut terminal = fixture.lott_with_agent();
     fixture.wait_for_lines("first.jsonl", 1);
 
@@ -423,8 +437,9 @@ fn the_screen_shows_connecting_until_the_agent_answers() {
 }
 
 // Scenario: agent-connection > Connection state > Slow agent
-fn a_slow_agent_connects() {
+fn a_slow_agent_connects(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(read())
             .then(Step::Sleep { milliseconds: 5000 })
@@ -440,8 +455,8 @@ fn a_slow_agent_connects() {
     quit(&mut terminal);
 }
 
-fn assert_name(result: Value, expected: &str) {
-    let fixture = Fixture::new(Script::new().handshake(result));
+fn assert_name(version: Version, result: Value, expected: &str) {
+    let fixture = Fixture::new(version, Script::new().handshake(result));
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, &format!("Connected: {expected}"));
@@ -450,16 +465,20 @@ fn assert_name(result: Value, expected: &str) {
 }
 
 // Scenario: agent-connection > Agent name > Agent with a title
-fn the_agent_title_is_the_name() {
+fn the_agent_title_is_the_name(version: Version) {
     assert_name(
+        version,
         initialize_result(Some("fake"), Some("Fake Agent")),
         "Fake Agent",
     );
 }
 
 // Scenario: agent-connection > Agent name > Agent without a title
-fn the_agent_name_is_the_name_without_a_title() {
-    let fixture = Fixture::new(Script::new().handshake(initialize_result(Some("fake"), None)));
+fn the_agent_name_is_the_name_without_a_title(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().handshake(initialize_result(Some("fake"), None)),
+    );
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Connected");
@@ -469,18 +488,21 @@ fn the_agent_name_is_the_name_without_a_title() {
 }
 
 // Scenario: agent-connection > Agent name > Agent without agent information
-fn the_program_file_name_is_the_name_without_agent_information() {
+fn the_program_file_name_is_the_name_without_agent_information(version: Version) {
     // `lott_with_agent` runs `<dir>/bin/fake-agent`.
-    assert_name(initialize_result(None, None), "fake-agent");
+    assert_name(version, initialize_result(None, None), "fake-agent");
 }
 
 // Scenario: agent-connection > Agent name > Agent offers authentication methods
-fn authentication_methods_send_no_authenticate_request() {
+fn authentication_methods_send_no_authenticate_request(version: Version) {
     let mut result = connected_agent();
     result["authMethods"] = json!([{ "id": "login", "name": "Log in" }]);
-    let fixture = Fixture::new(Script::new().handshake(result).then(Step::ReadAll {
-        save: Some("after.jsonl".into()),
-    }));
+    let fixture = Fixture::new(
+        version,
+        Script::new().handshake(result).then(Step::ReadAll {
+            save: Some("after.jsonl".into()),
+        }),
+    );
     let mut terminal = fixture.lott_with_agent();
     wait_for_text(&terminal, "Connected");
     thread::sleep(Duration::from_millis(500));
@@ -495,8 +517,8 @@ fn authentication_methods_send_no_authenticate_request() {
 }
 
 // Scenario: agent-connection > Start failure > Program does not exist
-fn a_missing_program_shows_a_start_failure() {
-    let fixture = Fixture::new(Script::new());
+fn a_missing_program_shows_a_start_failure(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     let mut terminal = fixture.lott(&["--", "no-such-program"].map(OsStr::new));
 
     wait_for_text(&terminal, "Agent failed to start");
@@ -510,8 +532,8 @@ fn a_missing_program_shows_a_start_failure() {
 }
 
 // Scenario: agent-connection > Start failure > Program is not executable
-fn a_program_without_execute_permission_shows_a_start_failure() {
-    let fixture = Fixture::new(Script::new());
+fn a_program_without_execute_permission_shows_a_start_failure(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     let program = fixture.path("not-executable");
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     let mut terminal = fixture.lott(&["--".as_ref(), program.as_os_str()]);
@@ -523,11 +545,14 @@ fn a_program_without_execute_permission_shows_a_start_failure() {
 }
 
 // Scenario: agent-connection > Handshake failure > Error response
-fn an_error_response_fails_the_handshake() {
-    let fixture = Fixture::new(Script::new().then(read()).then(Step::RespondError {
-        code: -32603,
-        message: "boom".into(),
-    }));
+fn an_error_response_fails_the_handshake(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(read()).then(Step::RespondError {
+            code: -32603,
+            message: "boom".into(),
+        }),
+    );
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Handshake failed");
@@ -538,10 +563,10 @@ fn an_error_response_fails_the_handshake() {
 }
 
 /// Wait for the handshake failure with `cause`. Check that the agent stopped.
-fn assert_handshake_fails_and_agent_stops(script: Script, cause: &str) {
+fn assert_handshake_fails_and_agent_stops(version: Version, script: Script, cause: &str) {
     let mut steps = vec![record("start.jsonl")];
     steps.extend(script.0);
-    let fixture = Fixture::new(Script(steps));
+    let fixture = Fixture::new(version, Script(steps));
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, &format!("Handshake failed: {cause}"));
@@ -552,20 +577,21 @@ fn assert_handshake_fails_and_agent_stops(script: Script, cause: &str) {
 }
 
 // Scenario: agent-connection > Handshake failure > Other protocol version
-fn another_protocol_version_fails_the_handshake_and_stops_the_agent() {
+fn another_protocol_version_fails_the_handshake_and_stops_the_agent(version: Version) {
     let mut result = connected_agent();
     result["protocolVersion"] = json!(2);
     assert_handshake_fails_and_agent_stops(
+        version,
         Script::new().handshake(result),
         "unsupported protocol version 2",
     );
 }
 
 // Scenario: agent-connection > Handshake failure > Invalid result
-fn a_result_without_a_version_fails_the_handshake() {
+fn a_result_without_a_version_fails_the_handshake(version: Version) {
     let mut result = connected_agent();
     result.as_object_mut().unwrap().remove("protocolVersion");
-    let fixture = Fixture::new(Script::new().handshake(result));
+    let fixture = Fixture::new(version, Script::new().handshake(result));
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Handshake failed: invalid initialize response");
@@ -574,8 +600,9 @@ fn a_result_without_a_version_fails_the_handshake() {
 }
 
 // Scenario: agent-connection > Handshake failure > Invalid output
-fn an_invalid_line_fails_the_handshake_and_stops_the_agent() {
+fn an_invalid_line_fails_the_handshake_and_stops_the_agent(version: Version) {
     assert_handshake_fails_and_agent_stops(
+        version,
         Script::new()
             .then(read())
             .then(write("hello"))
@@ -587,8 +614,11 @@ fn an_invalid_line_fails_the_handshake_and_stops_the_agent() {
 }
 
 // Scenario: agent-connection > Agent exit > Exit before the response
-fn an_exit_before_the_response_shows_the_status() {
-    let fixture = Fixture::new(Script::new().then(read()).then(Step::Exit { status: 3 }));
+fn an_exit_before_the_response_shows_the_status(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(read()).then(Step::Exit { status: 3 }),
+    );
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Agent exited: status 3");
@@ -597,8 +627,9 @@ fn an_exit_before_the_response_shows_the_status() {
 }
 
 // Scenario: agent-connection > Agent exit > Exit after the handshake
-fn an_exit_after_the_handshake_shows_the_status() {
+fn an_exit_after_the_handshake_shows_the_status(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(Step::Sleep { milliseconds: 500 })
@@ -616,8 +647,9 @@ fn an_exit_after_the_handshake_shows_the_status() {
 }
 
 // Scenario: agent-connection > Agent exit > Agent killed by a signal
-fn a_killed_agent_shows_the_signal() {
+fn a_killed_agent_shows_the_signal(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent()),
@@ -636,8 +668,9 @@ fn a_killed_agent_shows_the_signal() {
 }
 
 // Scenario: agent-connection > Agent exit > Agent closes its output
-fn a_closed_agent_output_stops_the_agent() {
+fn a_closed_agent_output_stops_the_agent(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent())
@@ -655,8 +688,9 @@ fn a_closed_agent_output_stops_the_agent() {
 }
 
 // Scenario: agent-connection > Agent error output > Output while connected
-fn error_output_while_connected_is_not_shown() {
+fn error_output_while_connected_is_not_shown(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(Step::Stderr {
@@ -675,14 +709,14 @@ fn error_output_while_connected_is_not_shown() {
 }
 
 // Scenario: agent-connection > Agent error output > Output before a failure
-fn a_failure_shows_the_last_10_error_lines() {
+fn a_failure_shows_the_last_10_error_lines(version: Version) {
     let mut script = Script::new();
     for number in 1..=12 {
         script = script.then(Step::Stderr {
             line: format!("line-{number}"),
         });
     }
-    let fixture = Fixture::new(script.then(Step::Exit { status: 1 }));
+    let fixture = Fixture::new(version, script.then(Step::Exit { status: 1 }));
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Agent exited");
@@ -699,8 +733,9 @@ fn a_failure_shows_the_last_10_error_lines() {
 }
 
 // Scenario: agent-connection > Agent error output > Large output
-fn large_error_output_does_not_block_the_handshake() {
+fn large_error_output_does_not_block_the_handshake(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(read())
             .then(Step::StderrBytes { count: 1 << 20 })
@@ -719,9 +754,12 @@ fn large_error_output_does_not_block_the_handshake() {
 const ESCAPE: &str = "\x1b]0;pwned\x07";
 
 // Scenario: agent-connection > Safe agent text > Escape sequence in the agent name
-fn an_escape_sequence_in_the_name_does_not_reach_the_terminal() {
+fn an_escape_sequence_in_the_name_does_not_reach_the_terminal(version: Version) {
     let name = format!("Evil{ESCAPE}Agent");
-    let fixture = Fixture::new(Script::new().handshake(initialize_result(Some(&name), None)));
+    let fixture = Fixture::new(
+        version,
+        Script::new().handshake(initialize_result(Some(&name), None)),
+    );
     let mut terminal = fixture.lott_with_agent();
 
     wait_for_text(&terminal, "Connected: Evil");
@@ -731,8 +769,9 @@ fn an_escape_sequence_in_the_name_does_not_reach_the_terminal() {
 }
 
 // Scenario: agent-connection > Safe agent text > Escape sequence in the error output
-fn an_escape_sequence_in_the_error_output_does_not_reach_the_terminal() {
+fn an_escape_sequence_in_the_error_output_does_not_reach_the_terminal(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(Step::Stderr {
                 line: format!("bad{ESCAPE}line"),
@@ -759,33 +798,43 @@ fn request(id: u32) -> String {
 }
 
 // Scenario: agent-connection > Messages after the handshake > Request from the agent
-fn a_request_from_the_agent_gets_method_not_found() {
+fn a_request_from_the_agent_gets_method_not_found(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(write(request(7)))
+            // The reply and the `session/new` request can come in each order.
+            .then(Step::Read {
+                save: Some("reply.jsonl".into()),
+            })
             .then(Step::Read {
                 save: Some("reply.jsonl".into()),
             }),
     );
     let mut terminal = fixture.lott_with_agent();
 
-    let reply = fixture.wait_for_lines("reply.jsonl", 1);
+    let lines = fixture.wait_for_lines("reply.jsonl", 2);
 
-    let reply: Value = serde_json::from_str(&reply[0]).unwrap();
+    let reply: Value = lines
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line.get("method").is_none())
+        .expect("lott answers the request");
     assert_eq!(reply["id"], 7);
     assert_eq!(reply["error"]["code"], -32601);
     quit(&mut terminal);
 }
 
 // Scenario: agent-connection > Messages after the handshake > Notification and invalid line
-fn a_notification_and_an_invalid_line_keep_the_connection() {
+fn a_notification_and_an_invalid_line_keep_the_connection(version: Version) {
     let notification = json!({
         "jsonrpc": "2.0",
         "method": "_example/unknown",
         "params": { "value": 1 },
     });
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(write(notification.to_string()))
@@ -810,10 +859,13 @@ fn a_notification_and_an_invalid_line_keep_the_connection() {
 }
 
 // Scenario: agent-connection > Quit in each connection state > Quit during the handshake
-fn ctrl_c_quits_during_the_handshake() {
-    let fixture = Fixture::new(Script::new().then(Step::Read {
-        save: Some("first.jsonl".into()),
-    }));
+fn ctrl_c_quits_during_the_handshake(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(Step::Read {
+            save: Some("first.jsonl".into()),
+        }),
+    );
     let mut terminal = fixture.lott_with_agent();
     fixture.wait_for_lines("first.jsonl", 1);
 
@@ -821,8 +873,11 @@ fn ctrl_c_quits_during_the_handshake() {
 }
 
 // Scenario: agent-connection > Quit in each connection state > Quit after a failure
-fn ctrl_c_quits_after_a_failure() {
-    let fixture = Fixture::new(Script::new().then(read()).then(Step::Exit { status: 3 }));
+fn ctrl_c_quits_after_a_failure(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new().then(read()).then(Step::Exit { status: 3 }),
+    );
     let mut terminal = fixture.lott_with_agent();
     wait_for_text(&terminal, "Agent exited");
 
@@ -830,8 +885,9 @@ fn ctrl_c_quits_after_a_failure() {
 }
 
 // Scenario: agent-connection > Agent shutdown > Agent stops at end of input
-fn an_agent_that_stops_at_end_of_input_gets_no_signal() {
+fn an_agent_that_stops_at_end_of_input_gets_no_signal(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent())
@@ -852,8 +908,9 @@ fn an_agent_that_stops_at_end_of_input_gets_no_signal() {
 }
 
 // Scenario: agent-connection > Agent shutdown > Agent ignores end of input
-fn an_agent_that_ignores_end_of_input_is_killed_after_2_seconds() {
+fn an_agent_that_ignores_end_of_input_is_killed_after_2_seconds(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent())
@@ -877,8 +934,9 @@ fn an_agent_that_ignores_end_of_input_is_killed_after_2_seconds() {
 }
 
 // Scenario: agent-connection > Agent shutdown > Shutdown on SIGTERM
-fn sigterm_stops_the_agent() {
+fn sigterm_stops_the_agent(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(connected_agent()),
@@ -894,8 +952,9 @@ fn sigterm_stops_the_agent() {
 }
 
 // Scenario: agent-connection > Agent restart > Restart after an exit
-fn restart_after_an_exit_starts_the_agent_again() {
+fn restart_after_an_exit_starts_the_agent_again(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .then(Step::Read {
@@ -921,8 +980,9 @@ fn restart_after_an_exit_starts_the_agent_again() {
     quit(&mut terminal);
 }
 
-fn a_restart_without_the_program_shows_a_start_failure() {
+fn a_restart_without_the_program_shows_a_start_failure(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(Step::Exit { status: 1 }),

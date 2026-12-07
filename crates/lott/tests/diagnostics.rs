@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal, flowing_text};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, flowing_text, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_acp::Acp;
 use lott_core::model::{Item, LocalId};
 use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State, WireTap};
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "f12_opens_protocol_log_with_initialize_row",
             f12_opens_protocol_log_with_initialize_row,
@@ -84,30 +84,22 @@ fn main() -> ExitCode {
             write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -124,6 +116,7 @@ impl Fixture {
 
     fn lott_with_env(&self, args: &[&OsStr], extra_env: &[(&str, &OsStr)]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -191,8 +184,8 @@ fn connected_agent() -> Value {
 }
 
 // Scenario: diagnostics > Protocol log view > Open with the key
-fn f12_opens_protocol_log_with_initialize_row() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn f12_opens_protocol_log_with_initialize_row(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let agent = fixture.agent();
     let mut terminal = fixture.lott(&["--".as_ref(), agent.as_os_str()]);
     wait_for_text(&terminal, "Connected");
@@ -206,8 +199,8 @@ fn f12_opens_protocol_log_with_initialize_row() {
 }
 
 // Scenario: diagnostics > Protocol log view > Agent that did not start
-fn protocol_log_shows_no_messages_when_agent_failed_to_start() {
-    let fixture = Fixture::new(Script::new());
+fn protocol_log_shows_no_messages_when_agent_failed_to_start(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     let mut terminal = fixture.lott(&["--", "no-such-program-for-lott"].map(OsStr::new));
     wait_for_text(&terminal, "Agent failed to start");
 
@@ -220,8 +213,8 @@ fn protocol_log_shows_no_messages_when_agent_failed_to_start() {
 }
 
 // Scenario: diagnostics > Log file > Lines of a handshake
-fn log_file_records_handshake_send_and_recv_lines() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn log_file_records_handshake_send_and_recv_lines(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let log_path = fixture.path("acp.jsonl");
     let agent = fixture.agent();
     let mut terminal = fixture.lott(&[
@@ -246,8 +239,9 @@ fn log_file_records_handshake_send_and_recv_lines() {
 }
 
 // Scenario: diagnostics > Log file > Invalid line and error output
-fn log_file_records_invalid_line_and_stderr_output() {
+fn log_file_records_invalid_line_and_stderr_output(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(Step::Write {
@@ -302,8 +296,8 @@ fn log_file_records_invalid_line_and_stderr_output() {
 }
 
 // Scenario: diagnostics > Path and mode of the log file > New file
-fn new_log_file_is_created_with_mode_0600() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn new_log_file_is_created_with_mode_0600(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let log_path = fixture.path("new.jsonl");
     assert!(!log_path.exists());
     let agent = fixture.agent();
@@ -323,8 +317,8 @@ fn new_log_file_is_created_with_mode_0600() {
 }
 
 // Scenario: diagnostics > Path and mode of the log file > File that exists
-fn existing_log_file_keeps_prior_lines_and_mode_and_appends() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn existing_log_file_keeps_prior_lines_and_mode_and_appends(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let log_path = fixture.path("existing.jsonl");
     std::fs::write(&log_path, "{\"prior\":1}\n{\"prior\":2}\n{\"prior\":3}\n").unwrap();
     std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -353,8 +347,8 @@ fn existing_log_file_keeps_prior_lines_and_mode_and_appends() {
 }
 
 // Scenario: diagnostics > Path and mode of the log file > No log file
-fn no_log_file_is_created_when_not_configured() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn no_log_file_is_created_when_not_configured(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let agent = fixture.agent();
     let mut terminal = fixture.lott(&["--".as_ref(), agent.as_os_str()]);
     wait_for_text(&terminal, "Connected");
@@ -370,8 +364,8 @@ fn no_log_file_is_created_when_not_configured() {
 }
 
 // Scenario: diagnostics > Fault of the log file > Directory that does not exist
-fn missing_log_directory_still_completes_handshake_and_shows_note() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn missing_log_directory_still_completes_handshake_and_shows_note(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let bad_log = fixture.path("no/such/dir/acp.jsonl");
     let agent = fixture.agent();
     let mut terminal = fixture.lott(&[
@@ -392,7 +386,7 @@ fn missing_log_directory_still_completes_handshake_and_shows_note() {
 }
 
 // Scenario: diagnostics > Secrets in the diagnostics > Environment of a terminal auth method
-fn terminal_auth_env_secret_is_redacted_in_log_file_and_view() {
+fn terminal_auth_env_secret_is_redacted_in_log_file_and_view(version: Version) {
     let mut result = connected_agent();
     result["authMethods"] = json!([{
         "id": "term",
@@ -401,7 +395,7 @@ fn terminal_auth_env_secret_is_redacted_in_log_file_and_view() {
         "args": ["login"],
         "env": { "TOKEN": "s3cret" }
     }]);
-    let fixture = Fixture::new(Script::new().handshake(result));
+    let fixture = Fixture::new(version, Script::new().handshake(result));
     let log_path = fixture.path("secret.jsonl");
     let agent = fixture.agent();
     let mut terminal = fixture.lott(&[
@@ -423,7 +417,13 @@ fn terminal_auth_env_secret_is_redacted_in_log_file_and_view() {
     terminal.press(b"g");
     terminal.press(b"j");
     terminal.press(b"\r");
-    wait_for_text(&terminal, r#""TOKEN": "***""#);
+    // A v2 auth method has its `env` as a list of `name` and `value` (acp-v2,
+    // Auth of version 2).
+    let secret = match version {
+        Version::V1 => r#""TOKEN": "***""#,
+        Version::V2 => r#""value": "***""#,
+    };
+    wait_for_text(&terminal, secret);
     assert!(!terminal.screen().contents().contains("s3cret"));
 
     terminal.press(b"q");
@@ -431,8 +431,8 @@ fn terminal_auth_env_secret_is_redacted_in_log_file_and_view() {
 }
 
 // Scenario: diagnostics > Copy from the log > Copy a message
-fn copy_message_writes_pretty_json_to_clipboard_and_shows_footer() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn copy_message_writes_pretty_json_to_clipboard_and_shows_footer(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let (clipboard_path, path_env) = fixture.install_fake_pbcopy();
     let agent = fixture.agent();
     let mut terminal = fixture.lott_with_env(
@@ -455,19 +455,22 @@ fn copy_message_writes_pretty_json_to_clipboard_and_shows_footer() {
     let copied = std::fs::read_to_string(&clipboard_path).expect("clipboard file written");
     let parsed: Value = serde_json::from_str(&copied).expect("copied text is valid JSON");
     assert_eq!(parsed["method"], "initialize");
-    assert_eq!(parsed["params"]["protocolVersion"], 1);
+    let number = protocol_number(version);
+    assert_eq!(parsed["params"]["protocolVersion"], number);
     assert!(
         copied.contains("\n  \"method\": \"initialize\""),
         "{copied}"
     );
-    assert!(copied.contains("\n    \"protocolVersion\": 1"), "{copied}");
+    let line = format!("\n    \"protocolVersion\": {number}");
+    assert!(copied.contains(&line), "{copied}");
 
     terminal.press(b"q");
     assert_eq!(quit(&mut terminal), 0);
 }
 
-fn copy_error_output_line_writes_line_to_clipboard_and_shows_footer() {
+fn copy_error_output_line_writes_line_to_clipboard_and_shows_footer(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(connected_agent())
             .then(Step::Stderr {
@@ -500,8 +503,8 @@ fn copy_error_output_line_writes_line_to_clipboard_and_shows_footer() {
     assert_eq!(quit(&mut terminal), 0);
 }
 
-fn copy_message_over_ssh_writes_osc52_sequence_to_terminal() {
-    let fixture = Fixture::new(Script::new().handshake(connected_agent()));
+fn copy_message_over_ssh_writes_osc52_sequence_to_terminal(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
     let agent = fixture.agent();
     let mut terminal = fixture.lott_with_env(
         &[OsStr::new("--"), agent.as_os_str()],
@@ -528,10 +531,19 @@ fn copy_message_over_ssh_writes_osc52_sequence_to_terminal() {
     let decoded = decode_base64(&output[start..end]);
     let text = String::from_utf8(decoded).expect("valid UTF-8 payload");
     assert!(text.contains("\n  \"method\": \"initialize\""), "{text}");
-    assert!(text.contains("\n    \"protocolVersion\": 1"), "{text}");
+    let line = format!("\n    \"protocolVersion\": {}", protocol_number(version));
+    assert!(text.contains(&line), "{text}");
 
     terminal.press(b"q");
     assert_eq!(quit(&mut terminal), 0);
+}
+
+/// The number of `protocolVersion` in the `initialize` request of `version`.
+fn protocol_number(version: Version) -> u64 {
+    match version {
+        Version::V1 => 1,
+        Version::V2 => 2,
+    }
 }
 
 fn decode_base64(input: &str) -> Vec<u8> {
@@ -583,7 +595,7 @@ impl Write for FailAfter {
 }
 
 // Scenario: diagnostics > Fault of the log file > Write fault during the run
-fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
+fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications(version: Version) {
     let mut script = Script::new()
         .handshake(connected_agent())
         .then(Step::Read { save: None }) // session/new
@@ -599,7 +611,7 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
             line: notification(&format!("_vendor/after_fault_{i}"), json!({})),
         });
     }
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
 
     // Allow the first 4 wire writes (initialize req/resp, session/new req/resp),
     // then fail on the next write during the run.

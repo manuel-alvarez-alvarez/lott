@@ -1294,8 +1294,16 @@ impl State {
                     self.drain_ready_queue(id);
                 }
                 if let Some((id, stop_reason)) = turn_end {
-                    self.notify_turn_end(&id, stop_reason.as_ref());
-                    self.after_turn_end(id, stop_reason);
+                    // An end that sends a queued prompt raises no event.
+                    let queued = self.sessions.get(&id).map_or(0, |s| s.queue.len());
+                    self.after_turn_end(id.clone(), stop_reason.clone());
+                    let sent = self
+                        .sessions
+                        .get(&id)
+                        .is_some_and(|s| s.queue.len() < queued);
+                    if !sent {
+                        self.notify_turn_end(&id, stop_reason.as_ref());
+                    }
                 }
                 if let Some(id) = steering_reply {
                     self.after_steering_reply(id);
@@ -4102,10 +4110,8 @@ impl State {
         }
     }
 
-    /// Do the first step of the cancel table that applies.
-    ///
-    /// The rows of the `!` command, the shell mode and the turn come with
-    /// the tasks of `shell-commands` and `prompt-turn`.
+    /// Do the first step of the cancel table that applies. Only the last
+    /// step, the quit hint, arms the second `Ctrl+C`.
     fn cancel_or_quit(&mut self, armed: Option<Instant>, now: Instant) {
         if armed.is_some_and(|armed| now.saturating_duration_since(armed) < SECOND_CTRL_C) {
             self.quit();
@@ -4137,7 +4143,14 @@ impl State {
         }
         let shell = self.composer().shell_mode();
         if self.composer().is_empty() && !shell {
-            self.quit_armed = Some(now);
+            let busy = self
+                .visible()
+                .is_some_and(|s| !s.is_starting() && s.activity() != Activity::Idle);
+            if busy {
+                self.interrupt_turn();
+            } else {
+                self.quit_armed = Some(now);
+            }
         } else if shell {
             let text = self.composer().entry_text();
             self.add_history_of_kind(composer::KIND_SHELL, &text);

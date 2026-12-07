@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal, flowing_text};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, flowing_text, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result,
     initialize_result_with_auth, permission_request, request, session_info_update,
@@ -37,7 +37,8 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    // Each test starts the fake agent. It runs in ACP v1 and in ACP v2.
+    let tests: &[VersionTest] = &[
         (
             "the_end_of_a_turn_sends_one_notification",
             the_end_of_a_turn_sends_one_notification,
@@ -200,10 +201,6 @@ fn main() -> ExitCode {
             a_wrapped_line_is_one_line_in_the_copy,
         ),
         (
-            "a_diff_copies_without_line_numbers",
-            a_diff_copies_without_line_numbers,
-        ),
-        (
             "mouse_modes_follow_the_setting",
             mouse_modes_follow_the_setting,
         ),
@@ -224,14 +221,14 @@ fn main() -> ExitCode {
             nothing_to_undo_when_the_features_are_off,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
+    // These tests run only in ACP v1. Each test tells the reason.
+    let v1_only: &[VersionTest] = &[(
+        "a_diff_copies_without_line_numbers",
+        a_diff_copies_without_line_numbers,
+    )];
+    let trials = in_both_versions(tests)
+        .into_iter()
+        .chain(in_v1_only(v1_only))
         .collect();
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
@@ -240,6 +237,7 @@ fn main() -> ExitCode {
 /// a configuration file.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 /// The way to start `lott` in a test.
@@ -260,17 +258,17 @@ impl Default for Start<'_> {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(version: Version) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     /// A fixture with the script `script`.
-    fn with(script: Script) -> Self {
-        let fixture = Fixture::new();
+    fn with(version: Version, script: Script) -> Self {
+        let fixture = Fixture::new(version);
         fixture.script(script);
         fixture
     }
@@ -313,6 +311,7 @@ impl Fixture {
             agent.as_os_str(),
         ];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -377,13 +376,20 @@ fn wait_for_output_after(terminal: &Terminal, mark: usize, bytes: &str) {
     });
 }
 
+/// Quit `lott`. In a busy session, `Ctrl+C` closes a dialog and interrupts
+/// the turn, so `/quit` then asks to quit, and `y` confirms.
 fn quit(terminal: &mut Terminal) {
     terminal.press(QUIT);
     let start = Instant::now();
+    let mut asked = false;
     while terminal.is_running() && start.elapsed() < Duration::from_secs(10) {
         if terminal.screen().contents().contains("Quit? Sessions that") {
             terminal.press(b"y");
             break;
+        }
+        if !asked && start.elapsed() > Duration::from_millis(500) {
+            terminal.press(b"/quit\r");
+            asked = true;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -414,20 +420,34 @@ fn send_prompt(terminal: &mut Terminal, ready: &str) {
 
 /// Run one turn of the title `title` to its end, and return what the
 /// terminal got from the moment that the turn runs.
-fn turn_output(title: &str, start: &Start, focus: &[u8], ending: fn(Script) -> Script) -> String {
+fn turn_output(
+    version: Version,
+    title: &str,
+    start: &Start,
+    focus: &[u8],
+    ending: fn(Script) -> Script,
+) -> String {
     let shown: String = title.chars().take(100).collect();
-    turn_output_when(title, &format!("{shown} · lott"), start, focus, ending)
+    turn_output_when(
+        version,
+        title,
+        &format!("{shown} · lott"),
+        start,
+        focus,
+        ending,
+    )
 }
 
 /// As [`turn_output`], and send the prompt when `ready` is on the terminal.
 fn turn_output_when(
+    version: Version,
     title: &str,
     ready: &str,
     start: &Start,
     focus: &[u8],
     ending: fn(Script) -> Script,
 ) -> String {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(version);
     fixture.script(ending(turn_script(&fixture, title)));
     let mut terminal = fixture.lott(start);
     if !focus.is_empty() {
@@ -455,12 +475,12 @@ fn end_turn(script: Script) -> Script {
 const OSC9: &str = "[notifications]\nmethod = \"osc9\"\nwhen = \"always\"\n";
 
 // Scenario: terminal-integration > Time of a notification > Terminal lost the focus
-fn the_end_of_a_turn_sends_one_notification() {
+fn the_end_of_a_turn_sends_one_notification(version: Version) {
     let start = Start {
         config: "[notifications]\nmethod = \"osc9\"\nwhen = \"unfocused\"\n",
         ..Start::default()
     };
-    let output = turn_output("Port race", &start, FOCUS_OUT, end_turn);
+    let output = turn_output(version, "Port race", &start, FOCUS_OUT, end_turn);
     assert_eq!(
         osc9_notifications(&output),
         ["Port race: done"],
@@ -472,16 +492,16 @@ fn the_end_of_a_turn_sends_one_notification() {
 /// a turn that ends, a permission request, a question, a turn that fails,
 /// and the exit of the agent.
 // Scenario: terminal-integration > Notification events > Event table
-fn the_event_table_has_each_row() {
-    the_end_of_a_turn_sends_one_notification();
-    a_permission_request_sends_needs_you();
-    a_question_sends_needs_you();
-    an_error_sends_error_and_not_done();
-    the_exit_of_the_agent_sends_error();
+fn the_event_table_has_each_row(version: Version) {
+    the_end_of_a_turn_sends_one_notification(version);
+    a_permission_request_sends_needs_you(version);
+    a_question_sends_needs_you(version);
+    an_error_sends_error_and_not_done(version);
+    the_exit_of_the_agent_sends_error(version);
 }
 
-fn a_question_sends_needs_you() {
-    let fixture = Fixture::new();
+fn a_question_sends_needs_you(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -513,8 +533,8 @@ fn a_question_sends_needs_you() {
     wait_for_output(&terminal, "\x1b]9;Port race: needs you\x1b\\");
 }
 
-fn a_permission_request_sends_needs_you() {
-    let fixture = Fixture::new();
+fn a_permission_request_sends_needs_you(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -551,8 +571,9 @@ fn send_prompt_without_wait(terminal: &mut Terminal, ready: &str) {
     terminal.press(ENTER);
 }
 
-fn an_error_sends_error_and_not_done() {
+fn an_error_sends_error_and_not_done(version: Version) {
     let output = turn_output(
+        version,
         "Port race",
         &Start {
             config: OSC9,
@@ -568,8 +589,8 @@ fn an_error_sends_error_and_not_done() {
     assert!(!output.contains("Port race: done"), "{output:?}");
 }
 
-fn the_exit_of_the_agent_sends_error() {
-    let fixture = Fixture::new();
+fn the_exit_of_the_agent_sends_error(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -591,8 +612,9 @@ fn the_exit_of_the_agent_sends_error() {
 }
 
 // Scenario: terminal-integration > Notification events > Event that is off
-fn an_event_that_is_off_sends_nothing() {
+fn an_event_that_is_off_sends_nothing(version: Version) {
     let output = turn_output(
+        version,
         "Port race",
         &Start {
             config: "[notifications]\nmethod = \"osc9\"\nwhen = \"always\"\nevents = [\"needs_you\"]\n",
@@ -605,8 +627,8 @@ fn an_event_that_is_off_sends_nothing() {
 }
 
 // Scenario: terminal-integration > Notification events > Interrupt by the user
-fn an_interrupt_by_the_user_sends_nothing() {
-    let fixture = Fixture::new();
+fn an_interrupt_by_the_user_sends_nothing(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -633,19 +655,19 @@ fn an_interrupt_by_the_user_sends_nothing() {
 
 // Scenario: terminal-integration > Time of a notification > Terminal has the focus
 // Scenario: terminal-integration > Time of a notification > Terminal without focus reports
-fn unfocused_notifications_follow_the_focus_reports() {
+fn unfocused_notifications_follow_the_focus_reports(version: Version) {
     let start = Start {
         config: "[notifications]\nmethod = \"osc9\"\nwhen = \"unfocused\"\n",
         ..Start::default()
     };
-    let focused = turn_output("Port race", &start, b"\x1b[O\x1b[I", end_turn);
+    let focused = turn_output(version, "Port race", &start, b"\x1b[O\x1b[I", end_turn);
     assert!(osc9_notifications(&focused).is_empty(), "{focused:?}");
-    let silent = turn_output("Port race", &start, &[], end_turn);
+    let silent = turn_output(version, "Port race", &start, &[], end_turn);
     assert!(osc9_notifications(&silent).is_empty(), "{silent:?}");
 }
 
 // Scenario: terminal-integration > Notification methods > Method table
-fn each_method_has_its_bytes() {
+fn each_method_has_its_bytes(version: Version) {
     for (method, bytes) in [
         ("osc9", Some("\x1b]9;Port race: done\x1b\\")),
         ("osc777", Some("\x1b]777;notify;lott;Port race: done\x1b\\")),
@@ -656,7 +678,7 @@ fn each_method_has_its_bytes() {
             config: &format!("[notifications]\nmethod = \"{method}\"\nwhen = \"always\"\n"),
             ..Start::default()
         };
-        let output = turn_output("Port race", &start, &[], end_turn);
+        let output = turn_output(version, "Port race", &start, &[], end_turn);
         match bytes {
             Some(bytes) => assert!(output.contains(bytes), "{method}: {output:?}"),
             None => assert!(
@@ -670,7 +692,7 @@ fn each_method_has_its_bytes() {
 }
 
 // Scenario: terminal-integration > Automatic notification method > Automatic method table
-fn the_automatic_method_follows_term_program() {
+fn the_automatic_method_follows_term_program(version: Version) {
     for (program, bytes) in [
         (Some("iTerm.app"), "\x1b]9;Port race: done\x1b\\"),
         (Some("ghostty"), "\x1b]9;Port race: done\x1b\\"),
@@ -688,7 +710,7 @@ fn the_automatic_method_follows_term_program() {
             env: &env,
             ..Start::default()
         };
-        let output = turn_output("Port race", &start, &[], end_turn);
+        let output = turn_output(version, "Port race", &start, &[], end_turn);
         assert!(output.contains(bytes), "{program:?}: {output:?}");
         if bytes != "\x07" {
             assert!(!output.contains('\x07'), "{program:?}: {output:?}");
@@ -714,8 +736,9 @@ fn notification_body(output: &str) -> String {
 
 // Scenario: terminal-integration > Notification text > Long title
 // Scenario: terminal-integration > Notification text > Title with a field separator
-fn the_message_has_100_characters_and_no_separator() {
+fn the_message_has_100_characters_and_no_separator(version: Version) {
     let output = turn_output(
+        version,
         &"x".repeat(300),
         &Start {
             config: OSC9,
@@ -730,6 +753,7 @@ fn the_message_has_100_characters_and_no_separator() {
         "{output:?}"
     );
     let output = turn_output(
+        version,
         "4;3",
         &Start {
             config: OSC9,
@@ -742,8 +766,9 @@ fn the_message_has_100_characters_and_no_separator() {
 }
 
 // Scenario: terminal-integration > Notification text > Title with an escape character
-fn a_title_with_an_escape_character_is_safe() {
+fn a_title_with_an_escape_character_is_safe(version: Version) {
     let output = turn_output_when(
+        version,
         "a\u{1b}b",
         "b · lott",
         &Start {
@@ -766,8 +791,8 @@ fn silent_agent() -> Script {
 
 // Scenario: terminal-integration > Terminal title > Title at the start
 // Scenario: terminal-integration > Terminal title > Title at the exit
-fn the_title_is_saved_set_and_restored() {
-    let fixture = Fixture::with(silent_agent());
+fn the_title_is_saved_set_and_restored(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
     let mut terminal = fixture.lott(&Start::default());
     let output = terminal.output();
     let save = output.find(SAVE_TITLE).expect("the title is saved");
@@ -784,8 +809,8 @@ fn the_title_is_saved_set_and_restored() {
 }
 
 // Scenario: terminal-integration > Terminal title > Title off
-fn title_off_writes_no_title() {
-    let fixture = Fixture::with(silent_agent());
+fn title_off_writes_no_title(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\ntitle = false\n",
         ..Start::default()
@@ -801,8 +826,8 @@ fn title_off_writes_no_title() {
 // Scenario: terminal-integration > Text of the terminal title > Title follows the session
 // Scenario: terminal-integration > Text of the terminal title > Title follows the visible session
 // Scenario: terminal-integration > Text of the terminal title > Escape character in a title
-fn the_title_follows_the_session() {
-    let fixture = Fixture::new();
+fn the_title_follows_the_session(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -832,6 +857,7 @@ fn the_title_follows_the_session() {
     quit(&mut terminal);
 
     let fixture = Fixture::with(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -850,8 +876,8 @@ fn the_title_follows_the_session() {
 }
 
 // Scenario: terminal-integration > Sequences inside tmux > Title inside tmux
-fn the_title_is_not_wrapped_inside_tmux() {
-    let fixture = Fixture::with(silent_agent());
+fn the_title_is_not_wrapped_inside_tmux(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
     let mut terminal = fixture.lott(&Start {
         env: &[("TMUX", "/tmp/tmux-1/default,1,0")],
         ..Start::default()
@@ -864,8 +890,9 @@ fn the_title_is_not_wrapped_inside_tmux() {
 }
 
 // Scenario: terminal-integration > Sequences inside tmux > Notification inside tmux
-fn a_notification_inside_tmux_is_wrapped() {
+fn a_notification_inside_tmux_is_wrapped(version: Version) {
     let output = turn_output(
+        version,
         "a",
         &Start {
             config: OSC9,
@@ -885,8 +912,9 @@ const PROGRESS_ON: &str = "\x1b]9;4;3\x1b\\";
 const PROGRESS_OFF: &str = "\x1b]9;4;0\x1b\\";
 
 // Scenario: terminal-integration > Progress report > Turn of 25 seconds
-fn progress_repeats_each_10_seconds() {
+fn progress_repeats_each_10_seconds(version: Version) {
     let fixture = Fixture::with(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -914,8 +942,9 @@ fn progress_repeats_each_10_seconds() {
 }
 
 // Scenario: terminal-integration > Progress report > Progress off
-fn progress_off_writes_nothing() {
+fn progress_off_writes_nothing(version: Version) {
     let output = turn_output(
+        version,
         "Port race",
         &Start {
             config: "[terminal]\nprogress = false\n",
@@ -928,8 +957,8 @@ fn progress_off_writes_nothing() {
 }
 
 // Scenario: terminal-integration > Progress report > Two sessions
-fn two_running_sessions_keep_the_progress() {
-    let fixture = Fixture::new();
+fn two_running_sessions_keep_the_progress(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -968,10 +997,10 @@ fn program_status(pairs: &str) -> String {
 
 // Scenario: terminal-integration > Program status > Program status table
 // Scenario: terminal-integration > Program status > Clear at the exit
-fn the_program_status_follows_the_state() {
+fn the_program_status_follows_the_state(version: Version) {
     // The rows `question` and `auth` of the table.
-    a_question_and_a_login_block_the_program_status();
-    let fixture = Fixture::new();
+    a_question_and_a_login_block_the_program_status(version);
+    let fixture = Fixture::new(version);
     let go = fixture.go();
     fixture.script(
         Script::new()
@@ -1004,16 +1033,7 @@ fn the_program_status_follows_the_state() {
     fixture.touch_go();
     wait_for_output(&terminal, &program_status("state=blocked:kind=permission"));
     let mark = terminal.mark();
-    terminal.press(QUIT);
-    let start = Instant::now();
-    while terminal.is_running() && start.elapsed() < Duration::from_secs(10) {
-        if terminal.screen().contents().contains("Quit? Sessions that") {
-            terminal.press(b"y");
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    terminal.wait_for_exit();
+    quit(&mut terminal);
     let restore = terminal.output_since(mark);
     assert!(
         restore.contains("\x1b]7501;state=clear:app=lott\x1b\\"),
@@ -1021,8 +1041,8 @@ fn the_program_status_follows_the_state() {
     );
 }
 
-fn a_question_and_a_login_block_the_program_status() {
-    let fixture = Fixture::new();
+fn a_question_and_a_login_block_the_program_status(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -1052,6 +1072,7 @@ fn a_question_and_a_login_block_the_program_status() {
     drop(terminal);
 
     let fixture = Fixture::with(
+        version,
         Script::new()
             .then(Step::Read { save: None })
             .then(Step::Respond {
@@ -1073,8 +1094,8 @@ fn a_question_and_a_login_block_the_program_status() {
 }
 
 // Scenario: terminal-integration > Program status > Blocked wins over working
-fn blocked_wins_over_working() {
-    let fixture = Fixture::new();
+fn blocked_wins_over_working(version: Version) {
+    let fixture = Fixture::new(version);
     fixture.script(
         Script::new()
             .handshake(agent())
@@ -1107,10 +1128,11 @@ fn blocked_wins_over_working() {
 
 // Scenario: terminal-integration > No program status without support > Terminal without the protocol
 // Scenario: terminal-integration > No program status without support > Setting is off
-fn no_program_status_without_support_or_with_the_setting_off() {
-    let output = turn_output("Port race", &Start::default(), &[], end_turn);
+fn no_program_status_without_support_or_with_the_setting_off(version: Version) {
+    let output = turn_output(version, "Port race", &Start::default(), &[], end_turn);
     assert!(!output.contains("\x1b]7501;state="), "{output:?}");
     let output = turn_output(
+        version,
         "Port race",
         &Start {
             config: "[terminal]\nprogram_status = false\n",
@@ -1124,8 +1146,8 @@ fn no_program_status_without_support_or_with_the_setting_off() {
 }
 
 // Scenario: terminal-integration > Restore of each terminal feature > Nothing to undo
-fn nothing_to_undo_when_the_features_are_off() {
-    let fixture = Fixture::with(silent_agent());
+fn nothing_to_undo_when_the_features_are_off(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
     let mut terminal = fixture.lott(&Start {
         config: "[ui]\nmouse = \"off\"\n[terminal]\ntitle = false\n",
         ..Start::default()
@@ -1144,8 +1166,9 @@ fn nothing_to_undo_when_the_features_are_off() {
 const COPY_LAST: &[u8] = b"\x1bc";
 
 /// A fixture whose agent has said `text` in the session `s1`.
-fn agent_said(text: &str) -> Fixture {
+fn agent_said(version: Version, text: &str) -> Fixture {
     Fixture::with(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1166,8 +1189,8 @@ fn wait_for_file(terminal: &Terminal, path: &std::path::Path, text: &str) {
 const OSC52: &str = "\x1b]52;c;";
 
 // Scenario: terminal-integration > Clipboard path > Automatic path over SSH
-fn the_automatic_clipboard_path_over_ssh_is_the_terminal() {
-    let fixture = agent_said("hi");
+fn the_automatic_clipboard_path_over_ssh_is_the_terminal(version: Version) {
+    let fixture = agent_said(version, "hi");
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start {
         env: &[("SSH_TTY", "/dev/pts/3")],
@@ -1182,8 +1205,8 @@ fn the_automatic_clipboard_path_over_ssh_is_the_terminal() {
 }
 
 // Scenario: terminal-integration > Clipboard path > Automatic path on a local system
-fn the_automatic_clipboard_path_on_a_local_system_is_the_program() {
-    let fixture = agent_said("hi");
+fn the_automatic_clipboard_path_on_a_local_system_is_the_program(version: Version) {
+    let fixture = agent_said(version, "hi");
     let wl_copy = fixture.install_clipboard_program("wl-copy", 0);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
@@ -1195,8 +1218,8 @@ fn the_automatic_clipboard_path_on_a_local_system_is_the_program() {
 }
 
 // Scenario: terminal-integration > Clipboard program > Second program of the list
-fn the_clipboard_program_is_the_first_of_the_list() {
-    let fixture = agent_said("hi");
+fn the_clipboard_program_is_the_first_of_the_list(version: Version) {
+    let fixture = agent_said(version, "hi");
     let wl_copy = fixture.install_clipboard_program("wl-copy", 0);
     let xclip = fixture.install_clipboard_program("xclip", 0);
     let mut terminal = fixture.lott(&Start {
@@ -1211,8 +1234,8 @@ fn the_clipboard_program_is_the_first_of_the_list() {
 }
 
 // Scenario: terminal-integration > Clipboard program > No program
-fn native_without_a_program_shows_a_message() {
-    let fixture = agent_said("hi");
+fn native_without_a_program_shows_a_message(version: Version) {
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\nclipboard = \"native\"\n",
         ..Start::default()
@@ -1224,8 +1247,8 @@ fn native_without_a_program_shows_a_message() {
 }
 
 // Scenario: terminal-integration > Terminal clipboard > Short text
-fn the_terminal_clipboard_gets_base64_in_an_osc_52_sequence() {
-    let fixture = agent_said("hi");
+fn the_terminal_clipboard_gets_base64_in_an_osc_52_sequence(version: Version) {
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\nclipboard = \"osc52\"\n",
         ..Start::default()
@@ -1237,8 +1260,8 @@ fn the_terminal_clipboard_gets_base64_in_an_osc_52_sequence() {
 }
 
 // Scenario: terminal-integration > Terminal clipboard > Text over the limit
-fn a_text_over_the_limit_is_not_written() {
-    let fixture = agent_said(&"a".repeat(100_001));
+fn a_text_over_the_limit_is_not_written(version: Version) {
+    let fixture = agent_said(version, &"a".repeat(100_001));
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\nclipboard = \"osc52\"\n",
         ..Start::default()
@@ -1254,8 +1277,8 @@ fn a_text_over_the_limit_is_not_written() {
 }
 
 // Scenario: terminal-integration > Message after a copy > Copy text of a different capability
-fn the_message_after_a_copy_names_the_path() {
-    let fixture = agent_said("hi");
+fn the_message_after_a_copy_names_the_path(version: Version) {
+    let fixture = agent_said(version, "hi");
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
@@ -1270,8 +1293,8 @@ fn the_message_after_a_copy_names_the_path() {
 }
 
 // Scenario: terminal-integration > Message after a copy > Failed write
-fn a_failed_clipboard_program_shows_no_copied_message() {
-    let fixture = agent_said("hi");
+fn a_failed_clipboard_program_shows_no_copied_message(version: Version) {
+    let fixture = agent_said(version, "hi");
     fixture.install_clipboard_program("pbcopy", 1);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
@@ -1282,8 +1305,8 @@ fn a_failed_clipboard_program_shows_no_copied_message() {
 }
 
 // Scenario: terminal-integration > No text from the clipboard > No clipboard query
-fn lott_never_queries_the_clipboard() {
-    let fixture = agent_said("hi");
+fn lott_never_queries_the_clipboard(version: Version) {
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\nclipboard = \"osc52\"\n",
         ..Start::default()
@@ -1314,15 +1337,15 @@ fn wheel_up(column: u16, row: u16) -> Vec<u8> {
 }
 
 /// An agent message of 50 paragraphs: 99 rows with the blank rows between.
-fn long_message() -> Fixture {
+fn long_message(version: Version) -> Fixture {
     let paragraphs: Vec<String> = (0..50).map(|n| format!("line {n:03}")).collect();
-    agent_said(&paragraphs.join("\n\n"))
+    agent_said(version, &paragraphs.join("\n\n"))
 }
 
 // Scenario: terminal-integration > Mouse wheel > Wheel over the transcript
 // Scenario: terminal-integration > Mouse wheel > Wheel over the footer
-fn the_wheel_scrolls_the_transcript_by_3_rows() {
-    let fixture = long_message();
+fn the_wheel_scrolls_the_transcript_by_3_rows(version: Version) {
+    let fixture = long_message(version);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "line 049");
     let before = rows(&terminal);
@@ -1339,9 +1362,9 @@ fn the_wheel_scrolls_the_transcript_by_3_rows() {
 
 /// A click on a cell of the text of the composer moves the caret with
 /// `ui.mouse = "on"` and does nothing with `wheel`.
-fn a_click_moves_the_caret_only_with_the_on_setting() {
+fn a_click_moves_the_caret_only_with_the_on_setting(version: Version) {
     for (mouse, expected) in [("on", "aXbc"), ("wheel", "abcX")] {
-        let fixture = agent_said("hi");
+        let fixture = agent_said(version, "hi");
         let mut terminal = fixture.lott(&Start {
             config: &format!("[ui]\nmouse = \"{mouse}\"\n"),
             ..Start::default()
@@ -1362,12 +1385,12 @@ fn a_click_moves_the_caret_only_with_the_on_setting() {
 
 /// The setting `on` asks for button, drag and wheel events, and `wheel` asks
 /// for button and wheel events. The restore undoes what `lott` asked for.
-fn mouse_modes_follow_the_setting() {
+fn mouse_modes_follow_the_setting(version: Version) {
     for (mouse, on, off) in [
         ("on", "\x1b[?1002h", "\x1b[?1000h"),
         ("wheel", "\x1b[?1000h", "\x1b[?1002h"),
     ] {
-        let fixture = Fixture::with(silent_agent());
+        let fixture = Fixture::with(version, silent_agent());
         let mut terminal = fixture.lott(&Start {
             config: &format!("[ui]\nmouse = \"{mouse}\"\n"),
             ..Start::default()
@@ -1387,9 +1410,9 @@ fn mouse_modes_follow_the_setting() {
 
 // Scenario: terminal-integration > Selection with the terminal > Hint in the help
 // Scenario: terminal-integration > Selection with the terminal > No hint with the mouse off
-fn the_help_hints_at_the_selection_with_the_terminal() {
+fn the_help_hints_at_the_selection_with_the_terminal(version: Version) {
     for (mouse, hint) in [("on", true), ("off", false)] {
-        let fixture = Fixture::with(silent_agent());
+        let fixture = Fixture::with(version, silent_agent());
         let mut terminal = fixture.lott(&Start {
             config: &format!("[ui]\nmouse = \"{mouse}\"\n"),
             ..Start::default()
@@ -1405,8 +1428,8 @@ fn the_help_hints_at_the_selection_with_the_terminal() {
 }
 
 // Scenario: terminal-integration > Terminal for a different program > External editor
-fn the_terminal_goes_to_the_editor_and_comes_back() {
-    let fixture = Fixture::with(silent_agent());
+fn the_terminal_goes_to_the_editor_and_comes_back(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
     let editor = fixture.path("bin/editor");
     let started = fixture.path("started");
     let release = fixture.path("release");
@@ -1446,8 +1469,8 @@ const LINK_OPEN: &str = "\x1b]8;id=";
 const LINK_CLOSE: &str = "\x1b]8;;\x1b\\";
 
 // Scenario: terminal-integration > Hyperlinks > Link in an agent message
-fn a_link_is_an_osc_8_hyperlink_with_the_setting_on() {
-    let fixture = agent_said("See [docs](https://example.com/docs) now");
+fn a_link_is_an_osc_8_hyperlink_with_the_setting_on(version: Version) {
+    let fixture = agent_said(version, "See [docs](https://example.com/docs) now");
     let mut terminal = fixture.lott(&Start {
         config: "[ui]\nhyperlinks = \"on\"\n",
         ..Start::default()
@@ -1475,8 +1498,8 @@ fn a_link_is_an_osc_8_hyperlink_with_the_setting_on() {
 
 // Scenario: terminal-integration > Hyperlinks > Automatic value with a silent terminal
 // Scenario: terminal-integration > Hyperlinks > Automatic value with an answer
-fn the_automatic_value_follows_the_probe_answers() {
-    let fixture = agent_said("See [docs](https://example.com/docs) now");
+fn the_automatic_value_follows_the_probe_answers(version: Version) {
+    let fixture = agent_said(version, "See [docs](https://example.com/docs) now");
     let mut terminal = fixture.lott(&Start {
         config: "[ui]\nhyperlinks = \"auto\"\n",
         answers: &[],
@@ -1496,9 +1519,9 @@ fn the_automatic_value_follows_the_probe_answers() {
 }
 
 // Scenario: terminal-integration > Hyperlink on more than one row > Wrapped link
-fn a_wrapped_link_has_the_same_id_on_each_row() {
+fn a_wrapped_link_has_the_same_id_on_each_row(version: Version) {
     let label = vec!["word"; 30].join(" ");
-    let fixture = agent_said(&format!("[{label}](https://example.com/docs) end"));
+    let fixture = agent_said(version, &format!("[{label}](https://example.com/docs) end"));
     let mut terminal = fixture.lott(&Start {
         config: "[ui]\nhyperlinks = \"on\"\n",
         ..Start::default()
@@ -1552,8 +1575,8 @@ fn column_of(terminal: &Terminal, row: u16, text: &str) -> u16 {
 }
 
 // Scenario: terminal-integration > Mouse setting > Mouse off
-fn mouse_off_asks_for_no_events_and_ignores_them() {
-    let fixture = agent_said("hi");
+fn mouse_off_asks_for_no_events_and_ignores_them(version: Version) {
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start {
         config: "[ui]\nmouse = \"off\"\n",
         ..Start::default()
@@ -1575,8 +1598,9 @@ fn mouse_off_asks_for_no_events_and_ignores_them() {
 }
 
 /// An agent with a tool call whose content is the lines of a diff.
-fn tool_call_with_diff() -> Fixture {
+fn tool_call_with_diff(version: Version) -> Fixture {
     Fixture::with(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1598,16 +1622,43 @@ fn tool_call_with_diff() -> Fixture {
     )
 }
 
+/// A completed tool call with a text of four lines. The compact row hides the
+/// text, and the open item shows it. The message `Ready.` follows the text. The text has the same form in v1 and v2.
+fn tool_call_with_text(version: Version) -> Fixture {
+    Fixture::with(
+        version,
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .tool_call("s1", "t1", "Edit a.txt", "completed")
+            .tool_call_update(
+                "s1",
+                "t1",
+                json!({
+                    "content": [{
+                        "type": "content",
+                        "content": { "type": "text", "text": "one\n\ntwo\n\nthree\n\nfour" },
+                    }],
+                }),
+            )
+            // The message comes after the text, so the text is there when it shows.
+            .then(Step::Write {
+                line: agent_message_chunk("s1", "Ready."),
+            })
+            .then(Step::ReadAll { save: None }),
+    )
+}
+
 // Scenario: terminal-integration > Mouse setting > Click with the wheel setting
-fn a_click_with_the_wheel_setting_does_not_open_a_tool_call() {
+fn a_click_with_the_wheel_setting_does_not_open_a_tool_call(version: Version) {
     let mut shown = Vec::new();
     for mouse in ["on", "wheel"] {
-        let fixture = tool_call_with_diff();
+        let fixture = tool_call_with_text(version);
         let mut terminal = fixture.lott(&Start {
-            config: &format!("[ui]\nmouse = \"{mouse}\"\n[transcript]\ndiff_lines = 1\n"),
+            config: &format!("[ui]\nmouse = \"{mouse}\"\n"),
             ..Start::default()
         });
-        wait_for_text(&terminal, "+4 lines");
+        wait_for_text(&terminal, "Ready.");
         let before = transcript_rows(&terminal);
         let row = row_of(&terminal, "Edit a.txt");
         click(&mut terminal, 4, row);
@@ -1685,9 +1736,9 @@ fn permission_script() -> Script {
 }
 
 // Scenario: terminal-integration > Mouse click > Click table
-fn the_click_table_has_its_effects() {
+fn the_click_table_has_its_effects(version: Version) {
     // An option of a dialog: select the option and answer with it.
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(version);
     let saved = fixture.path("answers.jsonl");
     fixture.script(permission_script().then(Step::Read {
         save: Some(saved.clone()),
@@ -1705,7 +1756,7 @@ fn the_click_table_has_its_effects() {
     drop(terminal);
 
     // A row of a list: select the row and accept it.
-    let fixture = agent_said("hi");
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     terminal.press(b"\x10");
@@ -1717,12 +1768,9 @@ fn the_click_table_has_its_effects() {
     drop(terminal);
 
     // A tool call row of the transcript: open the item, and fold it again.
-    let fixture = tool_call_with_diff();
-    let mut terminal = fixture.lott(&Start {
-        config: "[transcript]\ndiff_lines = 1\n",
-        ..Start::default()
-    });
-    wait_for_text(&terminal, "+4 lines");
+    let fixture = tool_call_with_text(version);
+    let mut terminal = fixture.lott(&Start::default());
+    wait_for_text(&terminal, "Ready.");
     let folded = rows(&terminal);
     let row = row_of(&terminal, "Edit a.txt");
     click(&mut terminal, 4, row);
@@ -1735,6 +1783,7 @@ fn the_click_table_has_its_effects() {
 
     // A thought row of the transcript: open the item, and fold it again.
     let fixture = Fixture::with(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -1766,7 +1815,7 @@ fn the_click_table_has_its_effects() {
     drop(terminal);
 
     // A cell of the composer: move the caret there.
-    let fixture = agent_said("hi");
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     terminal.press(b"abc");
@@ -1778,7 +1827,7 @@ fn the_click_table_has_its_effects() {
     drop(terminal);
 
     // The mark `↓ N new`: scroll to the end and follow.
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(version);
     let paragraphs: Vec<String> = (0..50).map(|n| format!("line {n:03}")).collect();
     fixture.script(
         Script::new()
@@ -1807,9 +1856,9 @@ fn the_click_table_has_its_effects() {
 
 /// A permission option that the window of the dialog cuts still answers with
 /// a click on its visible rows.
-fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows() {
+fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Version) {
     let long = vec!["wrapping"; 40].join(" ");
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(version);
     let saved = fixture.path("answers.jsonl");
     fixture.script(
         Script::new()
@@ -1855,8 +1904,8 @@ fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows() {
 }
 
 // Scenario: terminal-integration > Mouse click > Click during the key guard
-fn a_click_during_the_key_guard_sends_no_answer() {
-    let fixture = Fixture::new();
+fn a_click_during_the_key_guard_sends_no_answer(version: Version) {
+    let fixture = Fixture::new(version);
     let saved = fixture.path("answers.jsonl");
     fixture.script(permission_script().then(Step::Read {
         save: Some(saved.clone()),
@@ -1872,8 +1921,8 @@ fn a_click_during_the_key_guard_sends_no_answer() {
 }
 
 // Scenario: terminal-integration > Mouse click > Click on plain text
-fn a_click_on_plain_text_changes_nothing() {
-    let fixture = agent_said("plain words");
+fn a_click_on_plain_text_changes_nothing(version: Version) {
+    let fixture = agent_said(version, "plain words");
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "plain words");
     let before = rows(&terminal);
@@ -1883,16 +1932,20 @@ fn a_click_on_plain_text_changes_nothing() {
     wait_for_text(&terminal, "k");
     let mut after = rows(&terminal);
     let mut expected = before;
-    // Only the composer line differs.
+    // Only the composer line and the footer differ. The hint of the footer
+    // follows the draft, and the draft now has `k`.
     let composer = after.len() - 3;
-    after[composer] = String::new();
-    expected[composer] = String::new();
+    let footer = after.len() - 1;
+    for row in [composer, footer] {
+        after[row] = String::new();
+        expected[row] = String::new();
+    }
     assert_eq!(after, expected);
 }
 
-fn the_wheel_scrolls_a_list_a_viewer_and_the_composer() {
+fn the_wheel_scrolls_a_list_a_viewer_and_the_composer(version: Version) {
     // A list: the wheel moves the selection by 3 rows.
-    let fixture = agent_said("hi");
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     terminal.press(b"\x10");
@@ -1909,7 +1962,7 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer() {
     drop(terminal);
 
     // The composer: the wheel scrolls the view by 3 rows, and the caret stays.
-    let fixture = agent_said("hi");
+    let fixture = agent_said(version, "hi");
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     let lines: Vec<String> = (1..=15).map(|n| format!("row{n:02}")).collect();
@@ -1930,7 +1983,7 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer() {
 
     // A viewer: the wheel scrolls it by 3 rows.
     let items: Vec<String> = (0..60).map(|n| format!("- item {n:03}")).collect();
-    let fixture = agent_said(&items.join("\n"));
+    let fixture = agent_said(version, &items.join("\n"));
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "item 059");
     terminal.press(b"\x1bOR");
@@ -1944,16 +1997,16 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer() {
 }
 
 /// A fixture whose agent said the paragraphs `texts`, with the clipboard program `pbcopy`.
-fn said_paragraphs(texts: &[&str]) -> (Fixture, PathBuf) {
-    let fixture = agent_said(&texts.join("\n\n"));
+fn said_paragraphs(version: Version, texts: &[&str]) -> (Fixture, PathBuf) {
+    let fixture = agent_said(version, &texts.join("\n\n"));
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     (fixture, pbcopy)
 }
 
 // Scenario: terminal-integration > Mouse selection > Drag over two rows
-fn a_drag_copies_the_selected_rows() {
+fn a_drag_copies_the_selected_rows(version: Version) {
     // The two lines of a code block are two adjacent rows.
-    let fixture = agent_said("```\nalpha one\nbeta two\n```");
+    let fixture = agent_said(version, "```\nalpha one\nbeta two\n```");
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "beta two");
@@ -1967,7 +2020,7 @@ fn a_drag_copies_the_selected_rows() {
     wait_for_file(&terminal, &pbcopy, "one\nbeta");
     drop(terminal);
 
-    let (fixture, pbcopy) = said_paragraphs(&["alpha one", "beta two"]);
+    let (fixture, pbcopy) = said_paragraphs(version, &["alpha one", "beta two"]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "beta two");
     let first = row_of(&terminal, "alpha one");
@@ -1977,8 +2030,8 @@ fn a_drag_copies_the_selected_rows() {
 }
 
 // Scenario: terminal-integration > Mouse selection > Key after a selection
-fn the_next_key_clears_the_selection() {
-    let (fixture, _) = said_paragraphs(&["alpha one", "beta two"]);
+fn the_next_key_clears_the_selection(version: Version) {
+    let (fixture, _) = said_paragraphs(version, &["alpha one", "beta two"]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "beta two");
     let first = row_of(&terminal, "alpha one");
@@ -2000,8 +2053,8 @@ fn the_next_key_clears_the_selection() {
 
 // Scenario: terminal-integration > Message after a copy > Three lines with the terminal clipboard
 // Scenario: terminal-integration > Message after a copy > One line with a program
-fn the_copy_message_names_lines_and_path() {
-    let fixture = agent_said("one\n\ntwo\n\nthree");
+fn the_copy_message_names_lines_and_path(version: Version) {
+    let fixture = agent_said(version, "one\n\ntwo\n\nthree");
     let mut terminal = fixture.lott(&Start {
         config: "[terminal]\nclipboard = \"osc52\"\n",
         ..Start::default()
@@ -2013,7 +2066,7 @@ fn the_copy_message_names_lines_and_path() {
     wait_for_text(&terminal, "Copied 3 lines (osc52)");
     drop(terminal);
 
-    let (fixture, _) = said_paragraphs(&["solo"]);
+    let (fixture, _) = said_paragraphs(version, &["solo"]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "solo");
     let row = row_of(&terminal, "solo");
@@ -2022,10 +2075,10 @@ fn the_copy_message_names_lines_and_path() {
 }
 
 // Scenario: terminal-integration > Text of a mouse selection > Wrapped line
-fn a_wrapped_line_is_one_line_in_the_copy() {
+fn a_wrapped_line_is_one_line_in_the_copy(version: Version) {
     // A wrap between words that have more than one space keeps the spaces.
     let spaced = vec!["word"; 20].join("   ");
-    let (fixture, pbcopy) = said_paragraphs(&[&spaced]);
+    let (fixture, pbcopy) = said_paragraphs(version, &[&spaced]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "word");
     let first = row_of(&terminal, "word");
@@ -2035,7 +2088,7 @@ fn a_wrapped_line_is_one_line_in_the_copy() {
     drop(terminal);
     // A wrap inside a word or a code line adds no space to the copy.
     let token = "x".repeat(150);
-    let (fixture, pbcopy) = said_paragraphs(&[&token]);
+    let (fixture, pbcopy) = said_paragraphs(version, &[&token]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "xxxx");
     let first = row_of(&terminal, "xxxx");
@@ -2044,7 +2097,7 @@ fn a_wrapped_line_is_one_line_in_the_copy() {
     wait_for_file(&terminal, &pbcopy, &token);
     drop(terminal);
     let code = format!("a {}", "b ".repeat(60));
-    let (fixture, pbcopy) = said_paragraphs(&[&format!("```\n{}\n```", code.trim_end())]);
+    let (fixture, pbcopy) = said_paragraphs(version, &[&format!("```\n{}\n```", code.trim_end())]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "b b b");
     let first = row_of(&terminal, "a b b");
@@ -2054,7 +2107,7 @@ fn a_wrapped_line_is_one_line_in_the_copy() {
     drop(terminal);
 
     let words = vec!["word"; 30].join(" ");
-    let (fixture, pbcopy) = said_paragraphs(&[&words]);
+    let (fixture, pbcopy) = said_paragraphs(version, &[&words]);
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "word");
     let first = row_of(&terminal, "word");
@@ -2064,8 +2117,10 @@ fn a_wrapped_line_is_one_line_in_the_copy() {
 }
 
 // Scenario: terminal-integration > Text of a mouse selection > Diff with line numbers
-fn a_diff_copies_without_line_numbers() {
-    let fixture = tool_call_with_diff();
+// Only v1: line numbers come from `oldText` and `newText`. A v2 diff shows its `patch`
+// lines with no line numbers (acp-v2 > Diff content of version 2, tool-calls).
+fn a_diff_copies_without_line_numbers(version: Version) {
+    let fixture = tool_call_with_diff(version);
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start {
         config: "[transcript]\ndiff_lines = 10\n",

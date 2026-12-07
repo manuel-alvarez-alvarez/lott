@@ -12,8 +12,8 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result, tool_call_update_message};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -22,7 +22,9 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    // Only v1: these scenarios name the stop reason of the `session/prompt`
+    // response, which v2 does not have (acp-v2, Turn of version 2).
+    let v1_only: &[VersionTest] = &[
         (
             "a_tool_call_in_progress_at_the_turn_end_is_stopped",
             a_tool_call_in_progress_at_the_turn_end_is_stopped,
@@ -35,36 +37,30 @@ fn main() -> ExitCode {
             "an_update_after_the_end_of_the_turn_changes_the_tool_call_again",
             an_update_after_the_end_of_the_turn_changes_the_tool_call_again,
         ),
-        (
-            "the_agent_exit_stops_the_tool_call_and_ends_the_terminal",
-            the_agent_exit_stops_the_tool_call_and_ends_the_terminal,
-        ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    let tests: &[VersionTest] = &[(
+        "the_agent_exit_stops_the_tool_call_and_ends_the_terminal",
+        the_agent_exit_stops_the_tool_call_and_ends_the_terminal,
+    )];
+    let mut trials = in_both_versions(tests);
+    trials.extend(in_v1_only(v1_only));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the script.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -77,6 +73,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -132,8 +129,8 @@ fn working() -> Script {
 }
 
 // Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Turn ends with a tool call in progress
-fn a_tool_call_in_progress_at_the_turn_end_is_stopped() {
-    let fixture = Fixture::new(working().wait_for("gate").end_turn("end_turn"));
+fn a_tool_call_in_progress_at_the_turn_end_is_stopped(version: Version) {
+    let fixture = Fixture::new(version, working().wait_for("gate").end_turn("end_turn"));
     let mut terminal = fixture.lott();
     terminal.press(b"go\r");
     wait_for_spinner(&terminal, "Work");
@@ -145,8 +142,9 @@ fn a_tool_call_in_progress_at_the_turn_end_is_stopped() {
 }
 
 // Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Interrupted turn
-fn an_interrupted_turn_cancels_the_open_tool_call() {
+fn an_interrupted_turn_cancels_the_open_tool_call(version: Version) {
     let fixture = Fixture::new(
+        version,
         working()
             .then(Step::Read { save: None })
             .end_turn("cancelled"),
@@ -164,8 +162,9 @@ fn an_interrupted_turn_cancels_the_open_tool_call() {
 }
 
 // Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Update after the end of the turn
-fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again() {
+fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again(version: Version) {
     let fixture = Fixture::new(
+        version,
         working()
             .end_turn("end_turn")
             .wait_for("gate")
@@ -182,8 +181,9 @@ fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again() {
 }
 
 // Scenario: tool-calls > Tool calls when the agent exits > Agent exits during a command
-fn the_agent_exit_stops_the_tool_call_and_ends_the_terminal() {
+fn the_agent_exit_stops_the_tool_call_and_ends_the_terminal(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)

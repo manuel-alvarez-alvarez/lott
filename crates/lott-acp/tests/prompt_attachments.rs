@@ -1,11 +1,14 @@
-//! Wire-level tests of the `prompt-attachments` capability on `State` + ACP v1
-//! `Machine`: `resource`, `resource_link`, `image` (base64), no `audio`, and
-//! the user message in the timeline.
+//! Wire-level tests of the `prompt-attachments` capability on `State` and the
+//! machine of each ACP version: `resource`, `resource_link`, `image` (base64),
+//! no `audio`, and the user message in the timeline.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::attachments::{file_uri, user_message_text};
 use lott_core::composer::Chip;
 use lott_core::model::{Item, MessageKind, ResourceBody};
@@ -23,8 +26,8 @@ struct Loop {
 }
 
 impl Loop {
-    fn new(capabilities: Value) -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn new(version: Version, capabilities: Value) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut this = Loop {
             machine,
@@ -135,9 +138,11 @@ impl Loop {
 }
 
 // Scenario: prompt-attachments > Mention text that the user did not accept > Typed path without an accept
-#[test]
-fn typed_at_path_after_esc_goes_as_plain_text_block_only() {
-    let mut app = Loop::new(json!({ "promptCapabilities": { "embeddedContext": true } }));
+fn typed_at_path_after_esc_goes_as_plain_text_block_only(version: Version) {
+    let mut app = Loop::new(
+        version,
+        json!({ "promptCapabilities": { "embeddedContext": true } }),
+    );
     app.typed("@src/main.rs");
     app.feed_index(&["src/main.rs"]);
     app.key("esc");
@@ -152,9 +157,11 @@ fn typed_at_path_after_esc_goes_as_plain_text_block_only() {
 }
 
 // Scenario: prompt-attachments > Embedded file > Small text file
-#[test]
-fn small_text_file_sends_embedded_resource_block_with_mime_type() {
-    let mut app = Loop::new(json!({ "promptCapabilities": { "embeddedContext": true } }));
+fn small_text_file_sends_embedded_resource_block_with_mime_type(version: Version) {
+    let mut app = Loop::new(
+        version,
+        json!({ "promptCapabilities": { "embeddedContext": true } }),
+    );
     app.state.insert_chip(Chip::mention_entry(
         "notes.md",
         PathBuf::from("/work/app/notes.md"),
@@ -181,9 +188,8 @@ fn small_text_file_sends_embedded_resource_block_with_mime_type() {
 }
 
 // Scenario: prompt-attachments > Linked file > Fields of a link
-#[test]
-fn linked_file_sends_resource_link_with_uri_name_size_and_no_unknown_mime() {
-    let mut app = Loop::new(json!({}));
+fn linked_file_sends_resource_link_with_uri_name_size_and_no_unknown_mime(version: Version) {
+    let mut app = Loop::new(version, json!({}));
     app.state.insert_chip(Chip::mention_entry(
         "src/main.rs",
         PathBuf::from("/work/app/src/main.rs"),
@@ -211,9 +217,8 @@ fn linked_file_sends_resource_link_with_uri_name_size_and_no_unknown_mime() {
 }
 
 // Scenario: prompt-attachments > Linked file > Link of a directory
-#[test]
-fn directory_chip_sends_resource_link_ending_with_slash_and_no_size() {
-    let mut app = Loop::new(json!({}));
+fn directory_chip_sends_resource_link_ending_with_slash_and_no_size(version: Version) {
+    let mut app = Loop::new(version, json!({}));
     app.state.insert_chip(Chip::mention_entry(
         "src/",
         PathBuf::from("/work/app/src"),
@@ -239,9 +244,8 @@ fn directory_chip_sends_resource_link_ending_with_slash_and_no_size() {
 }
 
 // Scenario: prompt-attachments > Image block > Prompt with an image
-#[test]
-fn prompt_with_image_sends_text_and_base64_image_block_without_uri() {
-    let mut app = Loop::new(json!({ "promptCapabilities": { "image": true } }));
+fn prompt_with_image_sends_text_and_base64_image_block_without_uri(version: Version) {
+    let mut app = Loop::new(version, json!({ "promptCapabilities": { "image": true } }));
     // Independent base64 value for bytes `\x89PNG\r\n\x1a\nA`:
     // 89 50 4E -> iVBO, 47 0D 0A -> Rw0K, 1A 0A 41 -> GgpB
     let png: &[u8] = b"\x89PNG\r\n\x1a\nA";
@@ -268,9 +272,8 @@ fn prompt_with_image_sends_text_and_base64_image_block_without_uri() {
 }
 
 // Scenario: prompt-attachments > No audio > Dropped audio file
-#[test]
-fn dropped_audio_file_stays_plain_text_and_never_sends_audio_block() {
-    let mut app = Loop::new(json!({ "promptCapabilities": { "audio": true } }));
+fn dropped_audio_file_stays_plain_text_and_never_sends_audio_block(version: Version) {
+    let mut app = Loop::new(version, json!({ "promptCapabilities": { "audio": true } }));
     app.state.update(Event::Paste("/tmp/voice.wav".into()));
     let req = app.state.take_paste_request().expect("paste request");
     app.state.update(Event::PastedPath(PastedPathOutcome::File {
@@ -294,9 +297,11 @@ fn dropped_audio_file_stays_plain_text_and_never_sends_audio_block() {
 }
 
 // Scenario: prompt-attachments > Chips in the user message > User message of a prompt with a file
-#[test]
-fn user_message_in_timeline_shows_mention_chip_and_hides_embedded_file_text() {
-    let mut app = Loop::new(json!({ "promptCapabilities": { "embeddedContext": true } }));
+fn user_message_in_timeline_shows_mention_chip_and_hides_embedded_file_text(version: Version) {
+    let mut app = Loop::new(
+        version,
+        json!({ "promptCapabilities": { "embeddedContext": true } }),
+    );
     app.typed("Explain ");
     app.state.insert_chip(Chip::mention_entry(
         "notes.md",
@@ -342,3 +347,13 @@ fn user_message_in_timeline_shows_mention_chip_and_hides_embedded_file_text() {
         retry: false,
     };
 }
+
+in_both_versions!(
+    typed_at_path_after_esc_goes_as_plain_text_block_only,
+    small_text_file_sends_embedded_resource_block_with_mime_type,
+    linked_file_sends_resource_link_with_uri_name_size_and_no_unknown_mime,
+    directory_chip_sends_resource_link_ending_with_slash_and_no_size,
+    prompt_with_image_sends_text_and_base64_image_block_without_uri,
+    dropped_audio_file_stays_plain_text_and_never_sends_audio_block,
+    user_message_in_timeline_shows_mention_chip_and_hides_embedded_file_text,
+);

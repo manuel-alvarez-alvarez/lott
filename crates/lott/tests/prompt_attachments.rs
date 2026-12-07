@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, initialize_result_with};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "mention_popup_embeds_file_and_records_history_on_submit",
             mention_popup_embeds_file_and_records_history_on_submit,
@@ -32,25 +32,17 @@ fn main() -> ExitCode {
             dropped_png_file_attaches_image_chip_and_sends_base64_block,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
     state_dir: PathBuf,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let work = dir.path().join("work");
         let bin = dir.path().join("bin");
@@ -61,7 +53,11 @@ impl Fixture {
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, bin.join("fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir, state_dir }
+        Fixture {
+            dir,
+            state_dir,
+            version,
+        }
     }
 
     fn work(&self) -> PathBuf {
@@ -76,6 +72,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.work());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -94,7 +91,7 @@ fn lines(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn mention_popup_embeds_file_and_records_history_on_submit() {
+fn mention_popup_embeds_file_and_records_history_on_submit(version: Version) {
     let script_holder = tempfile::tempdir().unwrap();
     let prompt_log = script_holder.path().join("prompt.jsonl");
     let script = Script::new()
@@ -105,7 +102,7 @@ fn mention_popup_embeds_file_and_records_history_on_submit() {
         .read_prompt(Some(prompt_log.clone()))
         .end_turn("end_turn");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     fs::write(fixture.work().join("notes.md"), "hello from disk").unwrap();
 
     let mut terminal = fixture.lott();
@@ -160,7 +157,7 @@ fn mention_popup_embeds_file_and_records_history_on_submit() {
     terminal.wait_for_exit();
 }
 
-fn dropped_png_file_attaches_image_chip_and_sends_base64_block() {
+fn dropped_png_file_attaches_image_chip_and_sends_base64_block(version: Version) {
     let script_holder = tempfile::tempdir().unwrap();
     let prompt_log = script_holder.path().join("prompt.jsonl");
     let script = Script::new()
@@ -171,7 +168,7 @@ fn dropped_png_file_attaches_image_chip_and_sends_base64_block() {
         .read_prompt(Some(prompt_log.clone()))
         .end_turn("end_turn");
 
-    let fixture = Fixture::new(script);
+    let fixture = Fixture::new(version, script);
     let img_path = fixture.path("shot.png");
     let png_bytes = b"\x89PNG\r\n\x1a\nA";
     fs::write(&img_path, png_bytes).unwrap();

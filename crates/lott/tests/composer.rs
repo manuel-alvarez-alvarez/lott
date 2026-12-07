@@ -1,44 +1,115 @@
 //! The `composer` capability, proved on the `lott` binary in a pseudo-terminal.
+//!
+//! This test binary is also the fake agent. When the script variable is set,
+//! `main` runs the script of the fake agent in place of the tests.
 
 // Other test files use the parts of the module that this file does not use.
 #[allow(dead_code)]
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use common::{LEAVE_ALTERNATE_SCREEN, NAME_AND_VERSION, QUIT, Terminal};
+use common::{LEAVE_ALTERNATE_SCREEN, QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
+use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 
 const CTRL_G: &[u8] = b"\x07";
 
-// Scenario: composer > External editor run > Screen during and after the editor
-#[test]
-fn the_editor_has_the_primary_screen_and_lott_draws_again_after_it() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let editor = root.path().join("editor");
-    let started = root.path().join("started");
-    let release = root.path().join("release");
-    fs::write(
-        &editor,
-        format!(
-            "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
-            started.display(),
-            release.display()
+fn main() -> ExitCode {
+    if std::env::var_os(SCRIPT_VARIABLE).is_some() {
+        return lott_fake_agent::run_from_env();
+    }
+    let tests: &[VersionTest] = &[
+        (
+            "the_editor_has_the_primary_screen_and_lott_draws_again_after_it",
+            the_editor_has_the_primary_screen_and_lott_draws_again_after_it,
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+        (
+            "a_message_of_the_agent_during_the_editor_shows_after_it",
+            a_message_of_the_agent_during_the_editor_shows_after_it,
+        ),
+    ];
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
+}
 
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
-    command.args(["--", "fake-agent"]);
-    command.env("VISUAL", &editor);
-    command.env("XDG_STATE_HOME", root.path().join("state"));
-    let mut terminal = Terminal::start(command);
-    terminal.wait_for_first_screen();
+/// A directory for one test, with the link `bin/fake-agent`, the script of
+/// the agent and an editor that waits for the file `release`.
+struct Fixture {
+    dir: tempfile::TempDir,
+    version: Version,
+}
+
+impl Fixture {
+    fn new(version: Version, script: Script) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::create_dir(dir.path().join("bin")).unwrap();
+        let test = std::env::current_exe().expect("the test has a path");
+        std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
+        script.write_to(&dir.path().join("script.json"));
+        let fixture = Fixture { dir, version };
+        let editor = fixture.path("editor");
+        fs::write(
+            &editor,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+                fixture.path("started").display(),
+                fixture.path("release").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Start `lott -- <dir>/bin/fake-agent` with the editor of the fixture.
+    fn lott(&self) -> Terminal {
+        let agent = self.path("bin/fake-agent");
+        let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
+        command.args(args);
+        command.cwd(self.dir.path());
+        command.env(SCRIPT_VARIABLE, self.path("script.json"));
+        command.env("VISUAL", self.path("editor"));
+        command.env("XDG_STATE_HOME", self.path("state"));
+        let terminal = Terminal::start(command);
+        terminal.wait_until("the session is ready", |terminal| {
+            terminal.screen().contents().contains("Ask fake")
+        });
+        terminal
+    }
+
+    /// Let the editor exit.
+    fn release(&self) {
+        fs::write(self.path("release"), "").unwrap();
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    path.exists()
+}
+
+// Scenario: composer > External editor run > Screen during and after the editor
+fn the_editor_has_the_primary_screen_and_lott_draws_again_after_it(version: Version) {
+    let fixture = Fixture::new(
+        version,
+        Script::new()
+            .handshake(initialize_result(Some("fake"), None))
+            .new_session("s1", None),
+    );
+    let mut terminal = fixture.lott();
 
     terminal.press(CTRL_G);
-    terminal.wait_until("the editor runs", |_| started.exists());
+    terminal.wait_until("the editor runs", |_| exists(&fixture.path("started")));
     // While the editor runs, the terminal has the primary screen and the
     // input mode from before the start.
     terminal.wait_until("the primary screen is back", |terminal| {
@@ -46,13 +117,47 @@ fn the_editor_has_the_primary_screen_and_lott_draws_again_after_it() {
     });
     assert!(!terminal.input_mode_changed());
 
-    fs::write(&release, "").unwrap();
+    fixture.release();
     terminal.wait_until("the full screen is back", |terminal| {
         let screen = terminal.screen();
-        screen.alternate_screen() && screen.contents().contains(NAME_AND_VERSION)
+        screen.alternate_screen() && screen.contents().contains("Ask fake")
     });
     assert!(terminal.input_mode_changed());
 
     terminal.press(QUIT);
     terminal.wait_for_exit();
+}
+
+// Scenario: composer > External editor run > Agent works while the editor runs
+fn a_message_of_the_agent_during_the_editor_shows_after_it(version: Version) {
+    let holder = tempfile::tempdir().unwrap();
+    let started = holder.path().join("started");
+    let sent = holder.path().join("sent");
+    let fixture = Fixture::new(
+        version,
+        Script::new()
+            .handshake(initialize_result(Some("fake"), None))
+            .new_session("s1", None)
+            .read_prompt(None)
+            .then(Step::WaitForFile {
+                path: started.clone(),
+            })
+            .agent_message("s1", "Done")
+            .then(Step::Touch { path: sent.clone() }),
+    );
+    let mut terminal = fixture.lott();
+    terminal.press(b"go\r");
+
+    terminal.press(CTRL_G);
+    terminal.wait_until("the editor runs", |_| exists(&fixture.path("started")));
+    // The agent writes its message while the editor runs.
+    fs::write(&started, "").unwrap();
+    terminal.wait_until("the agent sent the message", |_| exists(&sent));
+    assert!(exists(&fixture.path("started")) && !exists(&fixture.path("release")));
+
+    fixture.release();
+    terminal.wait_until("the transcript shows the message", |terminal| {
+        let screen = terminal.screen();
+        screen.alternate_screen() && screen.contents().contains("Done")
+    });
 }

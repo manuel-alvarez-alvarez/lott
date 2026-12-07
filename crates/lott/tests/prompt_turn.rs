@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions, in_v1_only};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, initialize_result, initialize_result_with_steering,
 };
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "enter_sends_the_prompt_and_the_row_shows_working",
             enter_sends_the_prompt_and_the_row_shows_working,
@@ -52,6 +52,15 @@ fn main() -> ExitCode {
             queued_prompt_sends_after_normal_turn_end,
         ),
         (
+            "agent_exit_pauses_the_queue_and_alt_up_pulls_it_back",
+            agent_exit_pauses_the_queue_and_alt_up_pulls_it_back,
+        ),
+    ];
+    let mut trials = in_both_versions(tests);
+    let v1_only: &[VersionTest] = &[
+        // Only v1: v2 has no `_session/steering` (acp-v2, Methods that
+        // version 2 does not have).
+        (
             "send_now_with_steering_shows_sending_and_clears_when_injected",
             send_now_with_steering_shows_sending_and_clears_when_injected,
         ),
@@ -59,40 +68,31 @@ fn main() -> ExitCode {
             "send_now_with_refused_steering_returns_prompt_to_queue",
             send_now_with_refused_steering_returns_prompt_to_queue,
         ),
+        // Only v1: in v2, send now sends `session/prompt` at once and no
+        // `session/cancel` (acp-v2, Prompt request of version 2).
         (
             "send_now_without_steering_interrupts_and_sends_prompt",
             send_now_without_steering_interrupts_and_sends_prompt,
         ),
-        (
-            "agent_exit_pauses_the_queue_and_alt_up_pulls_it_back",
-            agent_exit_pauses_the_queue_and_alt_up_pulls_it_back,
-        ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
+    trials.extend(in_v1_only(v1_only));
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the files of the agent.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -104,6 +104,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -185,8 +186,9 @@ fn ready(fixture: &Fixture) -> Terminal {
 }
 
 // Scenario: prompt-turn > Submit in an idle session > Send a prompt
-fn enter_sends_the_prompt_and_the_row_shows_working() {
+fn enter_sends_the_prompt_and_the_row_shows_working(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -214,8 +216,9 @@ fn enter_sends_the_prompt_and_the_row_shows_working() {
 }
 
 // Scenario: prompt-turn > Status row > Status table
-fn a_finished_turn_clears_the_status_row() {
+fn a_finished_turn_clears_the_status_row(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -237,8 +240,9 @@ fn a_finished_turn_clears_the_status_row() {
 }
 
 // Scenario: prompt-turn > Interrupt of a turn > Interrupt a running turn
-fn esc_sends_the_cancel_and_the_row_shows_interrupting() {
+fn esc_sends_the_cancel_and_the_row_shows_interrupting(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -268,8 +272,9 @@ fn esc_sends_the_cancel_and_the_row_shows_interrupting() {
 }
 
 // Scenario: prompt-turn > Sessions that take no prompt > Agent exited
-fn a_draft_after_the_agent_exited_shows_the_reason() {
+fn a_draft_after_the_agent_exited_shows_the_reason(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -294,8 +299,9 @@ fn a_draft_after_the_agent_exited_shows_the_reason() {
 
 // Scenario: prompt-turn > Prompt for a session that is not ready > Prompt while the session starts
 // Scenario: prompt-turn > Prompt for a session that is not ready > Session becomes ready
-fn queue_while_starting_sends_when_session_becomes_ready() {
+fn queue_while_starting_sends_when_session_becomes_ready(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .then(Step::Read { save: None })
@@ -319,12 +325,15 @@ fn queue_while_starting_sends_when_session_becomes_ready() {
     let sent = fixture.wait_for_lines("prompts.jsonl");
     assert_eq!(prompt_of(&sent[0]), ("s1".to_owned(), "hello".to_owned()));
     wait_for_text_gone(&terminal, "Queued 1: hello");
+    // The keys quit only when the turn has ended. Its note shows then.
+    wait_for_text(&terminal, "Done in");
     quit(&mut terminal);
 }
 
 // Scenario: prompt-turn > Queue a prompt > Enter in a busy session
-fn queued_prompt_sends_after_normal_turn_end() {
+fn queued_prompt_sends_after_normal_turn_end(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -342,7 +351,13 @@ fn queued_prompt_sends_after_normal_turn_end() {
     let mut terminal = ready(&fixture);
     terminal.press(b"first\r");
     wait_for_text(&terminal, "Working");
-    wait_for_text(&terminal, "Ctrl+X: interrupt and send");
+    // In v2, send now sends the prompt into the running turn, so the hint
+    // differs (acp-v2, Prompt request of version 2).
+    let hint = match version {
+        Version::V1 => "Ctrl+X: interrupt and send",
+        Version::V2 => "Ctrl+X: steer",
+    };
+    wait_for_text(&terminal, hint);
 
     terminal.press(b"then run the tests\r");
     wait_for_text(&terminal, "Queued 1: then run the tests");
@@ -363,8 +378,9 @@ fn queued_prompt_sends_after_normal_turn_end() {
 }
 
 // Scenario: prompt-turn > Send now > Agent with steering
-fn send_now_with_steering_shows_sending_and_clears_when_injected() {
+fn send_now_with_steering_shows_sending_and_clears_when_injected(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(steering_agent())
             .new_session("s1", None)
@@ -416,8 +432,9 @@ fn send_now_with_steering_shows_sending_and_clears_when_injected() {
 }
 
 // Scenario: prompt-turn > Prompt that waits for the agent > Agent refuses the prompt
-fn send_now_with_refused_steering_returns_prompt_to_queue() {
+fn send_now_with_refused_steering_returns_prompt_to_queue(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(steering_agent())
             .new_session("s1", None)
@@ -448,8 +465,9 @@ fn send_now_with_refused_steering_returns_prompt_to_queue() {
 
 // Scenario: prompt-turn > Send now with an interrupt > Interrupt and send
 // Scenario: prompt-turn > Send now with an interrupt > Turn ends after the interrupt
-fn send_now_without_steering_interrupts_and_sends_prompt() {
+fn send_now_without_steering_interrupts_and_sends_prompt(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)
@@ -498,7 +516,8 @@ fn send_now_without_steering_interrupts_and_sends_prompt() {
     terminal.wait_until("later leaves the queue", |terminal| {
         !terminal.screen().contents().contains("Queued 1: later")
     });
-    terminal.press(QUIT);
+    // `Ctrl+C` interrupts a busy session, so `/quit` asks to quit.
+    terminal.press(b"/quit\r");
     wait_for_text(&terminal, "Quit? Sessions that still work: 1");
     terminal.press(b"y");
     terminal.wait_for_exit();
@@ -506,8 +525,9 @@ fn send_now_without_steering_interrupts_and_sends_prompt() {
 
 // Scenario: prompt-turn > Queue of each session > Agent exits with a queue
 // Scenario: prompt-turn > Queue of each session > Pull a prompt back after the agent exited
-fn agent_exit_pauses_the_queue_and_alt_up_pulls_it_back() {
+fn agent_exit_pauses_the_queue_and_alt_up_pulls_it_back(version: Version) {
     let fixture = Fixture::new(
+        version,
         Script::new()
             .handshake(agent())
             .new_session("s1", None)

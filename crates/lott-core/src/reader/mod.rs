@@ -5,13 +5,14 @@
 //! different in the mode: the keys of the input line and the commands of the
 //! mode. It also gives the plain text that the front end prints.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::action::{self, Action};
 use crate::keymap::Dispatch;
 use crate::model::{
-    EntryStatus, Item, ItemKey, Message, MessageKind, Plan, RequestId, RequestKind, Session,
-    ToolCall, ToolContent,
+    Diff, EntryStatus, Item, ItemKey, Message, MessageKind, PatchDiff, Plan, RequestId,
+    RequestKind, Session, ToolCall, ToolContent,
 };
 use crate::safety::DisplayOptions;
 use crate::shell::{Dialog, Focus, Overlay};
@@ -191,32 +192,143 @@ pub fn spoken_duration(duration: Duration) -> String {
 }
 
 /// The diffs of a tool call: the path line, then a `-` line for each old
-/// line and a `+` line for each new line.
+/// line and a `+` line for each new line. A v2 diff takes the path of its
+/// path line of each file of its `git_patch` text, with the `+` and `-` lines
+/// of that file.
 fn diffs(call: &ToolCall, session: &Session) -> Vec<(String, Vec<String>)> {
     call.content
         .iter()
-        .filter_map(|content| match content {
-            ToolContent::Diff(diff) => Some(diff),
-            _ => None,
-        })
-        .map(|diff| {
-            let path = crate::transcript::diff::display_path(&diff.path, session.cwd.as_deref());
-            let old = diff.old_text.as_deref().unwrap_or_default();
-            let lines = similar::TextDiff::from_lines(old, diff.new_text.as_str())
-                .iter_all_changes()
-                .filter_map(|change| {
-                    let sign = match change.tag() {
-                        similar::ChangeTag::Delete => '-',
-                        similar::ChangeTag::Insert => '+',
-                        similar::ChangeTag::Equal => return None,
-                    };
-                    let text = source::sanitize(change.value().trim_end_matches('\n'));
-                    Some(format!("{sign}{text}"))
-                })
-                .collect();
-            (crate::safe_text(&path), lines)
+        .flat_map(|content| match content {
+            ToolContent::Diff(diff) => vec![text_diff(diff, session)],
+            ToolContent::Patch(diff) => patch_diff(diff, session),
+            _ => Vec::new(),
         })
         .collect()
+}
+
+fn text_diff(diff: &Diff, session: &Session) -> (String, Vec<String>) {
+    let path = crate::transcript::diff::display_path(&diff.path, session.cwd.as_deref());
+    let old = diff.old_text.as_deref().unwrap_or_default();
+    let lines = similar::TextDiff::from_lines(old, diff.new_text.as_str())
+        .iter_all_changes()
+        .filter_map(|change| {
+            let sign = match change.tag() {
+                similar::ChangeTag::Delete => '-',
+                similar::ChangeTag::Insert => '+',
+                similar::ChangeTag::Equal => return None,
+            };
+            let text = source::sanitize(change.value().trim_end_matches('\n'));
+            Some(format!("{sign}{text}"))
+        })
+        .collect();
+    (crate::safe_text(&path), lines)
+}
+
+/// The path lines and the changed lines of a v2 diff. With a `git_patch`
+/// text, each file of the patch gives one entry. Else each change gives a
+/// path line with no lines.
+fn patch_diff(diff: &PatchDiff, session: &Session) -> Vec<(String, Vec<String>)> {
+    let shown = |path: &Path| {
+        let path = crate::transcript::diff::display_path(path, session.cwd.as_deref());
+        crate::safe_text(&path)
+    };
+    let patch = diff
+        .patch
+        .as_ref()
+        .filter(|patch| patch.format == "git_patch");
+    let Some(patch) = patch else {
+        return diff
+            .changes
+            .iter()
+            .map(|change| (shown(&change.path), Vec::new()))
+            .collect();
+    };
+    patch_files(&patch.text)
+        .into_iter()
+        .map(|(name, lines)| {
+            let path = change_path(diff, &name).unwrap_or_else(|| PathBuf::from(&name));
+            let lines = lines.iter().map(|line| source::sanitize(line)).collect();
+            (shown(&path), lines)
+        })
+        .collect()
+}
+
+/// The path of the change that the patch file `name` names. A patch can
+/// name a file with the prefix `a/` or `b/`, and relative to the directory.
+fn change_path(diff: &PatchDiff, name: &str) -> Option<PathBuf> {
+    let bare = name
+        .strip_prefix("a/")
+        .or_else(|| name.strip_prefix("b/"))
+        .unwrap_or(name);
+    [name, bare].into_iter().find_map(|candidate| {
+        diff.changes
+            .iter()
+            .find(|change| change.path.ends_with(candidate))
+            .map(|change| change.path.clone())
+    })
+}
+
+/// The files of a unified patch: the name of each file and its `+` and `-`
+/// lines. Outside a hunk, a line is a header. In a hunk, the line counts of
+/// the `@@` line tell where the hunk ends, so a changed line that starts
+/// with `---` or `+++` stays a changed line.
+fn patch_files(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut files: Vec<(String, Vec<String>)> = Vec::new();
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut removed: Option<String> = None;
+    for line in text.lines() {
+        if old > 0 || new > 0 {
+            match line.chars().next() {
+                Some('-') => old = old.saturating_sub(1),
+                Some('+') => new = new.saturating_sub(1),
+                // A note such as `\ No newline at end of file`.
+                Some('\\') => continue,
+                _ => {
+                    old = old.saturating_sub(1);
+                    new = new.saturating_sub(1);
+                    continue;
+                }
+            }
+            if let Some((_, lines)) = files.last_mut() {
+                lines.push(line.to_owned());
+            }
+        } else if let Some(name) = line.strip_prefix("--- ") {
+            removed = Some(file_name(name));
+        } else if let Some(name) = line.strip_prefix("+++ ") {
+            let mut name = file_name(name);
+            if name == "/dev/null" {
+                name = removed.take().unwrap_or(name);
+            }
+            files.push((name, Vec::new()));
+        } else if let Some((from, to)) = hunk_counts(line) {
+            (old, new) = (from, to);
+        }
+    }
+    files
+}
+
+/// The name of a file in a `---` or `+++` line, without a time stamp.
+fn file_name(text: &str) -> String {
+    text.split('\t')
+        .next()
+        .unwrap_or(text)
+        .trim_end()
+        .to_owned()
+}
+
+/// The old and the new line counts of a `@@ -a,b +c,d @@` line. An absent
+/// count is 1.
+fn hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let mut parts = line.strip_prefix("@@ ")?.split_whitespace();
+    let count = |range: &str| -> Option<usize> {
+        match range.split_once(',') {
+            Some((_, count)) => count.parse().ok(),
+            None => range.parse::<usize>().ok().map(|_| 1),
+        }
+    };
+    let old = count(parts.next()?.strip_prefix('-')?)?;
+    let new = count(parts.next()?.strip_prefix('+')?)?;
+    Some((old, new))
 }
 
 impl State {

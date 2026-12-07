@@ -16,8 +16,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod bridge;
+
+pub use bridge::Bridge;
+
 /// The environment variable that names the script file.
 pub const SCRIPT_VARIABLE: &str = "LOTT_FAKE_AGENT_SCRIPT";
+
+/// The environment variable that makes the agent speak ACP v2 through a
+/// [`Bridge`]. The script stays in the v1 form: each line that the agent
+/// writes changes to v2, and each line that it reads changes to the v1 view.
+pub const V2_VARIABLE: &str = "LOTT_FAKE_AGENT_V2";
 
 /// One step of a script.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -893,31 +902,78 @@ pub fn run_from_env() -> ExitCode {
     };
     let text = std::fs::read_to_string(path).expect("the script file is readable");
     let script: Script = serde_json::from_str(&text).expect("the script is valid");
-    run(&script)
+    let bridge = std::env::var_os(V2_VARIABLE).map(|_| Bridge::new());
+    run_with(&script, bridge)
 }
 
 /// Run `script` on the standard streams of this process.
 pub fn run(script: &Script) -> ExitCode {
+    run_with(script, None)
+}
+
+/// Run `script`. With `bridge`, the agent speaks ACP v2.
+fn run_with(script: &Script, bridge: Option<Bridge>) -> ExitCode {
     let mut input = io::stdin().lock();
     let mut last_id = Value::Null;
     let mut pending: VecDeque<(Value, String)> = VecDeque::new();
-    if let Some(code) = run_steps(&script.0, &mut input, &mut last_id, &mut pending) {
+    let mut io = Io {
+        input: &mut input,
+        bridge,
+    };
+    if let Some(code) = run_steps(&script.0, &mut io, &mut last_id, &mut pending) {
         return code;
     }
-    read_all(&mut input, None);
+    io.read_all(None);
     ExitCode::SUCCESS
 }
 
-fn run_steps(
+/// The streams of the agent, with the bridge when the agent speaks v2.
+struct Io<'a, R> {
+    input: &'a mut R,
+    bridge: Option<Bridge>,
+}
+
+impl<R: BufRead> Io<'_, R> {
+    /// Read one line of `lott`, in the v1 view.
+    fn read_line(&mut self) -> Option<String> {
+        let line = read_line(self.input)?;
+        let Some(bridge) = &mut self.bridge else {
+            return Some(line);
+        };
+        let (view, replies) = bridge.from_client(&line);
+        for reply in replies {
+            write_out(&reply);
+        }
+        Some(view)
+    }
+
+    fn read_all(&mut self, save: Option<&Path>) {
+        while let Some(line) = self.read_line() {
+            if let Some(path) = save {
+                append(path, &line);
+            }
+        }
+    }
+
+    /// Write one line of the agent, in the v1 form.
+    fn write(&mut self, line: &str) {
+        match &mut self.bridge {
+            Some(bridge) => bridge.from_agent(line).iter().for_each(|l| write_out(l)),
+            None => write_out(line),
+        }
+    }
+}
+
+fn run_steps<R: BufRead>(
     steps: &[Step],
-    input: &mut impl BufRead,
+    io: &mut Io<'_, R>,
     last_id: &mut Value,
     pending: &mut VecDeque<(Value, String)>,
 ) -> Option<ExitCode> {
     for step in steps {
         match step {
             Step::Record { path } => append(path, &serde_json::to_string(&record()).unwrap()),
-            Step::Read { save } => match read_line(input) {
+            Step::Read { save } => match io.read_line() {
                 Some(line) => {
                     if let Some(path) = save {
                         append(path, &line);
@@ -934,19 +990,19 @@ fn run_steps(
                 }
                 None => return Some(ExitCode::SUCCESS),
             },
-            Step::ReadAll { save } => read_all(input, save.as_deref()),
-            Step::Write { line } => write_out(line),
+            Step::ReadAll { save } => io.read_all(save.as_deref()),
+            Step::Write { line } => io.write(line),
             Step::Respond { result } => {
                 if let Some(pos) = pending.iter().rposition(|(id, _)| *id == *last_id) {
                     pending.remove(pos);
                 }
-                write_out(&json!({ "jsonrpc": "2.0", "id": last_id, "result": result }).to_string())
+                io.write(&json!({ "jsonrpc": "2.0", "id": last_id, "result": result }).to_string())
             }
             Step::RespondError { code, message } => {
                 if let Some(pos) = pending.iter().rposition(|(id, _)| *id == *last_id) {
                     pending.remove(pos);
                 }
-                write_out(
+                io.write(
                     &json!({
                         "jsonrpc": "2.0",
                         "id": last_id,
@@ -961,7 +1017,7 @@ fn run_steps(
                     .position(|(_, m)| m == method)
                     .and_then(|pos| pending.remove(pos))
                     .map_or_else(|| last_id.clone(), |(id, _)| id);
-                write_out(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+                io.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
             }
             Step::RespondForError {
                 method,
@@ -973,7 +1029,7 @@ fn run_steps(
                     .position(|(_, m)| m == method)
                     .and_then(|pos| pending.remove(pos))
                     .map_or_else(|| last_id.clone(), |(id, _)| id);
-                write_out(
+                io.write(
                     &json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -1007,24 +1063,24 @@ fn run_steps(
             Step::CloseStdout => close_stdout(),
             Step::IfArg { arg, then } => {
                 if std::env::args().skip(1).any(|a| a == *arg) {
-                    if let Some(code) = run_steps(then, input, last_id, pending) {
+                    if let Some(code) = run_steps(then, io, last_id, pending) {
                         return Some(code);
                     }
-                    read_all(input, None);
+                    io.read_all(None);
                     return Some(ExitCode::SUCCESS);
                 }
             }
             Step::IfFileExists { path, then } => {
                 if path.exists() {
-                    if let Some(code) = run_steps(then, input, last_id, pending) {
+                    if let Some(code) = run_steps(then, io, last_id, pending) {
                         return Some(code);
                     }
-                    read_all(input, None);
+                    io.read_all(None);
                     return Some(ExitCode::SUCCESS);
                 }
             }
             Step::ReadStdinLine { save } => {
-                if let Some(line) = read_line(input) {
+                if let Some(line) = read_line(io.input) {
                     append(save, &line);
                 }
             }
@@ -1047,14 +1103,6 @@ fn read_line(input: &mut impl BufRead) -> Option<String> {
     match input.read_line(&mut line) {
         Ok(0) | Err(_) => None,
         Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_owned()),
-    }
-}
-
-fn read_all(input: &mut impl BufRead, save: Option<&Path>) {
-    while let Some(line) = read_line(input) {
-        if let Some(path) = save {
-            append(path, &line);
-        }
     }
 }
 

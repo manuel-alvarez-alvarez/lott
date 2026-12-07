@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
@@ -26,11 +26,8 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
+    // These tests start no agent.
     let tests: &[(&str, fn())] = &[
-        (
-            "named_agent_starts_with_configured_arguments",
-            named_agent_starts_with_configured_arguments,
-        ),
         (
             "command_with_a_space_is_not_split_and_fails_to_start",
             command_with_a_space_is_not_split_and_fails_to_start,
@@ -38,14 +35,6 @@ fn main() -> ExitCode {
         (
             "command_does_not_expand_tilde_or_variables",
             command_does_not_expand_tilde_or_variables,
-        ),
-        (
-            "named_agent_env_replaces_parent_variable_and_keeps_others",
-            named_agent_env_replaces_parent_variable_and_keeps_others,
-        ),
-        (
-            "entry_without_a_command_shows_note_and_other_named_agent_starts",
-            entry_without_a_command_shows_note_and_other_named_agent_starts,
         ),
         (
             "invalid_agent_name_shows_note_and_is_absent_from_picker",
@@ -56,10 +45,6 @@ fn main() -> ExitCode {
             no_agent_at_all_shows_guidance_and_escape_quits_with_status_0,
         ),
         (
-            "enter_on_named_agent_in_picker_starts_it_without_consent",
-            enter_on_named_agent_in_picker_starts_it_without_consent,
-        ),
-        (
             "escape_leaves_the_agent_picker_with_status_0_and_starts_no_agent",
             escape_leaves_the_agent_picker_with_status_0_and_starts_no_agent,
         ),
@@ -68,16 +53,8 @@ fn main() -> ExitCode {
             named_agent_without_program_shows_looked_for_hint,
         ),
         (
-            "program_after_the_separator_sends_no_registry_request",
-            program_after_the_separator_sends_no_registry_request,
-        ),
-        (
             "registry_off_lists_only_named_agents_and_sends_no_request",
             registry_off_lists_only_named_agents_and_sends_no_request,
-        ),
-        (
-            "configured_name_hides_a_registry_id",
-            configured_name_hides_a_registry_id,
         ),
         (
             "name_only_in_the_registry_shows_the_consent_and_esc_quits_with_status_0",
@@ -88,20 +65,47 @@ fn main() -> ExitCode {
             quarantined_agent_on_the_command_line_exits_with_status_2,
         ),
         (
-            "named_agent_with_a_quarantined_name_starts",
-            named_agent_with_a_quarantined_name_starts,
-        ),
-        (
-            "installed_agent_starts_without_the_network",
-            installed_agent_starts_without_the_network,
-        ),
-        (
             "package_agent_without_npx_shows_the_reason_and_the_hint",
             package_agent_without_npx_shows_the_reason_and_the_hint,
         ),
         (
             "registry_description_cannot_send_an_escape_sequence",
             registry_description_cannot_send_an_escape_sequence,
+        ),
+    ];
+    // These tests start the fake agent. They run in ACP v1 and in ACP v2.
+    let versioned: &[VersionTest] = &[
+        (
+            "named_agent_starts_with_configured_arguments",
+            named_agent_starts_with_configured_arguments,
+        ),
+        (
+            "named_agent_env_replaces_parent_variable_and_keeps_others",
+            named_agent_env_replaces_parent_variable_and_keeps_others,
+        ),
+        (
+            "entry_without_a_command_shows_note_and_other_named_agent_starts",
+            entry_without_a_command_shows_note_and_other_named_agent_starts,
+        ),
+        (
+            "enter_on_named_agent_in_picker_starts_it_without_consent",
+            enter_on_named_agent_in_picker_starts_it_without_consent,
+        ),
+        (
+            "program_after_the_separator_sends_no_registry_request",
+            program_after_the_separator_sends_no_registry_request,
+        ),
+        (
+            "configured_name_hides_a_registry_id",
+            configured_name_hides_a_registry_id,
+        ),
+        (
+            "named_agent_with_a_quarantined_name_starts",
+            named_agent_with_a_quarantined_name_starts,
+        ),
+        (
+            "installed_agent_starts_without_the_network",
+            installed_agent_starts_without_the_network,
         ),
     ];
     let trials = tests
@@ -112,22 +116,29 @@ fn main() -> ExitCode {
                 Ok(())
             })
         })
+        .chain(in_both_versions(versioned))
         .collect();
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
+    /// A fixture for a test that starts no agent, or that runs only in v1.
     fn new(script: Script) -> Self {
+        Self::in_version(Version::V1, script)
+    }
+
+    fn in_version(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -150,6 +161,7 @@ impl Fixture {
 
     fn command(&self, args: &[&str]) -> CommandBuilder {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args.iter().map(OsStr::new));
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -219,8 +231,9 @@ fn record(path: &str) -> Step {
 }
 
 // Scenario: agent-catalog > Named agent > Named agent with arguments
-fn named_agent_starts_with_configured_arguments() {
-    let fixture = Fixture::new(
+fn named_agent_starts_with_configured_arguments(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
@@ -291,8 +304,8 @@ command = "$HOME/bin/fake-agent"
 }
 
 // Scenario: agent-catalog > Environment of a named agent > Entry replaces a variable
-fn named_agent_env_replaces_parent_variable_and_keeps_others() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn named_agent_env_replaces_parent_variable_and_keeps_others(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     fixture.write_config(
         r#"
 [agents.fake]
@@ -320,8 +333,8 @@ env = { FAKE_MODE = "b" }
 }
 
 // Scenario: agent-catalog > Faults of a named agent > Entry without a command
-fn entry_without_a_command_shows_note_and_other_named_agent_starts() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn entry_without_a_command_shows_note_and_other_named_agent_starts(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     fixture.write_config(
         r#"
 [registry]
@@ -397,8 +410,9 @@ fn no_agent_at_all_shows_guidance_and_escape_quits_with_status_0() {
 }
 
 // Scenario: agent-catalog > Use of the agent picker > Start a named agent
-fn enter_on_named_agent_in_picker_starts_it_without_consent() {
-    let fixture = Fixture::new(
+fn enter_on_named_agent_in_picker_starts_it_without_consent(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
@@ -563,8 +577,8 @@ fn npx_in_path(fixture: &Fixture) {
 }
 
 // Scenario: agent-catalog > Time of the index request > Program after the separator
-fn program_after_the_separator_sends_no_registry_request() {
-    let fixture = Fixture::new(Script::new().then(record("start.jsonl")));
+fn program_after_the_separator_sends_no_registry_request(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new().then(record("start.jsonl")));
     let trap = Trap::new();
     fixture.write_config(&trap.config());
     let mut terminal = fixture.lott(&["--", "fake-agent"]);
@@ -592,8 +606,9 @@ fn registry_off_lists_only_named_agents_and_sends_no_request() {
 }
 
 // Scenario: agent-catalog > Resolution order > Configured name hides a registry ID
-fn configured_name_hides_a_registry_id() {
-    let fixture = Fixture::new(
+fn configured_name_hides_a_registry_id(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
@@ -649,8 +664,9 @@ fn quarantined_agent_on_the_command_line_exits_with_status_2() {
 }
 
 // Scenario: agent-catalog > Quarantined agent > Named agent with a quarantined name
-fn named_agent_with_a_quarantined_name_starts() {
-    let fixture = Fixture::new(
+fn named_agent_with_a_quarantined_name_starts(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
@@ -666,8 +682,9 @@ fn named_agent_with_a_quarantined_name_starts() {
 }
 
 // Scenario: agent-catalog > Installed version > Start without the network
-fn installed_agent_starts_without_the_network() {
-    let fixture = Fixture::new(
+fn installed_agent_starts_without_the_network(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
         Script::new()
             .then(record("start.jsonl"))
             .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),

@@ -1,6 +1,7 @@
 //! The `permissions` capability, proved on the `lott` binary in a
 //! pseudo-terminal, with the fake agent. The tests read the messages that
-//! `lott` sent from the file that the fake agent saves them to.
+//! `lott` sent from the file that the fake agent saves them to. Each test runs
+//! in ACP v1 and in ACP v2.
 //!
 //! This test binary is also the fake agent. When the script variable is set,
 //! `main` runs the script of the fake agent in place of the tests.
@@ -14,8 +15,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "the_answer_of_the_user_is_the_response_to_the_request",
             the_answer_of_the_user_is_the_response_to_the_request,
@@ -38,31 +39,23 @@ fn main() -> ExitCode {
             the_agent_can_withdraw_an_open_request,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the script.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -75,6 +68,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -152,8 +146,8 @@ fn wait_for_dialog(terminal: &Terminal) {
 }
 
 // Scenario: permissions > Answer > Answer on the wire
-fn the_answer_of_the_user_is_the_response_to_the_request() {
-    let fixture = Fixture::new(Script::new());
+fn the_answer_of_the_user_is_the_response_to_the_request(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     asking(fixture.dir.path(), 1)
         // The response of `lott` is the last message that the agent read, so
         // the end of the turn names the prompt.
@@ -185,8 +179,8 @@ fn the_answer_of_the_user_is_the_response_to_the_request() {
 }
 
 // Scenario: permissions > Esc interrupts the turn > Esc in a dialog
-fn esc_interrupts_the_turn_and_cancels_the_request() {
-    let fixture = Fixture::new(Script::new());
+fn esc_interrupts_the_turn_and_cancels_the_request(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     asking(fixture.dir.path(), 2).write_to(&fixture.path("script.json"));
     let mut terminal = fixture.lott();
     terminal.press(b"go\r");
@@ -219,8 +213,8 @@ fn esc_interrupts_the_turn_and_cancels_the_request() {
 }
 
 // Scenario: permissions > Withdrawn request > Agent cancels the request
-fn the_agent_can_withdraw_an_open_request() {
-    let fixture = Fixture::new(Script::new());
+fn the_agent_can_withdraw_an_open_request(version: Version) {
+    let fixture = Fixture::new(version, Script::new());
     let options = json!([{ "optionId": "allow-once", "name": "Yes", "kind": "allow_once" }]);
     Script::new()
         .handshake(agent())

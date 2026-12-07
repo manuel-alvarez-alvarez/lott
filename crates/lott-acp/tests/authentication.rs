@@ -1,9 +1,12 @@
-//! ACP v1 wire tests for the `authentication` capability.
+//! Wire tests for the `authentication` capability, in each ACP version.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::action;
 use lott_core::model::{ContentBlock, Item, LocalId, Message, MessageKind, PromptId, SessionId};
 use lott_core::shell::{Dialog, Focus, Overlay};
@@ -21,8 +24,8 @@ struct Harness {
 }
 
 impl Harness {
-    fn with_result(result: Value) -> Self {
-        let machine = Machine::new("fake-agent");
+    fn with_result(version: Version, result: Value) -> Self {
+        let machine = Machine::new(version, "fake-agent");
         let mut state = State::default();
         state.set_directory(PathBuf::from(CWD));
         let mut harness = Harness {
@@ -123,8 +126,7 @@ fn init_with_methods(methods: Value, caps: Value) -> Value {
 }
 
 // Scenario: authentication > Auth methods of the agent > Two methods
-#[test]
-fn initialize_auth_methods_keep_order_in_login_view() {
+fn initialize_auth_methods_keep_order_in_login_view(version: Version) {
     let result = init_with_methods(
         json!([
             { "id": "api-key", "name": "API key" },
@@ -132,7 +134,7 @@ fn initialize_auth_methods_keep_order_in_login_view() {
         ]),
         json!({}),
     );
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -143,10 +145,9 @@ fn initialize_auth_methods_keep_order_in_login_view() {
 }
 
 // Scenario: authentication > Login with an agent method > User selects an agent method
-#[test]
-fn selecting_agent_method_sends_authenticate_with_method_id() {
+fn selecting_agent_method_sends_authenticate_with_method_id(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -165,10 +166,9 @@ fn selecting_agent_method_sends_authenticate_with_method_id() {
 
 // Scenario: authentication > Cancel of a login request > User cancels the wait
 // Scenario: authentication > Cancel of a login request > Agent confirms the cancel
-#[test]
-fn cancelling_login_sends_cancel_request_and_ignores_32800() {
+fn cancelling_login_sends_cancel_request_and_ignores_32800(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     assert_eq!(new_id, 2);
     h.respond(new_id, json!({ "sessionId": "s1" }));
@@ -193,10 +193,9 @@ fn cancelling_login_sends_cancel_request_and_ignores_32800() {
 
 // Scenario: authentication > Login need > New session needs a login
 // Scenario: authentication > Result of a login request > Login succeeds
-#[test]
-fn authenticate_ok_closes_login_view_and_sends_session_new_again() {
+fn authenticate_ok_closes_login_view_and_sends_session_new_again(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let first_new = h.last("session/new")["id"].as_u64().unwrap();
     h.respond_error(first_new, -32000, "auth required");
     assert_eq!(h.state.focus(), Focus::Overlay(Overlay::Login));
@@ -211,10 +210,9 @@ fn authenticate_ok_closes_login_view_and_sends_session_new_again() {
 }
 
 // Scenario: authentication > Result of a login request > Login fails
-#[test]
-fn authenticate_error_keeps_view_open_and_shows_error_without_retrying() {
+fn authenticate_error_keeps_view_open_and_shows_error_without_retrying(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let first_new = h.last("session/new")["id"].as_u64().unwrap();
     h.respond_error(first_new, -32000, "auth required");
 
@@ -229,10 +227,9 @@ fn authenticate_error_keeps_view_open_and_shows_error_without_retrying() {
 
 // Scenario: authentication > Login need > Prompt needs a login
 // Scenario: authentication > Failed action after a login > Prompt runs again
-#[test]
-fn failed_prompt_runs_again_once_with_one_user_message() {
+fn failed_prompt_runs_again_once_with_one_user_message(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -274,10 +271,9 @@ fn failed_prompt_runs_again_once_with_one_user_message() {
 
 // Scenario: authentication > Second login need for the same action > Agent refuses again
 // Scenario: authentication > Second login need for the same action > New action of the user
-#[test]
-fn second_32000_on_retried_prompt_writes_note_and_new_prompt_reopens_view() {
+fn second_32000_on_retried_prompt_writes_note_and_new_prompt_reopens_view(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -308,10 +304,12 @@ fn second_32000_on_retried_prompt_writes_note_and_new_prompt_reopens_view() {
 }
 
 // Scenario: authentication > Logout > User logs out
+// Only v1: the scenario names `logout` and a v1 logout capability. In v2, `agent.logout` needs
+// one or more `authMethods`, and `lott` sends `auth/logout` (acp-v2 > Auth of version 2).
 #[test]
 fn logout_sends_empty_params_and_shows_logged_out() {
     let result = init_with_methods(json!([]), json!({ "auth": { "logout": {} } }));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -328,10 +326,12 @@ fn logout_sends_empty_params_and_shows_logged_out() {
 }
 
 // Scenario: authentication > Logout > Logout fails
+// Only v1: the scenario names `logout`. In v2, `agent.logout` needs one or more `authMethods`,
+// and `lott` sends `auth/logout` (acp-v2 > Auth of version 2).
 #[test]
 fn logout_error_shows_formatted_error_in_footer() {
     let result = init_with_methods(json!([]), json!({ "auth": { "logout": {} } }));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -344,13 +344,12 @@ fn logout_error_shows_formatted_error_in_footer() {
 }
 
 // Scenario: authentication > Login need > Second error while the view is open
-#[test]
-fn second_32000_from_session_list_keeps_session_new_as_failed_action() {
+fn second_32000_from_session_list_keeps_session_new_as_failed_action(version: Version) {
     let result = init_with_methods(
         json!([{ "id": "api-key", "name": "API key" }]),
         json!({ "sessionCapabilities": { "list": {} } }),
     );
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond_error(new_id, -32000, "auth required");
     assert_eq!(h.state.focus(), Focus::Overlay(Overlay::Login));
@@ -373,10 +372,12 @@ fn second_32000_from_session_list_keeps_session_new_as_failed_action() {
     let _ = LocalId(1);
 }
 
+// Only v1: v2 sends `session/prompt` in each activity, so the machine does not hold the
+// second prompt (acp-v2 > Prompt request of version 2).
 #[test]
 fn held_prompt_stays_unsent_when_active_prompt_gets_32000_and_runs_after_login() {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -424,11 +425,12 @@ fn held_prompt_stays_unsent_when_active_prompt_gets_32000_and_runs_after_login()
     );
 }
 
+// Only v1: the test uses the v1 steering extension `_session/steering`.
 #[test]
 fn held_prompt_stays_unsent_when_steering_gets_32000_until_login_ends() {
     let mut result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
     result["_meta"] = json!({ "steering": { "supported": true } });
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -487,10 +489,12 @@ fn held_prompt_stays_unsent_when_steering_gets_32000_until_login_ends() {
     );
 }
 
+// Only v1: v2 sends `session/prompt` in each activity, so the machine does not hold the
+// second prompt (acp-v2 > Prompt request of version 2).
 #[test]
 fn held_prompt_stays_unsent_when_manual_login_opens_before_turn_completes() {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -529,10 +533,9 @@ fn held_prompt_stays_unsent_when_manual_login_opens_before_turn_completes() {
     );
 }
 
-#[test]
-fn queued_prompt_of_the_state_stays_unsent_when_turn_ends_during_login() {
+fn queued_prompt_of_the_state_stays_unsent_when_turn_ends_during_login(version: Version) {
     let result = init_with_methods(json!([{ "id": "api-key", "name": "API key" }]), json!({}));
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(version, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -563,6 +566,8 @@ fn queued_prompt_of_the_state_stays_unsent_when_turn_ends_during_login() {
     assert_eq!(h.state.visible().unwrap().queue.len(), 0);
 }
 
+// Only v1: v2 sends `session/prompt` in each activity, so the machine does not hold the
+// second prompt (acp-v2 > Prompt request of version 2).
 #[test]
 fn held_prompt_stays_unsent_across_manual_login_method_selection_and_auth() {
     let result = init_with_methods(
@@ -572,7 +577,7 @@ fn held_prompt_stays_unsent_across_manual_login_method_selection_and_auth() {
         ]),
         json!({}),
     );
-    let mut h = Harness::with_result(result);
+    let mut h = Harness::with_result(Version::V1, result);
     let new_id = h.last("session/new")["id"].as_u64().unwrap();
     h.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -621,3 +626,15 @@ fn held_prompt_stays_unsent_across_manual_login_method_selection_and_auth() {
         json!([{ "type": "text", "text": "queued after auth" }])
     );
 }
+
+in_both_versions!(
+    initialize_auth_methods_keep_order_in_login_view,
+    selecting_agent_method_sends_authenticate_with_method_id,
+    cancelling_login_sends_cancel_request_and_ignores_32800,
+    authenticate_ok_closes_login_view_and_sends_session_new_again,
+    authenticate_error_keeps_view_open_and_shows_error_without_retrying,
+    failed_prompt_runs_again_once_with_one_user_message,
+    second_32000_on_retried_prompt_writes_note_and_new_prompt_reopens_view,
+    second_32000_from_session_list_keeps_session_new_as_failed_action,
+    queued_prompt_of_the_state_stays_unsent_when_turn_ends_during_login,
+);

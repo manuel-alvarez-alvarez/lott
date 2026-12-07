@@ -4,7 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
+
 use lott_core::model::Item;
 use lott_core::{Event, Key, State};
 use lott_fake_agent::{cancel_request, initialize_result, permission_request, tool_call_message};
@@ -20,8 +24,8 @@ struct Loop {
 
 impl Loop {
     /// A connected agent with the idle session `s1` and the turn of a prompt.
-    fn new() -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn new(version: Version) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut this = Loop {
             machine,
@@ -153,9 +157,8 @@ impl Loop {
 }
 
 // Scenario: permissions > Permission request > Request for an unknown tool call
-#[test]
-fn a_request_for_an_unknown_tool_call_makes_the_tool_call() {
-    let mut run = Loop::new();
+fn a_request_for_an_unknown_tool_call_makes_the_tool_call(version: Version) {
+    let mut run = Loop::new(version);
     run.ask(
         3,
         json!({ "toolCallId": "t9", "title": "Write a.txt", "kind": "edit" }),
@@ -170,9 +173,8 @@ fn a_request_for_an_unknown_tool_call_makes_the_tool_call() {
 }
 
 // Scenario: permissions > Permission request > Request changes the title
-#[test]
-fn a_request_changes_the_title_of_the_tool_call() {
-    let mut run = Loop::new();
+fn a_request_changes_the_title_of_the_tool_call(version: Version) {
+    let mut run = Loop::new(version);
     run.line(&tool_call_message("s1", "t1", "Terminal", "pending"));
     assert!(run.rows().contains(&"○ Terminal".to_owned()));
     run.ask(3, json!({ "toolCallId": "t1", "title": "rm -rf build" }));
@@ -185,9 +187,8 @@ fn a_request_changes_the_title_of_the_tool_call() {
 }
 
 // Scenario: permissions > A reject option is an answer > Reject and continue
-#[test]
-fn a_reject_option_answers_and_does_not_interrupt() {
-    let mut run = Loop::new();
+fn a_reject_option_answers_and_does_not_interrupt(version: Version) {
+    let mut run = Loop::new(version);
     run.ask(3, json!({ "toolCallId": "t1", "title": "Write a.txt" }));
     run.wait(500);
     run.key("n");
@@ -201,9 +202,11 @@ fn a_reject_option_answers_and_does_not_interrupt() {
 }
 
 // Scenario: permissions > Withdrawn request > Turn ends with an open request
+// Only v1: in v2 an `idle` state does not answer a waiting request
+// (acp-v2 > Waiting requests after an interrupt of version 2).
 #[test]
 fn the_end_of_the_turn_closes_the_open_dialog_with_a_message() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.ask(3, json!({ "toolCallId": "t1", "title": "Write a.txt" }));
     assert!(!run.dialog().is_empty());
     let prompt = run.id_of("session/prompt");
@@ -216,9 +219,8 @@ fn the_end_of_the_turn_closes_the_open_dialog_with_a_message() {
 }
 
 // Scenario: permissions > One response for each request > Cancel after the answer
-#[test]
-fn a_late_cancel_after_the_answer_sends_nothing() {
-    let mut run = Loop::new();
+fn a_late_cancel_after_the_answer_sends_nothing(version: Version) {
+    let mut run = Loop::new(version);
     run.ask(7, json!({ "toolCallId": "t1", "title": "Write a.txt" }));
     run.wait(500);
     run.key("1");
@@ -229,11 +231,11 @@ fn a_late_cancel_after_the_answer_sends_nothing() {
     assert_eq!(run.state.footer_message(), None);
 }
 
-/// The request makes its tool call and its diff. The v2 `tool_call` subject
-/// uses the same path in the model; the v2 adapter is a later task.
+/// The request makes its tool call and its diff. Only v1: a v2 diff has no
+/// `oldText` and `newText` (acp-v2 > Diff content of version 2).
 #[test]
 fn a_request_with_a_diff_makes_the_tool_call_and_shows_the_diff() {
-    let mut run = Loop::new();
+    let mut run = Loop::new(Version::V1);
     run.ask(
         3,
         json!({
@@ -245,3 +247,10 @@ fn a_request_with_a_diff_makes_the_tool_call_and_shows_the_diff() {
     assert_eq!(run.tool_calls(), 1);
     assert!(run.dialog().join("\n").contains("+new"));
 }
+
+in_both_versions!(
+    a_request_for_an_unknown_tool_call_makes_the_tool_call,
+    a_request_changes_the_title_of_the_tool_call,
+    a_reject_option_answers_and_does_not_interrupt,
+    a_late_cancel_after_the_answer_sends_nothing,
+);

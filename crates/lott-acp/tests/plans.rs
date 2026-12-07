@@ -1,9 +1,12 @@
-//! Wire and state loop tests of the `plans` capability on ACP v1: the plan
-//! messages of the fake agent reach the plans of the session.
+//! Wire and state loop tests of the `plans` capability in both versions of
+//! ACP: the plan messages of the fake agent reach the plans of the session.
 
 use std::path::PathBuf;
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::model::Session;
 use lott_core::{Event, Settings, State};
 use lott_fake_agent::{
@@ -18,8 +21,8 @@ struct Loop {
 
 impl Loop {
     /// A state that has connected and opened the session `s1`.
-    fn new() -> Self {
-        let mut machine = Machine::new("fake-agent");
+    fn new(version: Version) -> Self {
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut state = State::new(Settings::default(), Vec::new());
         state.set_directory(PathBuf::from("/work/app"));
@@ -73,9 +76,10 @@ impl Loop {
     }
 }
 
+// Only v1: the legacy update `plan` does not exist in v2 (acp-v2, Plans of version 2).
 #[test]
 fn an_entry_with_an_unknown_status_and_priority_shows_as_pending_and_medium() {
-    let mut lp = Loop::new();
+    let mut lp = Loop::new(Version::V1);
     lp.line(&legacy_plan(
         "s1",
         vec![plan_entry("Step", "urgent", "blocked")],
@@ -84,9 +88,10 @@ fn an_entry_with_an_unknown_status_and_priority_shows_as_pending_and_medium() {
     assert_eq!(lp.view(), ["Plan · 0/1 done", "□ Step"]);
 }
 
+// Only v1: the legacy update `plan` does not exist in v2 (acp-v2, Plans of version 2).
 #[test]
 fn a_legacy_plan_and_a_named_plan_are_two_plans_that_a_removal_ends() {
-    let mut lp = Loop::new();
+    let mut lp = Loop::new(Version::V1);
     lp.line(&legacy_plan("s1", vec![plan_entry("a", "high", "pending")]));
     lp.line(&items_plan(
         "s1",
@@ -99,9 +104,10 @@ fn a_legacy_plan_and_a_named_plan_are_two_plans_that_a_removal_ends() {
     assert_eq!(lp.rows(), ["Plan 0/1 ▸ ! a"]);
 }
 
-#[test]
-fn a_markdown_plan_keeps_its_path_and_a_plan_of_an_unknown_type_shows_in_the_view_only() {
-    let mut lp = Loop::new();
+fn a_markdown_plan_keeps_its_path_and_a_plan_of_an_unknown_type_shows_in_the_view_only(
+    version: Version,
+) {
+    let mut lp = Loop::new(version);
     lp.line(&markdown_plan(
         "s1",
         "p1",
@@ -120,3 +126,7 @@ fn a_markdown_plan_keeps_its_path_and_a_plan_of_an_unknown_type_shows_in_the_vie
         ]
     );
 }
+
+in_both_versions!(
+    a_markdown_plan_keeps_its_path_and_a_plan_of_an_unknown_type_shows_in_the_view_only,
+);

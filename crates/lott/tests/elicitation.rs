@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "a_form_is_answered_with_the_values_of_the_user",
             a_form_is_answered_with_the_values_of_the_user,
@@ -50,30 +50,22 @@ fn main() -> ExitCode {
             a_question_with_no_session_shows_before_any_session,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the script.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(version: Version) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -86,6 +78,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -166,8 +159,8 @@ fn script_with_session(fixture: &Fixture) -> Script {
 }
 
 // Scenario: elicitation > Accept answer of a form > Answer with each type
-fn a_form_is_answered_with_the_values_of_the_user() {
-    let fixture = Fixture::new();
+fn a_form_is_answered_with_the_values_of_the_user(version: Version) {
+    let fixture = Fixture::new(version);
     let saved = fixture.path("saved");
     let script = script_with_session(&fixture)
         .request_form(
@@ -223,8 +216,8 @@ fn a_form_is_answered_with_the_values_of_the_user() {
 }
 
 // Scenario: elicitation > Open the URL > Opener works
-fn the_opener_gets_the_url_as_its_one_argument() {
-    let fixture = Fixture::new();
+fn the_opener_gets_the_url_as_its_one_argument(version: Version) {
+    let fixture = Fixture::new(version);
     let saved = fixture.path("saved");
     let url = "https://auth.example.com/device?code=A&B";
     let script = script_with_session(&fixture)
@@ -249,8 +242,8 @@ fn the_opener_gets_the_url_as_its_one_argument() {
 
 // Scenario: elicitation > Opener that fails > No opener
 // Scenario: elicitation > Opener that fails > User confirms
-fn no_opener_leaves_the_question_open_with_a_continue_button() {
-    let fixture = Fixture::new();
+fn no_opener_leaves_the_question_open_with_a_continue_button(version: Version) {
+    let fixture = Fixture::new(version);
     let saved = fixture.path("saved");
     let script = script_with_session(&fixture)
         .request_url(
@@ -282,8 +275,8 @@ fn no_opener_leaves_the_question_open_with_a_continue_button() {
 }
 
 // Scenario: elicitation > Layout of a URL question > Device login
-fn the_agent_alone_never_opens_a_link() {
-    let fixture = Fixture::new();
+fn the_agent_alone_never_opens_a_link(version: Version) {
+    let fixture = Fixture::new(version);
     let script = script_with_session(&fixture).request_url(
         7,
         Some("s1"),
@@ -304,8 +297,8 @@ fn the_agent_alone_never_opens_a_link() {
 }
 
 // Scenario: elicitation > Browser step > Browser step ends
-fn the_browser_step_notes_reach_the_transcript() {
-    let fixture = Fixture::new();
+fn the_browser_step_notes_reach_the_transcript(version: Version) {
+    let fixture = Fixture::new(version);
     let gate = fixture.path("gate");
     let script = script_with_session(&fixture)
         .request_url(
@@ -331,8 +324,8 @@ fn the_browser_step_notes_reach_the_transcript() {
     quit(&mut terminal);
 }
 
-fn a_question_with_no_session_shows_before_any_session() {
-    let fixture = Fixture::new();
+fn a_question_with_no_session_shows_before_any_session(version: Version) {
+    let fixture = Fixture::new(version);
     let script = Script::new().handshake(agent()).request_url(
         3,
         None,

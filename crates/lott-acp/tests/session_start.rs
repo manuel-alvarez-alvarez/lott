@@ -3,11 +3,15 @@
 //!
 //! The machine and the state run in one loop: the keys go to the state, its
 //! commands go to the machine, and the lines of the agent go to the machine.
+//! Each test runs in both versions of ACP, or in v1 only with a reason.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use lott_acp::v1::{Machine, Output};
+#[macro_use]
+mod common;
+
+use common::{Machine, Output, Version};
 use lott_core::model::{ContentBlock, Item, MessageKind, Session, ToolStatus};
 use lott_core::shell::{Focus, Overlay};
 use lott_core::{
@@ -31,17 +35,22 @@ struct Loop {
 impl Loop {
     /// A connected agent with `capabilities` in `/work/app`. `setup` runs
     /// before the handshake.
-    fn connect(capabilities: Value, setup: impl FnOnce(&mut State)) -> Self {
-        Self::with_state(State::default(), capabilities, setup)
+    fn connect(version: Version, capabilities: Value, setup: impl FnOnce(&mut State)) -> Self {
+        Self::with_state(version, State::default(), capabilities, setup)
     }
 
-    fn with_state(mut state: State, capabilities: Value, setup: impl FnOnce(&mut State)) -> Self {
+    fn with_state(
+        version: Version,
+        mut state: State,
+        capabilities: Value,
+        setup: impl FnOnce(&mut State),
+    ) -> Self {
         state.set_directory(PathBuf::from("/work/app"));
         state.set_selected_agent(SelectedAgent::Program {
             identity: AGENT.into(),
         });
         setup(&mut state);
-        let mut machine = Machine::new("fake-agent");
+        let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
         let mut run = Loop {
             machine,
@@ -128,7 +137,7 @@ impl Loop {
         self.run("agent.restart");
         assert!(self.state.take_restart(), "the loop starts the agent again");
         self.state.update(Event::AgentStarting);
-        self.machine = Machine::new("fake-agent");
+        self.machine = Machine::new(self.machine.version(), "fake-agent");
         self.lines.clear();
         let start = self.machine.start();
         self.absorb(start);
@@ -151,6 +160,15 @@ impl Loop {
 
     fn id_of(&self, method: &str) -> u64 {
         self.last(method)["id"].as_u64().expect("an ID")
+    }
+
+    /// The method that opens a stored session with its history. In v2,
+    /// `lott` sends `session/resume` with a replay.
+    fn open(&self) -> &'static str {
+        match self.machine.version() {
+            Version::V1 => "session/load",
+            Version::V2 => "session/resume",
+        }
     }
 
     /// Answer the last `session/new` with `id`.
@@ -222,9 +240,8 @@ fn entry(id: &str, cwd: &str, age: u64) -> SessionEntry {
 }
 
 // Scenario: sessions > Continue the last session > Newest session on the second page
-#[test]
-fn continue_reads_all_pages_and_opens_the_newest_session() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Continue));
+fn continue_reads_all_pages_and_opens_the_newest_session(version: Version) {
+    let mut run = Loop::connect(version, can(true, &["list"]), start(StartSession::Continue));
     let first = run.last("session/list").clone();
     assert_eq!(first["params"], json!({ "cwd": "/work/app" }));
     run.answer(
@@ -243,29 +260,31 @@ fn continue_reads_all_pages_and_opens_the_newest_session() {
     );
 
     assert_eq!(run.sent("session/list").len(), 2);
-    assert_eq!(run.last("session/load")["params"]["sessionId"], "s2");
+    assert_eq!(run.last(run.open())["params"]["sessionId"], "s2");
     assert!(run.sent("session/new").is_empty());
 }
 
 // Scenario: sessions > Continue the last session > Agent without a list
+// Only v1: a v2 agent with sessions can always list them (acp-v2, Capabilities of
+// version 2).
 #[test]
 fn continue_without_a_list_uses_the_local_index() {
+    let version = Version::V1;
     let entries = vec![entry("s3", "/work/app", 100), entry("s4", "/work/app", 10)];
-    let mut run = Loop::connect(can(true, &[]), |state| {
+    let mut run = Loop::connect(version, can(true, &[]), |state| {
         state.load_session_index(SessionIndex::new(entries));
         state.set_start_session(StartSession::Continue, None);
     });
 
     assert!(run.sent("session/list").is_empty());
-    assert_eq!(run.last("session/load")["params"]["sessionId"], "s4");
+    assert_eq!(run.last(run.open())["params"]["sessionId"], "s4");
     assert!(run.sent("session/new").is_empty());
-    run.answer("session/load", json!({}));
+    run.answer(run.open(), json!({}));
 }
 
 // Scenario: sessions > Continue the last session > Very long list
-#[test]
-fn continue_stops_after_one_thousand_sessions() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Continue));
+fn continue_stops_after_one_thousand_sessions(version: Version) {
+    let mut run = Loop::connect(version, can(true, &["list"]), start(StartSession::Continue));
     for index in 0..10 {
         assert_eq!(run.sent("session/list").len(), index + 1);
         run.answer(
@@ -278,13 +297,12 @@ fn continue_stops_after_one_thousand_sessions() {
     }
 
     assert_eq!(run.sent("session/list").len(), 10);
-    assert_eq!(run.last("session/load")["params"]["sessionId"], "p0");
+    assert_eq!(run.last(run.open())["params"]["sessionId"], "p0");
 }
 
 // Scenario: sessions > Continue with no earlier session > No session in this directory
-#[test]
-fn continue_with_an_empty_list_makes_a_session_with_a_note() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Continue));
+fn continue_with_an_empty_list_makes_a_session_with_a_note(version: Version) {
+    let mut run = Loop::connect(version, can(true, &["list"]), start(StartSession::Continue));
     run.answer("session/list", json!({ "sessions": [] }));
     run.ready("s1");
 
@@ -293,44 +311,52 @@ fn continue_with_an_empty_list_makes_a_session_with_a_note() {
 }
 
 // Scenario: sessions > Resume option > Resume by ID
+// Only v1: the scenario names a v1 agent and `session/load`.
 #[test]
 fn resume_by_id_opens_that_session_in_the_directory_of_the_run() {
+    let version = Version::V1;
     let run = Loop::connect(
+        version,
         can(true, &[]),
         start(StartSession::Resume(Some("s9".into()))),
     );
 
-    let request = run.last("session/load");
+    let request = run.last(run.open());
     assert_eq!(request["params"]["sessionId"], "s9");
     assert_eq!(request["params"]["cwd"], "/work/app");
     assert!(run.sent("session/new").is_empty());
 }
 
-#[test]
-fn resume_by_id_uses_the_directory_of_the_index_entry() {
+fn resume_by_id_uses_the_directory_of_the_index_entry(version: Version) {
     let entries = vec![entry("s9", "/work/other", 10)];
-    let run = Loop::connect(can(true, &[]), |state| {
+    let run = Loop::connect(version, can(true, &[]), |state| {
         state.load_session_index(SessionIndex::new(entries));
         state.set_start_session(StartSession::Resume(Some("s9".into())), None);
     });
 
-    assert_eq!(run.last("session/load")["params"]["cwd"], "/work/other");
+    assert_eq!(run.last(run.open())["params"]["cwd"], "/work/other");
 }
 
 // Scenario: sessions > Resume option > Resume with no ID
 // Scenario: command-line > Session ID of the resume option > No session ID before the separator
-#[test]
-fn resume_with_no_id_opens_the_session_list() {
-    let run = Loop::connect(can(true, &["list"]), start(StartSession::Resume(None)));
+fn resume_with_no_id_opens_the_session_list(version: Version) {
+    let run = Loop::connect(
+        version,
+        can(true, &["list"]),
+        start(StartSession::Resume(None)),
+    );
 
     assert_eq!(run.state.focus(), Focus::Overlay(Overlay::SessionList));
     assert!(run.sent("session/new").is_empty());
 }
 
 // Scenario: sessions > Resume option > Escape makes a new session
-#[test]
-fn escape_in_the_resume_list_makes_a_new_session() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Resume(None)));
+fn escape_in_the_resume_list_makes_a_new_session(version: Version) {
+    let mut run = Loop::connect(
+        version,
+        can(true, &["list"]),
+        start(StartSession::Resume(None)),
+    );
 
     run.press("esc");
 
@@ -339,13 +365,16 @@ fn escape_in_the_resume_list_makes_a_new_session() {
 }
 
 // Scenario: sessions > Open failure at the start > Unknown session ID
+// Only v1: the scenario names a v1 agent and `session/load`.
 #[test]
 fn an_unknown_resume_id_makes_a_new_session_with_a_note() {
+    let version = Version::V1;
     let mut run = Loop::connect(
+        version,
         can(true, &[]),
         start(StartSession::Resume(Some("nope".into()))),
     );
-    run.answer_error("session/load", -32002, "not found");
+    run.answer_error(run.open(), -32002, "not found");
     run.ready("s1");
 
     assert_eq!(run.texts("s1"), ["The agent does not know this session"]);
@@ -354,9 +383,13 @@ fn an_unknown_resume_id_makes_a_new_session_with_a_note() {
 }
 
 // Scenario: sessions > Open failure at the start > Agent cannot open stored sessions
+// Only v1: a v2 agent with sessions can always resume them (acp-v2, Capabilities
+// of version 2).
 #[test]
 fn an_agent_that_cannot_open_makes_a_new_session_with_a_note() {
+    let version = Version::V1;
     let mut run = Loop::connect(
+        version,
         can(false, &[]),
         start(StartSession::Resume(Some("s9".into()))),
     );
@@ -367,9 +400,8 @@ fn an_agent_that_cannot_open_makes_a_new_session_with_a_note() {
 }
 
 // Scenario: sessions > Open failure at the start > List fails
-#[test]
-fn a_failed_list_makes_a_new_session_with_the_error_text() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Continue));
+fn a_failed_list_makes_a_new_session_with_the_error_text(version: Version) {
+    let mut run = Loop::connect(version, can(true, &["list"]), start(StartSession::Continue));
     run.answer_error("session/list", -32603, "boom");
     run.ready("s1");
 
@@ -377,9 +409,8 @@ fn a_failed_list_makes_a_new_session_with_the_error_text() {
 }
 
 // Scenario: command-line > First prompt option > First prompt of a new session
-#[test]
-fn the_first_prompt_goes_to_the_first_new_session_only() {
-    let mut run = Loop::connect(can(false, &[]), |state| {
+fn the_first_prompt_goes_to_the_first_new_session_only(version: Version) {
+    let mut run = Loop::connect(version, can(false, &[]), |state| {
         state.set_start_session(StartSession::New, Some("fix the test".into()));
     });
     assert!(run.sent("session/prompt").is_empty());
@@ -397,9 +428,8 @@ fn the_first_prompt_goes_to_the_first_new_session_only() {
 }
 
 // Scenario: command-line > First prompt option > First prompt after a resume
-#[test]
-fn the_first_prompt_waits_for_the_stored_session_to_open() {
-    let mut run = Loop::connect(can(true, &[]), |state| {
+fn the_first_prompt_waits_for_the_stored_session_to_open(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |state| {
         state.set_start_session(
             StartSession::Resume(Some("s9".into())),
             Some("go on".into()),
@@ -407,7 +437,7 @@ fn the_first_prompt_waits_for_the_stored_session_to_open() {
     });
     assert!(run.sent("session/prompt").is_empty());
 
-    run.answer("session/load", json!({}));
+    run.answer(run.open(), json!({}));
 
     let prompt = run.last("session/prompt");
     assert_eq!(prompt["params"]["sessionId"], "s9");
@@ -417,26 +447,24 @@ fn the_first_prompt_waits_for_the_stored_session_to_open() {
     );
 }
 
-#[test]
-fn the_first_prompt_is_lost_when_the_stored_session_does_not_open() {
-    let mut run = Loop::connect(can(true, &[]), |state| {
+fn the_first_prompt_is_lost_when_the_stored_session_does_not_open(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |state| {
         state.set_start_session(
             StartSession::Resume(Some("s9".into())),
             Some("go on".into()),
         );
     });
-    run.answer_error("session/load", -32002, "not found");
+    run.answer_error(run.open(), -32002, "not found");
     run.ready("s1");
 
     assert!(run.sent("session/prompt").is_empty());
 }
 
 // Scenario: command-line > First prompt option > Session does not open
-#[test]
-fn no_prompt_goes_out_when_initialize_answers_with_an_error() {
+fn no_prompt_goes_out_when_initialize_answers_with_an_error(version: Version) {
     let mut state = State::default();
     state.set_start_session(StartSession::New, Some("fix the test".into()));
-    let mut machine = Machine::new("fake-agent");
+    let mut machine = Machine::new(version, "fake-agent");
     let _ = machine.start();
     let error = json!({ "code": -32603, "message": "boom" });
     let outputs =
@@ -460,9 +488,8 @@ fn no_prompt_goes_out_when_initialize_answers_with_an_error() {
     assert!(lines.iter().all(|line| !line.contains("session/")));
 }
 
-#[test]
-fn a_page_that_crosses_one_thousand_sessions_is_cut_at_one_thousand() {
-    let mut run = Loop::connect(can(true, &["list"]), start(StartSession::Continue));
+fn a_page_that_crosses_one_thousand_sessions_is_cut_at_one_thousand(version: Version) {
+    let mut run = Loop::connect(version, can(true, &["list"]), start(StartSession::Continue));
     let mut sessions = page(0, 1500, "2026-12-01T00:00:00Z")
         .as_array()
         .unwrap()
@@ -474,13 +501,15 @@ fn a_page_that_crosses_one_thousand_sessions_is_cut_at_one_thousand() {
     );
 
     assert_eq!(run.sent("session/list").len(), 1);
-    assert_eq!(run.last("session/load")["params"]["sessionId"], "p0");
+    assert_eq!(run.last(run.open())["params"]["sessionId"], "p0");
 }
 
 /// A run with the ready session `s1` titled `Port race` and one prompt.
-fn run_with_prompt(capabilities: Value, words: &[&str]) -> Loop {
+fn run_with_prompt(version: Version, capabilities: Value, words: &[&str]) -> Loop {
     let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
-    let mut run = Loop::connect(capabilities, move |state| state.set_agent_words(words));
+    let mut run = Loop::connect(version, capabilities, move |state| {
+        state.set_agent_words(words)
+    });
     run.ready("s1");
     run.line(&session_info_update("s1", Some(Some("Port race")), None));
     run.prompt("hi");
@@ -488,9 +517,8 @@ fn run_with_prompt(capabilities: Value, words: &[&str]) -> Loop {
 }
 
 // Scenario: sessions > Resume hint at the exit > One session with a prompt
-#[test]
-fn a_session_with_a_prompt_has_a_resume_line() {
-    let run = run_with_prompt(can(true, &[]), &["--", "fake-agent"]);
+fn a_session_with_a_prompt_has_a_resume_line(version: Version) {
+    let run = run_with_prompt(version, can(true, &[]), &["--", "fake-agent"]);
 
     assert_eq!(
         run.state.exit_lines(),
@@ -499,9 +527,8 @@ fn a_session_with_a_prompt_has_a_resume_line() {
 }
 
 // Scenario: sessions > Resume hint at the exit > Two sessions
-#[test]
-fn the_lines_follow_the_order_of_creation() {
-    let mut run = run_with_prompt(can(true, &[]), &["--", "fake-agent"]);
+fn the_lines_follow_the_order_of_creation(version: Version) {
+    let mut run = run_with_prompt(version, can(true, &[]), &["--", "fake-agent"]);
     run.run("session.new");
     run.ready("s2");
     run.line(&session_info_update("s2", Some(Some("Second")), None));
@@ -517,9 +544,8 @@ fn the_lines_follow_the_order_of_creation() {
 }
 
 // Scenario: sessions > Resume hint at the exit > Disconnected session
-#[test]
-fn a_disconnected_session_has_a_resume_line() {
-    let mut run = run_with_prompt(can(true, &[]), &["--", "fake-agent"]);
+fn a_disconnected_session_has_a_resume_line(version: Version) {
+    let mut run = run_with_prompt(version, can(true, &[]), &["--", "fake-agent"]);
 
     run.exit_agent();
 
@@ -527,9 +553,12 @@ fn a_disconnected_session_has_a_resume_line() {
 }
 
 // Scenario: sessions > Agent part of the resume hint > Argument with a space
-#[test]
-fn each_word_of_the_agent_part_is_quoted_for_a_shell() {
-    let run = run_with_prompt(can(true, &[]), &["--", "fake-agent", "--flag", "two words"]);
+fn each_word_of_the_agent_part_is_quoted_for_a_shell(version: Version) {
+    let run = run_with_prompt(
+        version,
+        can(true, &[]),
+        &["--", "fake-agent", "--flag", "two words"],
+    );
 
     assert_eq!(
         run.state.exit_lines(),
@@ -538,9 +567,8 @@ fn each_word_of_the_agent_part_is_quoted_for_a_shell() {
 }
 
 // Scenario: sessions > Agent part of the resume hint > Named agent
-#[test]
-fn a_named_agent_is_its_name_in_the_line() {
-    let run = run_with_prompt(can(true, &[]), &["claude"]);
+fn a_named_agent_is_its_name_in_the_line(version: Version) {
+    let run = run_with_prompt(version, can(true, &[]), &["claude"]);
 
     assert_eq!(
         run.state.exit_lines(),
@@ -549,9 +577,8 @@ fn a_named_agent_is_its_name_in_the_line() {
 }
 
 // Scenario: sessions > No resume hint > Session with no prompt
-#[test]
-fn a_session_with_no_prompt_has_no_line() {
-    let mut run = Loop::connect(can(true, &[]), |state| {
+fn a_session_with_no_prompt_has_no_line(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |state| {
         state.set_agent_words(vec!["fake-agent".into()]);
     });
     run.ready("s1");
@@ -560,11 +587,15 @@ fn a_session_with_no_prompt_has_no_line() {
 }
 
 // Scenario: sessions > No resume hint > Setting is off
-#[test]
-fn the_setting_turns_the_lines_off() {
+fn the_setting_turns_the_lines_off(version: Version) {
     let mut settings = Settings::default();
     settings.exit.print_resume_hint = false;
-    let mut run = Loop::with_state(State::new(settings, Vec::new()), can(true, &[]), |_| {});
+    let mut run = Loop::with_state(
+        version,
+        State::new(settings, Vec::new()),
+        can(true, &[]),
+        |_| {},
+    );
     run.ready("s1");
     run.prompt("hi");
 
@@ -572,17 +603,19 @@ fn the_setting_turns_the_lines_off() {
 }
 
 // Scenario: sessions > No resume hint > Agent cannot open stored sessions
+// Only v1: a v2 agent with sessions can always resume them (acp-v2, Capabilities
+// of version 2).
 #[test]
 fn an_agent_that_cannot_open_has_no_line() {
-    let run = run_with_prompt(can(false, &[]), &["fake-agent"]);
+    let version = Version::V1;
+    let run = run_with_prompt(version, can(false, &[]), &["fake-agent"]);
 
     assert!(run.state.exit_lines().is_empty());
 }
 
 // Scenario: sessions > Sessions after the agent exits > Agent exits in a turn
-#[test]
-fn an_exit_in_a_turn_keeps_the_timeline_and_stops_the_tool_calls() {
-    let mut run = Loop::connect(can(true, &[]), |_| {});
+fn an_exit_in_a_turn_keeps_the_timeline_and_stops_the_tool_calls(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |_| {});
     run.ready("s1");
     run.line(&agent_message_chunk("s1", "working"));
     run.line(&tool_call("s1", "t1", "Run tests", "in_progress"));
@@ -608,9 +641,8 @@ fn an_exit_in_a_turn_keeps_the_timeline_and_stops_the_tool_calls() {
 }
 
 // Scenario: sessions > Sessions after the agent exits > Permission dialog is open
-#[test]
-fn an_exit_closes_the_permission_dialog_and_answers_nothing() {
-    let mut run = Loop::connect(can(true, &[]), |_| {});
+fn an_exit_closes_the_permission_dialog_and_answers_nothing(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |_| {});
     run.ready("s1");
     run.line(&permission_request(
         77,
@@ -632,9 +664,8 @@ fn say_hello(run: &mut Loop) {
 }
 
 // Scenario: sessions > Sessions after a restart > Agent can resume
-#[test]
-fn a_restart_resumes_the_session_and_keeps_the_timeline() {
-    let mut run = Loop::connect(can(false, &["resume"]), |_| {});
+fn a_restart_resumes_the_session_and_keeps_the_timeline(version: Version) {
+    let mut run = Loop::connect(version, can(false, &["resume"]), |_| {});
     run.ready("s1");
     say_hello(&mut run);
     run.exit_agent();
@@ -648,18 +679,20 @@ fn a_restart_resumes_the_session_and_keeps_the_timeline() {
 }
 
 // Scenario: sessions > Sessions after a restart > Agent can only load
+// Only v1: the scenario names a v1 agent and `session/load`.
 #[test]
 fn a_restart_loads_the_session_and_builds_the_timeline_from_the_replay() {
-    let mut run = Loop::connect(can(true, &[]), |_| {});
+    let version = Version::V1;
+    let mut run = Loop::connect(version, can(true, &[]), |_| {});
     run.ready("s1");
     say_hello(&mut run);
     run.exit_agent();
 
     run.restart(can(true, &[]));
     run.line(&user_message_chunk("s1", "replayed"));
-    run.answer("session/load", json!({}));
+    run.answer(run.open(), json!({}));
 
-    assert_eq!(run.last("session/load")["params"]["sessionId"], "s1");
+    assert_eq!(run.last(run.open())["params"]["sessionId"], "s1");
     assert_eq!(run.texts("s1"), ["replayed"]);
     let kinds: Vec<MessageKind> = run
         .get("s1")
@@ -675,9 +708,12 @@ fn a_restart_loads_the_session_and_builds_the_timeline_from_the_replay() {
 }
 
 // Scenario: sessions > Sessions after a restart > Agent can do neither
+// Only v1: a v2 agent with sessions can always resume them (acp-v2,
+// Capabilities of version 2).
 #[test]
 fn a_restart_makes_a_new_session_with_the_draft_when_the_agent_cannot_open() {
-    let mut run = Loop::connect(can(false, &[]), |_| {});
+    let version = Version::V1;
+    let mut run = Loop::connect(version, can(false, &[]), |_| {});
     run.ready("s1");
     for c in "next".chars() {
         run.press(&c.to_string());
@@ -695,9 +731,8 @@ fn a_restart_makes_a_new_session_with_the_draft_when_the_agent_cannot_open() {
 }
 
 // Scenario: sessions > Other sessions after a restart > Three sessions before the restart
-#[test]
-fn a_restart_keeps_only_the_visible_session_live() {
-    let mut run = Loop::connect(can(false, &["resume", "list"]), |_| {});
+fn a_restart_keeps_only_the_visible_session_live(version: Version) {
+    let mut run = Loop::connect(version, can(false, &["resume", "list"]), |_| {});
     run.ready("s1");
     run.run("session.new");
     run.ready("s2");
@@ -733,9 +768,8 @@ fn a_restart_keeps_only_the_visible_session_live() {
 }
 
 // Scenario: sessions > Other sessions after a restart > Open fails after the restart
-#[test]
-fn a_failed_reopen_makes_a_new_session_with_a_note() {
-    let mut run = Loop::connect(can(false, &["resume", "list"]), |_| {});
+fn a_failed_reopen_makes_a_new_session_with_a_note(version: Version) {
+    let mut run = Loop::connect(version, can(false, &["resume", "list"]), |_| {});
     run.ready("s1");
     run.exit_agent();
 
@@ -746,3 +780,30 @@ fn a_failed_reopen_makes_a_new_session_with_a_note() {
     assert_eq!(run.texts("s2"), ["The agent does not know this session"]);
     assert_ne!(run.state.focus(), Focus::Overlay(Overlay::SessionList));
 }
+
+in_both_versions!(
+    continue_reads_all_pages_and_opens_the_newest_session,
+    continue_stops_after_one_thousand_sessions,
+    continue_with_an_empty_list_makes_a_session_with_a_note,
+    resume_by_id_uses_the_directory_of_the_index_entry,
+    resume_with_no_id_opens_the_session_list,
+    escape_in_the_resume_list_makes_a_new_session,
+    a_failed_list_makes_a_new_session_with_the_error_text,
+    the_first_prompt_goes_to_the_first_new_session_only,
+    the_first_prompt_waits_for_the_stored_session_to_open,
+    the_first_prompt_is_lost_when_the_stored_session_does_not_open,
+    no_prompt_goes_out_when_initialize_answers_with_an_error,
+    a_page_that_crosses_one_thousand_sessions_is_cut_at_one_thousand,
+    a_session_with_a_prompt_has_a_resume_line,
+    the_lines_follow_the_order_of_creation,
+    a_disconnected_session_has_a_resume_line,
+    each_word_of_the_agent_part_is_quoted_for_a_shell,
+    a_named_agent_is_its_name_in_the_line,
+    a_session_with_no_prompt_has_no_line,
+    the_setting_turns_the_lines_off,
+    an_exit_in_a_turn_keeps_the_timeline_and_stops_the_tool_calls,
+    an_exit_closes_the_permission_dialog_and_answers_nothing,
+    a_restart_resumes_the_session_and_keeps_the_timeline,
+    a_restart_keeps_only_the_visible_session_live,
+    a_failed_reopen_makes_a_new_session_with_a_note,
+);

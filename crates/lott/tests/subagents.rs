@@ -12,8 +12,8 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use common::{QUIT, Terminal};
-use libtest_mimic::{Arguments, Trial};
+use common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
+use libtest_mimic::Arguments;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, initialize_result};
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[
+    let tests: &[VersionTest] = &[
         (
             "an_announced_child_shows_its_item_and_the_subagents_row",
             an_announced_child_shows_its_item_and_the_subagents_row,
@@ -44,31 +44,23 @@ fn main() -> ExitCode {
             the_agent_exit_makes_the_child_unknown,
         ),
     ];
-    let trials = tests
-        .iter()
-        .map(|&(name, test)| {
-            Trial::test(name, move || {
-                test();
-                Ok(())
-            })
-        })
-        .collect();
-    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+    libtest_mimic::run(&Arguments::from_args(), in_both_versions(tests)).exit_code()
 }
 
 /// A directory for one test, with the link `bin/fake-agent` and the script.
 struct Fixture {
     dir: tempfile::TempDir,
+    version: Version,
 }
 
 impl Fixture {
-    fn new(script: Script) -> Self {
+    fn new(version: Version, script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let test = std::env::current_exe().expect("the test has a path");
         std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
         script.write_to(&dir.path().join("script.json"));
-        Fixture { dir }
+        Fixture { dir, version }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -81,6 +73,7 @@ impl Fixture {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
@@ -133,8 +126,8 @@ fn announced() -> Script {
 
 // Scenario: subagents > Subagent item > Item of a running child
 // Scenario: subagents > Subagents row > Children that work and wait
-fn an_announced_child_shows_its_item_and_the_subagents_row() {
-    let fixture = Fixture::new(announced().wait_for("gate"));
+fn an_announced_child_shows_its_item_and_the_subagents_row(version: Version) {
+    let fixture = Fixture::new(version, announced().wait_for("gate"));
     let mut terminal = fixture.lott();
 
     wait_for_text(&terminal, "● Explore · Reads the parser");
@@ -146,13 +139,14 @@ fn an_announced_child_shows_its_item_and_the_subagents_row() {
 
 // Scenario: subagents > Stop a child session > Stop a child from the list
 // Scenario: subagents > Child session that stops > Wait for the agent
-fn ctrl_x_in_the_list_sends_cancel_for_the_child_only() {
+fn ctrl_x_in_the_list_sends_cancel_for_the_child_only(version: Version) {
     let cancel = {
         let dir = std::env::temp_dir();
-        dir.join(format!("lott-subagents-{}", std::process::id()))
+        // The two versions run at the same time, so each has its own file.
+        dir.join(format!("lott-subagents-{}-{version:?}", std::process::id()))
     };
     let _ = std::fs::remove_file(&cancel);
-    let fixture = Fixture::new(announced().read_to(&cancel).wait_for("gate"));
+    let fixture = Fixture::new(version, announced().read_to(&cancel).wait_for("gate"));
     let mut terminal = fixture.lott();
     wait_for_text(&terminal, "Subagents: 1 working");
 
@@ -177,8 +171,9 @@ fn ctrl_x_in_the_list_sends_cancel_for_the_child_only() {
 
 // Scenario: subagents > Open a child view > Open from the list
 // Scenario: subagents > Leave a child view > Back to the parent
-fn the_child_view_opens_from_the_list_and_escape_goes_back() {
+fn the_child_view_opens_from_the_list_and_escape_goes_back(version: Version) {
     let fixture = Fixture::new(
+        version,
         announced()
             .agent_message("c1", "Found 3 files")
             .agent_message("s1", "Parent says hi")
@@ -206,8 +201,9 @@ fn the_child_view_opens_from_the_list_and_escape_goes_back() {
 
 // Scenario: subagents > Session messages > Message to a child
 // Scenario: subagents > Label of a session message > Label table
-fn a_session_message_shows_in_the_timeline_of_the_child() {
+fn a_session_message_shows_in_the_timeline_of_the_child(version: Version) {
     let fixture = Fixture::new(
+        version,
         announced()
             .session_message(
                 "c1",
@@ -234,8 +230,9 @@ fn a_session_message_shows_in_the_timeline_of_the_child() {
 }
 
 // Scenario: subagents > End of a child session with its parent > Agent exits
-fn the_agent_exit_makes_the_child_unknown() {
+fn the_agent_exit_makes_the_child_unknown(version: Version) {
     let fixture = Fixture::new(
+        version,
         announced()
             .wait_for("gate")
             .then(lott_fake_agent::Step::Exit { status: 1 }),
