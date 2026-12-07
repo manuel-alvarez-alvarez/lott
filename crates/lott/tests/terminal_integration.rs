@@ -26,7 +26,7 @@ use common::{
 use libtest_mimic::Arguments;
 use lott_core::State;
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
-use lott_tui::{PROBE_TIMEOUT, ProbeResults, QUIT_HINT};
+use lott_tui::{ESC_TIMEOUT, PROBE_TIMEOUT, ProbeResults, QUIT_HINT};
 use portable_pty::CommandBuilder;
 use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use tempfile::TempDir;
@@ -55,6 +55,9 @@ const CTRL_C: &[u8] = b"\x03";
 const CTRL_L: &[u8] = b"\x0c";
 const CTRL_Z: &[u8] = b"\x1a";
 const F3: &[u8] = b"\x1bOR";
+
+/// The most runs of the scenario `Split arrow key` that a test makes.
+const SPLIT_ARROW_RUNS: usize = 5;
 
 fn main() -> ExitCode {
     if std::env::var_os(JOB_GATE_VAR).is_some() {
@@ -969,6 +972,20 @@ fn escape_key_alone_runs_after_50_ms(version: Version) {
 
 // Scenario: terminal-integration > Input decoding > Split arrow key
 fn split_arrow_key_reads_up_and_not_escape(version: Version) {
+    // A busy host can stop the test thread for longer than `ESC_TIMEOUT`
+    // between `ESC` and `[A`, also with a spin. Then `lott` must read a lone `esc`, so that run
+    // does not test this scenario. The test starts the run again.
+    for _ in 0..SPLIT_ARROW_RUNS {
+        if split_arrow_run(version) {
+            return;
+        }
+    }
+    panic!("no run wrote `[A` within {ESC_TIMEOUT:?} of `ESC`");
+}
+
+/// One run of the scenario `Split arrow key`. It is false if the test did
+/// not write a split arrow key within [`ESC_TIMEOUT`].
+fn split_arrow_run(version: Version) -> bool {
     let env = Env::new(version);
     // Bind `up` in composer to `transcript.view` so reading `up` is visible,
     // and verify that with the viewer open, split `ESC` + 10 ms + `[A` does
@@ -979,17 +996,17 @@ fn split_arrow_key_reads_up_and_not_escape(version: Version) {
     terminal.press(b"\x1b[?62;c");
     terminal.wait_for_first_screen();
 
-    terminal.press(b"\x1b");
-    thread::sleep(Duration::from_millis(10));
-    terminal.press(b"[A");
+    if !press_split_arrow(&mut terminal) {
+        return false;
+    }
     terminal.wait_until("split arrow opens transcript via up", |t| {
         t.screen().contents().contains("Transcript")
     });
 
     // Now with the viewer open, another split arrow must NOT run `esc`.
-    terminal.press(b"\x1b");
-    thread::sleep(Duration::from_millis(10));
-    terminal.press(b"[A");
+    if !press_split_arrow(&mut terminal) {
+        return false;
+    }
     // `lott` reads the keys in order, so the redraw shows the state after the
     // split arrow key. Only an open viewer writes `Transcript`.
     let seen = terminal.mark();
@@ -1006,6 +1023,30 @@ fn split_arrow_key_reads_up_and_not_escape(version: Version) {
     terminal.press(CTRL_C);
     terminal.press(QUIT);
     assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    true
+}
+
+/// Write `ESC`, and `[A` 10 ms later. It is true if `[A` went out within
+/// [`ESC_TIMEOUT`] of the start of `ESC`.
+///
+/// `lott` reads `ESC` after the test starts to write it. Thus with a true
+/// result, `[A` waits for `lott` before the timeout of `ESC` ends.
+fn press_split_arrow(terminal: &mut Terminal) -> bool {
+    let start = Instant::now();
+    terminal.press(b"\x1b");
+    // macOS groups the timers of a process. Then `thread::sleep` of 10 ms
+    // can wake after more than 50 ms. A spin uses no timer.
+    let sent = Instant::now();
+    while sent.elapsed() < Duration::from_millis(10) {
+        std::hint::spin_loop();
+    }
+    terminal.press(b"[A");
+    let gap = start.elapsed();
+    if gap >= ESC_TIMEOUT {
+        eprintln!("the split arrow key took {gap:?}, so the run starts again");
+        return false;
+    }
+    true
 }
 
 // Scenario: terminal-integration > Restore of each terminal feature > Restore table
