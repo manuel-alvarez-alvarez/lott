@@ -5,6 +5,7 @@ use lott_core::composer;
 use lott_core::model::{Activity, MessageKind, Session, token_count};
 use lott_core::safety::{DisplayOptions, display_width, truncate_to_width_ellipsis};
 use lott_core::settings::footer_names;
+use lott_core::shell::{Focus, Overlay};
 use lott_core::theme::Role;
 use lott_core::{Connection, Context, Hint, State};
 use ratatui::text::{Line, Span};
@@ -170,6 +171,59 @@ fn character(key: &str, verb: &str) -> Hint {
     }
 }
 
+/// The hints of the sheet `overlay`, from the key map. A sheet with no hints
+/// of its own shows none.
+fn sheet_hints(state: &State, overlay: Overlay) -> Vec<Hint> {
+    let context = overlay.context();
+    let keymap = state.keymap();
+    let taken = |_| false;
+    let hints = match overlay {
+        Overlay::Palette
+        | Overlay::SessionList
+        | Overlay::AgentPicker
+        | Overlay::ConfigList
+        | Overlay::ValuePicker
+        | Overlay::Queue
+        | Overlay::Login
+        | Overlay::ThemePicker
+        | Overlay::SubagentList
+        | Overlay::HistorySearch => {
+            let accept = if overlay == Overlay::Palette {
+                "run"
+            } else {
+                "select"
+            };
+            vec![
+                keymap.hint(context, "list.accept", accept, taken),
+                keymap.pair_hint(context, ("list.up", "list.down"), "move", taken),
+                keymap.hint(context, "list.cancel", "close", taken),
+            ]
+        }
+        Overlay::Help => vec![
+            keymap.pair_hint(context, ("list.up", "list.down"), "scroll", taken),
+            keymap.hint(context, "list.cancel", "close", taken),
+        ],
+        Overlay::Status | Overlay::ProtocolLog | Overlay::PlanView => {
+            vec![keymap.hint(context, "view.close", "close", taken)]
+        }
+        Overlay::Review => vec![
+            keymap.pair_hint(context, ("review.up", "review.down"), "line", taken),
+            keymap.pair_hint(
+                context,
+                ("review.previous_hunk", "review.next_hunk"),
+                "hunk",
+                taken,
+            ),
+            keymap.hint(context, "review.comment", "comment", taken),
+            keymap.hint(context, "review.submit", "submit", taken),
+            keymap.hint(context, "review.close", "close", taken),
+        ],
+        // The viewer draws its own hints on its status row.
+        Overlay::TranscriptViewer => Vec::new(),
+    };
+    hints.into_iter().flatten().collect()
+}
+
 /// The hints of the first row of the hint table that is true.
 fn hint_parts(state: &State) -> Vec<Hint> {
     if state.quit_hint() {
@@ -184,7 +238,12 @@ fn hint_parts(state: &State) -> Vec<Hint> {
             .collect();
     }
     // The capabilities of the views give the hints of a dialog or an overlay.
-    if state.views().overlay().is_some() || state.views().dialog().is_some() {
+    match state.views().focus() {
+        Focus::Dialog(_) => return Vec::new(),
+        Focus::Overlay(overlay) => return sheet_hints(state, overlay),
+        Focus::Composer => {}
+    }
+    if state.views().dialog().is_some() {
         return Vec::new();
     }
     if state.child_view_row().is_some() {

@@ -441,7 +441,7 @@ pub(super) fn draw_composer_note(state: &State, text: &str, regions: Regions, fr
 /// The footer row of the dialog: each hint is a key in the role `user` and a
 /// verb in the role `text_dim`, with two spaces between two hints. A hint
 /// that does not fit leaves, from the end.
-pub(super) fn hints_line(state: &State, hints: &[Hint], width: u16) -> Line<'static> {
+pub(crate) fn hints_line(state: &State, hints: &[Hint], width: u16) -> Line<'static> {
     let pal = Palette::of(state);
     let mut shown = hints.to_vec();
     while display_width(&lott_core::join_hints(&shown)) > usize::from(width) && !shown.is_empty() {

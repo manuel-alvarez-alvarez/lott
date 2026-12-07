@@ -36,6 +36,7 @@ mod dialogs;
 mod main_view;
 mod overlays;
 
+pub(crate) use dialogs::hints_line;
 use dialogs::*;
 pub use dialogs::{Band, BandKind, band_lines};
 pub(crate) use main_view::composer_text_area;

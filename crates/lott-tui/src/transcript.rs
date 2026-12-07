@@ -287,6 +287,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         empty,
         input,
         list,
+        toggle,
     } = view;
     let settings = state.settings();
     let theme = Palette::of(state);
@@ -377,11 +378,48 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
                 .min(area.width.saturating_sub(1));
         frame.set_cursor_position(Position::new(x, status_rect.y));
     } else {
+        let hints = viewer_hints(state, toggle);
+        let right = lott_core::safety::display_width(&status);
+        let room = usize::from(area.width).saturating_sub(right + 3);
         frame.render_widget(
-            Line::from(status).style(theme.text(Role::Accent)),
+            crate::screen::hints_line(state, &hints, u16::try_from(room).unwrap_or(0)),
             status_rect,
         );
+        // The last column stays empty.
+        let width = u16::try_from(right)
+            .unwrap_or(area.width)
+            .min(area.width.saturating_sub(1));
+        frame.render_widget(
+            Line::from(status).style(theme.text(Role::Accent)),
+            Rect::new(
+                area.x + area.width.saturating_sub(1) - width,
+                status_rect.y,
+                width,
+                1,
+            ),
+        );
     }
+}
+
+/// The hints of the status row of the viewer, from the key map.
+fn viewer_hints(state: &State, toggle: Option<&str>) -> Vec<lott_core::Hint> {
+    use lott_core::action::Context;
+    let keymap = state.keymap();
+    let taken = |_| false;
+    [
+        toggle.and_then(|verb| keymap.hint(Context::Viewer, "view.toggle_item", verb, taken)),
+        keymap.pair_hint(
+            Context::Viewer,
+            ("view.previous_tool", "view.next_tool"),
+            "tool",
+            taken,
+        ),
+        keymap.hint(Context::Viewer, "view.toggle_all", "all", taken),
+        keymap.hint(Context::Viewer, "view.close", "close", taken),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The lines of `rows`, styled as the transcript styles its rows.

@@ -1100,3 +1100,47 @@ fn filter_row(rows: &[String]) -> &str {
         .find(|row| row.chars().skip(4).collect::<String>().starts_with("ses"))
         .unwrap_or_else(|| panic!("the filter row in {rows:#?}"))
 }
+
+// Scenario: app-shell > Hints of a sheet > Hints of the palette
+#[test]
+fn the_footer_of_the_palette_shows_the_hints_of_its_keys() {
+    let mut state = state();
+    press(&mut state, "ctrl+p");
+
+    let rows = screen(&state, 80, 24);
+    let footer = rows.last().unwrap();
+    assert!(
+        footer
+            .trim_start()
+            .starts_with("Enter run  Up Down move  Esc close"),
+        "{footer}"
+    );
+}
+
+// Scenario: app-shell > Hints of a sheet > Hints of the status view
+#[test]
+fn the_footer_of_the_status_view_shows_the_hint_of_its_close_key() {
+    let mut state = state();
+    send(&mut state, "/status");
+
+    let rows = screen(&state, 80, 24);
+    let footer = rows.last().unwrap();
+    assert!(footer.trim_start().starts_with("Esc close"), "{footer}");
+}
+
+// Scenario: diff-review > Hints of the review > Default hints of the review
+#[test]
+fn the_footer_of_the_review_shows_the_default_hints() {
+    let mut state = state();
+    add_diffs(&mut state, &[("t1", "/work/a.rs")]);
+    press(&mut state, "f4");
+
+    let rows = screen(&state, 80, 24);
+    let footer = rows.last().unwrap();
+    assert!(
+        footer
+            .trim_start()
+            .starts_with("Up Down line  [ ] hunk  Enter comment  s submit  Esc close"),
+        "{footer}"
+    );
+}

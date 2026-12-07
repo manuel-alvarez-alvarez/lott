@@ -721,11 +721,14 @@ fn the_hint_table_picks_the_first_true_row() {
         footer(&state, 100),
         " Enter queue  Ctrl+X interrupt and send  Esc interrupt"
     );
-    // An overlay comes before busy and gives no hints yet.
+    // A sheet comes before busy and gives its own hints.
     state.update(Event::Run(
         lott_core::action::action("session.list").unwrap(),
     ));
-    assert_eq!(footer(&state, 100), "");
+    assert_eq!(
+        footer(&state, 100),
+        " Enter select  Up Down move  Esc close"
+    );
     // The first `Ctrl+C` comes before all rows.
     let mut state = state_with(&[]);
     state.update(Event::Key(Key::ctrl('c')));

@@ -2,10 +2,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::model::{Activity, Item, MessageKind, Session, SessionId};
+use crate::model::{
+    Activity, CompactionStatus, ContentBlock, Item, MessageKind, ResourceBody, Session, SessionId,
+};
 use crate::settings::{Detail, Settings, Thoughts};
 
-use super::blocks::{ItemContext, render_item};
+use super::blocks::{ItemContext, render_item, summary_line_count};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
@@ -325,6 +327,9 @@ pub struct ViewerFrame {
     /// The search input is open: the status row shows it.
     pub input: Option<String>,
     pub list: Option<ViewerList>,
+    /// The verb of the hint of `view.toggle_item` for the item of the cursor:
+    /// `open` or `fold`. An item with no detail has none.
+    pub toggle: Option<&'static str>,
 }
 
 /// The status row of the viewer, without the search input.
@@ -419,6 +424,47 @@ pub(crate) fn frame(
     let top = top_row(viewer.top, &cache, rows_room);
     let bottom = top + rows_room;
     let roles = all_roles(items, view);
+    out.toggle = cursor.and_then(|stop| {
+        let text_resource = |blocks: &[ContentBlock]| {
+            blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::Resource {
+                        body: ResourceBody::Text(_),
+                        ..
+                    }
+                )
+            })
+        };
+        let has_detail = match &items[stop.item] {
+            Item::ToolCall(_) | Item::ShellCommand(_) => true,
+            Item::Message(m) if m.kind == MessageKind::Thought => {
+                view.thoughts != Thoughts::Shown || text_resource(&m.content)
+            }
+            Item::Message(m) => text_resource(&m.content),
+            Item::SessionMessage(m) => text_resource(&m.content),
+            Item::Compaction(c) => {
+                c.status == CompactionStatus::Completed && summary_line_count(&c.summary) > 0
+            }
+            Item::Subagent(child) => session
+                .child_summaries
+                .get(child)
+                .is_some_and(|summary| summary.preview.is_some()),
+            _ => false,
+        };
+        let open = match roles[stop.item] {
+            RunRole::Lead { open, .. } if stop.run => open,
+            _ if has_detail => {
+                view.item_detail
+                    .get(&stop.item)
+                    .copied()
+                    .unwrap_or(view.detail)
+                    == Detail::Full
+            }
+            _ => return None,
+        };
+        Some(if open { "fold" } else { "open" })
+    });
     let marked_run = cursor
         .filter(|stop| stop.run)
         .and_then(|stop| match roles[stop.item] {

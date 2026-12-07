@@ -143,7 +143,11 @@ fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
 
     let rows = screen(&state, 40, 12);
     assert_eq!(rows[7], "▌◇  item 57");
-    assert_eq!(rows[8], "Transcript · item 57 of 57");
+    assert!(
+        rows[8].ends_with("Transcript · item 57 of 57"),
+        "{}",
+        rows[8]
+    );
     assert!(
         rows[..7].iter().all(|row| !row.starts_with('▌')),
         "only the rows of the cursor item have the mark"
@@ -185,7 +189,7 @@ fn new_items_do_not_move_the_cursor_or_the_rows_of_the_viewer() {
         press(&mut state, "j");
     }
     let before = screen(&state, 40, 12);
-    assert_eq!(status(&state, 40, 12), "Transcript · item 12 of 57");
+    assert!(status(&state, 40, 12).ends_with("Transcript · item 12 of 57"));
 
     for n in 58..=60 {
         agent(&mut state, &format!("m{n}"), &format!("item {n}"));
@@ -193,7 +197,7 @@ fn new_items_do_not_move_the_cursor_or_the_rows_of_the_viewer() {
 
     let after = screen(&state, 40, 12);
     assert_eq!(after[..7], before[..7]);
-    assert_eq!(status(&state, 40, 12), "Transcript · item 12 of 60");
+    assert!(status(&state, 40, 12).ends_with("Transcript · item 12 of 60"));
 }
 
 // Scenario: transcript > Movement in the viewer > Up at the first item
@@ -205,7 +209,7 @@ fn k_at_the_first_item_keeps_the_cursor() {
     press(&mut state, "g");
     press(&mut state, "k");
 
-    assert_eq!(status(&state, 40, 12), "Transcript · item 1 of 5");
+    assert!(status(&state, 40, 12).ends_with("Transcript · item 1 of 5"));
 }
 
 // Scenario: transcript > Movement in the viewer > Half a page down
@@ -246,7 +250,7 @@ fn the_next_tool_key_moves_to_the_tool_call_below() {
     press(&mut state, "g");
     press(&mut state, "]");
 
-    assert_eq!(status(&state, 40, 20), "Transcript · item 4 of 4");
+    assert!(status(&state, 40, 20).ends_with("Transcript · item 4 of 4"));
     let rows = screen(&state, 40, 20);
     assert!(rows.iter().any(|row| row.starts_with("▌⊞  ran Run check")));
 }
@@ -261,7 +265,7 @@ fn the_previous_prompt_key_at_the_first_user_message_keeps_the_cursor() {
     press(&mut state, "g");
     press(&mut state, "{");
 
-    assert_eq!(status(&state, 40, 20), "Transcript · item 1 of 2");
+    assert!(status(&state, 40, 20).ends_with("Transcript · item 1 of 2"));
 }
 
 // Scenario: transcript > Open and fold in the viewer > Open one thought
@@ -379,10 +383,7 @@ fn slash_opens_the_input_and_enter_runs_the_search() {
     typed(&mut state, "port");
     press(&mut state, "enter");
 
-    assert_eq!(
-        status(&state, 40, 12),
-        "Transcript · item 1 of 1 · /port 1/1"
-    );
+    assert!(status(&state, 40, 12).ends_with("Transcript · item 1 of 1 · /port 1/1"));
 }
 
 // Scenario: transcript > Search input > Leave the input
@@ -426,10 +427,7 @@ fn a_search_with_an_upper_case_letter_counts_the_case() {
     agent(&mut state, "a1", "Port and port");
     searched(&mut state, "Port");
 
-    assert_eq!(
-        status(&state, 60, 12),
-        "Transcript · item 1 of 1 · /Port 1/1"
-    );
+    assert!(status(&state, 60, 12).ends_with("Transcript · item 1 of 1 · /Port 1/1"));
 }
 
 // Scenario: transcript > Search matches > Match in folded detail
@@ -530,10 +528,7 @@ fn a_search_with_no_match_says_so_and_keeps_the_cursor() {
     typed(&mut state, "zzzz");
     press(&mut state, "enter");
 
-    assert_eq!(
-        status(&state, 60, 12),
-        "Transcript · item 1 of 2 · /zzzz No match"
-    );
+    assert!(status(&state, 60, 12).ends_with("Transcript · item 1 of 2 · /zzzz No match"));
     assert_eq!(screen(&state, 60, 12)[..6], before[..6]);
 }
 
@@ -657,35 +652,35 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌⊞  explored 2 files                  ✓ "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "Transcript · item 1 of 1                "
-    "────────────────────────────────────────"
-    " »                                    ⏎ "
-    "                                        "
+        "▌⊞  explored 2 files                  ✓ "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "Enter open     Transcript · item 1 of 1 "
+        "────────────────────────────────────────"
+        " »                                    ⏎ "
+        "                                        "
     "#);
 
     press(&mut state, "enter");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌▾  explored 2 files                  ✓ "
-    "▌   │ ≡ Read a                        ✓ "
-    "▌   │ ≡ Read b                        ✓ "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "Transcript · item 1 of 3                "
-    "────────────────────────────────────────"
-    " »                                    ⏎ "
-    "                                        "
+        "▌▾  explored 2 files                  ✓ "
+        "▌   │ ≡ Read a                        ✓ "
+        "▌   │ ≡ Read b                        ✓ "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "                                        "
+        "Enter fold     Transcript · item 1 of 3 "
+        "────────────────────────────────────────"
+        " »                                    ⏎ "
+        "                                        "
     "#);
 }
 
@@ -772,4 +767,47 @@ fn the_selected_run_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
     assert_eq!(buffer[(0, 0)].symbol(), " ");
     assert_eq!(buffer[(0, 1)].symbol(), "▌");
     assert_eq!(buffer[(0, 2)].symbol(), " ");
+}
+
+fn run_in_viewer() -> State {
+    let mut state = state_with(80, 20, |settings| {
+        settings.transcript.detail = Detail::Compact
+    });
+    tool_text(&mut state, "t1", "One", "out one\nout two");
+    tool_text(&mut state, "t2", "Two", "out three\nout four");
+    press(&mut state, "f3");
+    state
+}
+
+// Scenario: transcript > Hints of the viewer > Hint of a folded item
+#[test]
+fn the_status_row_of_the_viewer_offers_open_on_a_folded_run() {
+    let state = run_in_viewer();
+    let row = status(&state, 80, 20);
+    assert!(row.starts_with("Enter open"), "{row}");
+}
+
+// Scenario: transcript > Hints of the viewer > Hints of the viewer
+#[test]
+fn the_status_row_of_the_viewer_shows_its_hints_on_an_opened_run() {
+    let mut state = run_in_viewer();
+    press(&mut state, "enter");
+    press(&mut state, "up");
+    let row = status(&state, 80, 20);
+    assert!(
+        row.starts_with("Enter fold  [ ] tool  a all  Esc close"),
+        "{row}"
+    );
+}
+
+// Scenario: transcript > Hints of the viewer > Hints of the viewer
+#[test]
+fn an_open_thought_that_cannot_fold_has_no_toggle_hint() {
+    let mut state = state_with(80, 20, |settings| {
+        settings.transcript.thoughts = Thoughts::Shown;
+    });
+    thought(&mut state, "k1", "first one\nsecond one");
+    press(&mut state, "f3");
+    let row = status(&state, 80, 20);
+    assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
 }

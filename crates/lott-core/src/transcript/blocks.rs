@@ -849,7 +849,7 @@ fn render_session_message(message: &SessionMessage, ctx: ItemContext<'_>) -> Vec
     rows
 }
 
-fn summary_line_count(blocks: &[ContentBlock]) -> usize {
+pub(super) fn summary_line_count(blocks: &[ContentBlock]) -> usize {
     let mut count = 0usize;
     for segment in group_blocks(blocks) {
         match segment {

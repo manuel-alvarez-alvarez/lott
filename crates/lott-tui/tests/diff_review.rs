@@ -107,6 +107,14 @@ fn the_review_shows_its_header_its_list_and_the_diff() {
         ▌  1 +a
            2 +b
            3 +c
+
+
+
+
+
+
+
+         Up Down line  [ ] hunk  Enter comment  s submit  Esc close
     "#);
 }
 
@@ -124,6 +132,15 @@ fn a_long_path_shows_cut_at_its_start_on_40_columns() {
         ▌   M …dddddddddddddd/config.toml +1 -1
         ▌  1 -a
            1 +b
+
+
+
+
+
+
+
+
+         Up Down line  [ ] hunk  Enter comment
     "#);
 }
 
@@ -168,6 +185,12 @@ fn a_comment_shows_below_its_line_with_the_cursor_mark() {
         ▌▎ 2 +x
              Read it from the config
            3  c
+
+
+
+
+
+         Up Down line  [ ] hunk  Enter comment  s submit
     "#);
 }
 
@@ -196,6 +219,12 @@ fn the_input_shows_below_the_cursor_line_and_takes_the_cursor() {
         ▌  2 +x
            ▎ half
            3  c
+
+
+
+
+
+         Up Down line  [ ] hunk  Enter comment  s submit
     "#);
     let position = terminal.get_cursor_position().unwrap();
     assert_eq!(position.x, 3 + 2 + 4);
@@ -211,6 +240,13 @@ fn a_review_with_no_change_shows_one_line() {
         ── Changes that the agent reported ──── 0 files ──
             lott does not read your files
             The agent reported no file change
+
+
+
+
+
+
+         Up Down line  [ ] hunk  Enter comment  s submit
     "#);
 }
 

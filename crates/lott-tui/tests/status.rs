@@ -163,7 +163,7 @@ fn the_status_view_shows_each_row_in_order() {
         "    image: yes                                              "
         "    audio: yes                                              "
         "    embedded context: yes                                   "
-        "                                                            "
+        " Esc close                                                  "
     "#);
 }
 
