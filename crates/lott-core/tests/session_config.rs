@@ -164,6 +164,7 @@ fn thought_option(current: &str) -> ConfigOption {
 }
 
 // Scenario: session-config > Mode cycle > Next mode
+// Scenario: keymap > Default keys of the global context > Mode key
 #[test]
 fn mode_cycle_sends_the_next_mode() {
     let mut state = state_with_options(vec![mode_option("default")]);

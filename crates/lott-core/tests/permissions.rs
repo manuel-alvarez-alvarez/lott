@@ -889,6 +889,7 @@ fn the_session_list_opens_over_a_dialog() {
 }
 
 // Scenario: permissions > Views over a dialog > Request that arrives under an overlay
+// Scenario: keymap > Contexts > Dialog that opens under an overlay
 #[test]
 fn a_request_under_an_overlay_waits_for_the_overlay() {
     let mut rig = Rig::new();

@@ -789,6 +789,7 @@ fn silent_agent() -> Script {
     Script::new().then(Step::ReadAll { save: None })
 }
 
+// Scenario: terminal-integration > Form of the sequences > End of a written sequence
 // Scenario: terminal-integration > Terminal title > Title at the start
 // Scenario: terminal-integration > Terminal title > Title at the exit
 fn the_title_is_saved_set_and_restored(version: Version) {

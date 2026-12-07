@@ -1425,6 +1425,7 @@ fn session_list_after_agent_exit_sends_nothing_and_shows_disconnected_row() {
 }
 
 // Scenario: sessions > Filter of the session list > Filter by title
+// Scenario: keymap > Filter text of a list > Text filters a list
 #[test]
 fn filter_by_title_is_case_insensitive() {
     let mut state = list_agent_state(&[]);

@@ -198,6 +198,7 @@ fn app_quit_with_no_work_quits_with_status_0() {
 }
 
 // Scenario: app-shell > Quit > Quit while a session works
+// Scenario: keymap > Default keys of confirmations > Confirm with a letter
 #[test]
 fn app_quit_asks_first_while_a_session_works() {
     for answer in ["y", "enter"] {

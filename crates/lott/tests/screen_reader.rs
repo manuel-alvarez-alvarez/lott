@@ -545,6 +545,7 @@ fn a_resize_writes_nothing(version: Version) {
 }
 
 // Scenario: accessibility > Escape sequences in the screen reader mode > Dumb terminal
+// Scenario: terminal-integration > Terminal that cannot show the screen > Dumb terminal with the screen reader mode
 // Scenario: accessibility > Terminal for the screen reader mode > Output on a pipe
 fn a_dumb_terminal_receives_no_escape(version: Version) {
     let fixture = Fixture::in_version(version, one_turn(&[agent_message_chunk("s1", "Done.")]));

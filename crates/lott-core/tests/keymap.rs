@@ -329,11 +329,13 @@ fn no_context_has_a_default_key_for_two_actions() {
     }
 }
 
+// Scenario: keymap > Contexts > Global key in an overlay
 #[test]
 fn a_key_that_the_context_does_not_bind_goes_to_the_global_context() {
     assert_eq!(run(Context::Sessions, "f12"), Some("app.protocol_log"));
 }
 
+// Scenario: keymap > Contexts > Context key hides a global key
 #[test]
 fn a_default_key_of_the_context_hides_a_default_key_of_the_global_context() {
     // The default keys of `global` and of the viewer share `pageup`.
@@ -359,6 +361,7 @@ fn a_key_that_the_user_binds_in_global_does_not_take_the_default_key_of_a_contex
     );
 }
 
+// Scenario: keymap > Keys that make text > Letter in the composer
 #[test]
 fn a_letter_in_the_composer_is_text() {
     let key = Key::parse("q").unwrap();
@@ -369,6 +372,7 @@ fn a_letter_in_the_composer_is_text() {
     );
 }
 
+// Scenario: keymap > Keys that make text > Letter in the viewer
 #[test]
 fn a_letter_in_the_viewer_runs_its_action() {
     assert_eq!(run(Context::Viewer, "q"), Some("view.close"));
@@ -385,6 +389,7 @@ fn a_key_that_makes_a_character_never_runs_a_global_action_in_a_text_view() {
     assert_eq!(run_in(&keymap, Context::Dialog, "q"), Some("app.help"));
 }
 
+// Scenario: keymap > Key names > Upper case letter
 #[test]
 fn an_upper_case_letter_is_the_letter_with_shift() {
     let (keymap, notes) = configured("viewer", &[("view.bottom", &["shift+g"])]);
@@ -436,37 +441,44 @@ fn a_key_name_has_the_modifiers_in_order_and_names_in_lower_case() {
     );
 }
 
+// Scenario: keymap > Default keys of the global context > Global key table
 #[test]
 fn each_key_of_the_global_key_table_runs_its_action() {
     assert_table(Context::Global, GLOBAL);
     assert_table(Context::Composer, GLOBAL);
 }
 
+// Scenario: keymap > Default keys of the global context > Palette key
 #[test]
 fn ctrl_p_in_the_composer_runs_the_palette_action() {
     assert_eq!(run(Context::Composer, "ctrl+p"), Some("app.palette"));
 }
 
+// Scenario: keymap > Default keys of the composer > Composer key table
 #[test]
 fn each_key_of_the_composer_key_table_runs_its_action() {
     assert_table(Context::Composer, COMPOSER);
 }
 
+// Scenario: keymap > Default keys of the composer > Line break without the extended keyboard protocol
 #[test]
 fn ctrl_j_runs_the_line_break_and_not_the_submit() {
     assert_eq!(run(Context::Composer, "ctrl+j"), Some("prompt.newline"));
 }
 
+// Scenario: keymap > Default keys of the composer > Send now without the extended keyboard protocol
 #[test]
 fn ctrl_x_runs_send_now() {
     assert_eq!(run(Context::Composer, "ctrl+x"), Some("prompt.send_now"));
 }
 
+// Scenario: keymap > Default keys of lists and popups > List key table
 #[test]
 fn each_key_of_the_list_key_table_runs_its_action() {
     assert_table(Context::List, LIST);
 }
 
+// Scenario: keymap > Default keys of lists and popups > Popup key table
 #[test]
 fn each_key_of_the_popup_key_table_runs_its_action() {
     assert_table(Context::Popup, POPUP);
@@ -480,6 +492,7 @@ fn the_popup_has_the_navigation_keys_of_the_list_and_no_other_list_key() {
     assert_eq!(run(Context::Popup, "delete"), Some("edit.delete_forward"));
 }
 
+// Scenario: keymap > Default keys of lists and popups > Letter x in the subagent list
 #[test]
 fn the_letter_x_in_a_list_is_text_and_ctrl_x_stops_a_subagent() {
     let key = Key::parse("x").unwrap();
@@ -491,6 +504,7 @@ fn the_letter_x_in_a_list_is_text_and_ctrl_x_stops_a_subagent() {
     assert_eq!(run(Context::List, "ctrl+x"), Some("subagent.cancel"));
 }
 
+// Scenario: keymap > Keys in a popup > Typing in the slash list
 #[test]
 fn a_letter_in_a_popup_is_text_for_the_draft() {
     let key = Key::parse("s").unwrap();
@@ -501,16 +515,19 @@ fn a_letter_in_a_popup_is_text_for_the_draft() {
     );
 }
 
+// Scenario: keymap > Keys in a popup > Backspace in the slash list
 #[test]
 fn backspace_in_a_popup_goes_to_the_composer() {
     assert_eq!(run(Context::Popup, "backspace"), Some("edit.delete_back"));
 }
 
+// Scenario: keymap > Keys in a popup > Global key in a popup
 #[test]
 fn a_key_of_neither_the_popup_nor_the_composer_goes_to_the_global_context() {
     assert_eq!(run(Context::Popup, "ctrl+p"), Some("app.palette"));
 }
 
+// Scenario: keymap > Default keys of the session list > Session list key table
 #[test]
 fn each_key_of_the_session_list_key_table_runs_its_action() {
     assert_table(Context::Sessions, SESSIONS);
@@ -519,31 +536,37 @@ fn each_key_of_the_session_list_key_table_runs_its_action() {
     assert_eq!(run(Context::Sessions, "enter"), Some("list.accept"));
 }
 
+// Scenario: keymap > Default keys of dialogs > Dialog key table
 #[test]
 fn each_key_of_the_dialog_key_table_runs_its_action() {
     assert_table(Context::Dialog, DIALOG);
 }
 
+// Scenario: keymap > Default keys of forms > Form key table
 #[test]
 fn each_key_of_the_form_key_table_runs_its_action() {
     assert_table(Context::Form, FORM);
 }
 
+// Scenario: keymap > Default keys of the viewer > Viewer key table
 #[test]
 fn each_key_of_the_viewer_key_table_runs_its_action() {
     assert_table(Context::Viewer, VIEWER);
 }
 
+// Scenario: keymap > Default keys of the review > Review key table
 #[test]
 fn each_key_of_the_review_key_table_runs_its_action() {
     assert_table(Context::Review, REVIEW);
 }
 
+// Scenario: keymap > Default keys of confirmations > Confirmation key table
 #[test]
 fn each_key_of_the_confirmation_key_table_runs_its_action() {
     assert_table(Context::Confirm, CONFIRM);
 }
 
+// Scenario: keymap > Default keys of confirmations > Digit in a confirmation
 #[test]
 fn a_digit_in_a_confirmation_runs_no_action() {
     assert_eq!(run(Context::Confirm, "1"), None);
@@ -551,6 +574,7 @@ fn a_digit_in_a_confirmation_runs_no_action() {
     assert_eq!(run(Context::Confirm, "y"), Some("confirm.yes"));
 }
 
+// Scenario: keymap > Keys in the configuration file > Replace a key
 #[test]
 fn a_configured_key_replaces_the_default_keys_of_the_action() {
     let (keymap, notes) = configured("global", &[("app.palette", &["f5"])]);
@@ -562,6 +586,7 @@ fn a_configured_key_replaces_the_default_keys_of_the_action() {
     }
 }
 
+// Scenario: keymap > Keys in the configuration file > Remove a key
 #[test]
 fn an_empty_list_leaves_the_action_with_no_key() {
     let (keymap, notes) = configured("global", &[("session.new", &[])]);
@@ -575,6 +600,7 @@ fn an_empty_list_leaves_the_action_with_no_key() {
     );
 }
 
+// Scenario: keymap > Keys in the configuration file > Take the key of a default action
 #[test]
 fn a_key_that_the_user_binds_loses_its_default_action() {
     let (keymap, notes) = configured("global", &[("session.list", &["ctrl+n"])]);
@@ -599,6 +625,7 @@ fn a_binding_in_one_context_changes_no_other_context() {
     assert_eq!(run_in(&keymap, Context::Review, "q"), Some("review.close"));
 }
 
+// Scenario: keymap > Faults in the key configuration > Unknown action
 #[test]
 fn an_unknown_action_gives_a_warning_and_changes_nothing() {
     let (keymap, notes) = configured("global", &[("app.fly", &["ctrl+k"])]);
