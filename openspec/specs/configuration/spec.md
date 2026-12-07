@@ -49,17 +49,18 @@ The capability in the last column owns the effect of the setting.
 | `registry.prefer` | list of `binary`, `npx`, `uvx` | `["binary", "npx", "uvx"]` | The order of the ways to start a registry agent | `agent-catalog` |
 | `registry.quarantine_url` | string | `https://raw.githubusercontent.com/agentclientprotocol/registry/main/quarantine.json` | The address of the list of quarantined agents | `agent-catalog` |
 | `sessions.max_live` | integer, 1 to 32 | 8 | The largest number of live sessions | `sessions` |
-| `ui.theme` | string | `terminal` | The theme name | `themes` |
+| `ui.theme` | string | none: `duet` at the colour depth `truecolor`, `terminal` at each other depth | The theme name | `themes` |
 | `ui.background` | `auto`, `dark`, `light` | `auto` | The background that the theme assumes | `themes` |
 | `ui.colors` | `auto`, `truecolor`, `256`, `16`, `none` | `auto` | The colour depth | `themes` |
-| `ui.animations` | boolean | true | Show motion: the spinner and the shimmer | `accessibility` |
+| `ui.icons` | `auto`, `nerd`, `unicode` | `auto` | The form of the icons | `icons` |
+| `ui.animations` | boolean | true | Show motion: the spinner, the shimmer and the fades | `accessibility` |
 | `ui.ascii` | boolean | false | Use only ASCII symbols | `accessibility` |
 | `ui.screen_reader` | boolean | false | Use the screen reader mode | `accessibility` |
 | `ui.mouse` | `on`, `wheel`, `off` | `on` | The mouse events that `lott` takes | `terminal-integration` |
 | `ui.hyperlinks` | `auto`, `on`, `off` | `auto` | Write terminal hyperlinks | `terminal-integration` |
 | `ui.max_width` | integer | 0 | The largest width of the transcript in columns. 0 is no limit. | `transcript` |
 | `transcript.detail` | `compact`, `full` | `compact` | The detail of a new session view | `transcript` |
-| `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
+| `transcript.thoughts` | `folded`, `shown`, `hidden` | `shown` | How thoughts show | `transcript` |
 | `transcript.tool_output_lines` | integer, 1 to 100 | 5 | The output lines of a tool call in compact detail | `tool-calls` |
 | `transcript.diff_lines` | integer, 1 to 1000 | 40 | The diff lines of a tool call in compact detail | `tool-calls` |
 | `transcript.syntax_highlight` | boolean | true | Colour the code in code blocks and diffs | `transcript` |
@@ -74,7 +75,7 @@ The capability in the last column owns the effect of the setting.
 | `shell.enabled` | boolean | true | Permit `!` commands | `shell-commands` |
 | `shell.attach_output` | boolean | true | Put the output of `!` commands in the next prompt | `shell-commands` |
 | `shell.attach_max_chars` | integer | 30000 | The largest output of one command in a prompt | `shell-commands` |
-| `footer.items` | list of item names | `["agent", "mode", "model", "thought_level", "context", "cost", "sessions"]` | The items of the footer, in order | `status-line` |
+| `footer.items` | list of item names | `["mode", "model", "thought_level", "context", "cost", "sessions"]` | The items of the footer, in order | `status-line` |
 | `notifications.method` | `auto`, `osc9`, `osc777`, `bell`, `off` | `auto` | How `lott` notifies the user | `terminal-integration` |
 | `notifications.when` | `unfocused`, `always` | `unfocused` | When `lott` notifies the user | `terminal-integration` |
 | `notifications.events` | list of `turn_end`, `needs_you`, `error` | all three | The events that notify the user | `terminal-integration` |
@@ -94,6 +95,10 @@ The capability in the last column owns the effect of the setting.
 #### Scenario: Value from the file
 - **WHEN** the configuration file sets `transcript.detail = "full"`
 - **THEN** a new session view shows full detail
+
+#### Scenario: Defaults of the look
+- **WHEN** the configuration file is empty and the colour depth is `truecolor`
+- **THEN** the theme is `duet`, `ui.icons` is `auto`, thoughts show in full and the footer shows no agent name
 
 ### Requirement: Order of the sources
 For each setting, `lott` SHALL use the first value of this list: a command line option, an environment variable, the configuration file, the default.

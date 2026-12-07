@@ -3,8 +3,6 @@
 This page tells what makes the look of `lott` its own, and why.
 It is the owner page of the identity. The specs own each exact value, and this page links to them.
 
-> Status: the change [`add-visual-identity`](../openspec/changes/add-visual-identity/proposal.md) specifies this look. The code tasks build it. The archive task corrects this page to the look that the code draws.
-
 ## Principle
 
 `lott` shows a conversation on one calm column.
@@ -34,7 +32,7 @@ Each hue has one meaning:
 
 The signature theme `duet` has a dark and a light variant. `lott` selects the variant from the background of the terminal.
 `duet` is the default theme on a truecolor terminal. On each other terminal, the theme `terminal` stays the default, with the colours of the user. A theme that the user sets wins.
-The [themes spec delta](../openspec/changes/add-visual-identity/specs/themes/spec.md) holds the value of each role.
+The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role.
 
 ## Structure
 
@@ -45,14 +43,14 @@ The [themes spec delta](../openspec/changes/add-visual-identity/specs/themes/spe
 - Each overlay is a sheet with a title rule, such as `── Commands ──── 9 of 54 ──`. It opens above the composer, or on the full screen.
 - Each hint is a key and a verb, such as `Enter send`. The key is the key that the key map binds.
 
-The [app-shell spec delta](../openspec/changes/add-visual-identity/specs/app-shell/spec.md) owns these rules.
+The [app-shell spec](../openspec/specs/app-shell/spec.md) owns these rules.
 
 ## Icons
 
 Each icon has three forms: a Nerd Font icon, a Unicode character and an ASCII character.
 With `ui.icons = "auto"`, `lott` uses the Nerd Font icons only in Ghostty, kitty and WezTerm, because these terminals bundle the Nerd Font symbols. Inside tmux, `lott` uses the Unicode form.
 `ui.icons = "nerd"` or `"unicode"` forces a form. `ui.ascii = true` gives the ASCII form.
-The [icons spec](../openspec/changes/add-visual-identity/specs/icons/spec.md) holds the icon table.
+The [icons spec](../openspec/specs/icons/spec.md) holds the icon table.
 
 ## What stays the same
 

@@ -8,19 +8,19 @@ The status-line capability owns the footer: the hints and the footer messages on
 
 ### Requirement: Footer row
 The footer SHALL be the last row of the screen and SHALL have one row.
-The left side SHALL show the hints or a footer message.
-The right side SHALL show the items of `footer.items` at the right edge, in the order of the setting. ` · ` SHALL be between two items.
+The left side SHALL show the hints or a footer message, from column 1.
+The right side SHALL show the items of `footer.items` at the right edge, in the order of the setting, with the role `text_dim`. ` · ` SHALL be between two items.
 An item that is absent SHALL take no column and SHALL have no separator.
 At least 2 columns SHALL be between the left side and the right side.
 
 #### Scenario: Default footer
-- **WHEN** the screen has 100 columns, the agent name is `Fake Agent`, the mode is `Plan`, the model is `Opus`, and the session has no other data
-- **THEN** the last row starts with `? help · / commands · @ files`
-- **AND** the last row ends with `Fake Agent · Plan · Opus`
+- **WHEN** the screen has 100 columns, the agent name is `Fake Agent`, the mode is `Plan`, the model is `Opus`, the timeline has no item, and the session has no other data
+- **THEN** the last row starts with ` Enter send  ? keys  / commands`
+- **AND** the last row ends with `Plan · Opus` and one empty column
 
 #### Scenario: Order from the setting
 - **WHEN** the configuration sets `footer.items = ["model", "agent"]`, the agent name is `Fake Agent`, and the model is `Opus`
-- **THEN** the last row ends with `Opus · Fake Agent`
+- **THEN** the last row ends with `Opus · Fake Agent` and one empty column
 - **AND** the last row does not show the mode
 
 #### Scenario: Footer under an overlay
@@ -48,11 +48,20 @@ Each item SHALL show the content of its row, and SHALL be absent in the case of 
 | `tokens` | `<input> in / <output> out` | The agent reported no token use for a turn. |
 | `cwd` | The last part of the working directory of the session | No session is on screen. |
 | `session` | The title of the session | No session is on screen. |
-| `protocol` | `ACP v1` or `ACP v2` | The handshake has not succeeded. |
+| `protocol` | `ACP v1` or `ACP v2`, by the version that the handshake selected | The handshake has not succeeded. |
 
 #### Scenario: Directory and protocol
 - **WHEN** `footer.items` is `["cwd", "protocol"]`, the session has the working directory `/work/app`, and the agent selected protocol version 1
 - **THEN** the last row ends with `app · ACP v1`
+
+#### Scenario: Protocol of a v2 agent
+- **WHEN** `footer.items` is `["protocol"]` and the handshake selected protocol version 2
+- **THEN** the last row ends with `ACP v2`
+- **AND** the last row does not show `ACP v1`
+
+#### Scenario: Mode in its colour
+- **WHEN** the session has the mode values `Default` and `Plan`, in this order, and the current value is `Plan`
+- **THEN** the `mode` item shows `Plan` with the role `mode_other`
 
 ### Requirement: Item names that are not valid
 For a name in `footer.items` that is not in the footer item table, `lott` SHALL skip the item.
@@ -188,18 +197,18 @@ If the row still does not fit, `lott` SHALL remove hint parts, one at a time, fr
 If the `mode` item alone does not fit, `lott` SHALL cut it at its end with `…`.
 
 #### Scenario: Items leave at 80 columns
-- **WHEN** the screen has 80 columns, the hints are `? help · / commands · @ files`, and the items are `Fake Agent`, `Plan`, `Opus`, `high`, `ctx 25%`, `$0.42` and `2 sessions`
-- **THEN** the last row ends with `Fake Agent · Plan · Opus · high · ctx 25% · $0.42`
-- **AND** the last row does not show `2 sessions`
+- **WHEN** the screen has 80 columns, the hints are `Enter send  ? keys  / commands`, and the items are `Fake Agent`, `Plan`, `Opus`, `high`, `ctx 25%`, `$0.42` and `2 sessions`
+- **THEN** the last row ends with `Fake Agent · Plan · Opus · high · ctx 25%` and one empty column
+- **AND** the last row does not show `$0.42` or `2 sessions`
 
 #### Scenario: Mode stays at 40 columns
 - **WHEN** the screen has 40 columns with the same hints and items
-- **THEN** the last row shows `? help · / commands · @ files` and `Plan`
+- **THEN** the last row shows `Enter send  ? keys  / commands` and `Plan`
 - **AND** the last row shows no other item
 
 #### Scenario: Hints leave for a long mode name
-- **WHEN** the screen has 40 columns, the hints are `? help · / commands · @ files`, and the mode is `Bypass permissions`
-- **THEN** the last row shows `? help · / commands` and `Bypass permissions`
+- **WHEN** the screen has 40 columns, the hints are `Enter send  ? keys  / commands`, and the mode is `Bypass permissions`
+- **THEN** the last row shows `Enter send  ? keys` and `Bypass permissions`
 
 ### Requirement: Footer message on a narrow screen
 A footer message SHALL NOT be removed to make room.
@@ -212,7 +221,8 @@ If the row still does not fit, `lott` SHALL cut the footer message at its end wi
 
 ### Requirement: Hints
 With no footer message, the left side SHALL show the hints of one row of the hint table. That row SHALL be the first row whose state is true.
-The parts of the hints SHALL have ` · ` between them.
+A hint SHALL be a key and a verb, with one space between them. Two spaces SHALL be between two hints.
+The key SHALL have the role `user`, and the verb the role `text_dim`.
 
 #### Scenario: Hint table
 - **WHEN** the screen is in the state of a row of this table and of no row above it
@@ -223,31 +233,36 @@ The parts of the hints SHALL have ` · ` between them.
 | The user pressed `Ctrl+C` one time, and the time for the second `Ctrl+C` has not ended. | `Ctrl+C again to quit` |
 | A dialog, an overlay or a popup is open. | The hints that the capability of that view gives, or none |
 | A child view is open. | None |
-| The visible session is busy. | `Enter queue` and the send-now hint of the capability `prompt-turn` |
-| The draft is not empty. | `Enter send · Ctrl+J new line` |
-| Each other state | `? help · / commands · @ files` |
+| The visible session is busy. | `Enter queue`, the send-now hint of the capability `prompt-turn`, and `Esc interrupt` |
+| The draft is not empty. | `Enter send  Ctrl+J new line` |
+| The timeline of the visible session has an item. | `Enter send  F3 select`, then `Alt+T thoughts` when the timeline has a thought, then `? keys` |
+| Each other state | `Enter send  ? keys  / commands` |
 
 #### Scenario: Busy session
 - **WHEN** a turn of the visible session runs and the v1 agent has no steering extension
-- **THEN** the left side of the footer shows `Enter queue · Ctrl+X: interrupt and send`
+- **THEN** the left side of the footer shows `Enter queue  Ctrl+X interrupt and send  Esc interrupt`
 
 #### Scenario: Draft with text
 - **WHEN** the visible session is idle and the draft is `fix`
-- **THEN** the left side of the footer shows `Enter send · Ctrl+J new line`
+- **THEN** the left side of the footer shows `Enter send  Ctrl+J new line`
 
 #### Scenario: No session
 - **WHEN** no session is visible and the draft is empty
-- **THEN** the left side of the footer shows `? help · / commands · @ files`
+- **THEN** the left side of the footer shows `Enter send  ? keys  / commands`
+
+#### Scenario: Transcript with a thought
+- **WHEN** the visible session is idle, the draft is empty and the timeline has a user message, a thought and an agent message
+- **THEN** the left side of the footer shows `Enter send  F3 select  Alt+T thoughts  ? keys`
 
 ### Requirement: Keys in the hints
-A hint SHALL name the key in effect for its action: `prompt.submit`, `prompt.newline`, `prompt.send_now` or `app.cancel_or_quit`.
-For an action with more than one key, the hint SHALL name the last key of its list. The default lists end with the key that each terminal sends.
-A hint part of an action with no key SHALL NOT show.
-The characters `?`, `/` and `@` of the hints are not keys of the key map.
+Each hint on each surface SHALL name the key in effect for its action, from the key map.
+For an action with more than one key, the hint SHALL name the last key of its list that runs the action in the state of the view. The default lists end with the key that each terminal sends.
+A hint of an action with no key SHALL NOT show. `lott` MUST NOT write a fixed key name in a hint.
+The characters `?`, `/`, `@` and `!` of the hints are not keys of the key map.
 
 #### Scenario: Changed key
 - **WHEN** the configuration has `[keys.composer]` with `"prompt.newline" = ["alt+n"]` and the draft is `fix`
-- **THEN** the left side of the footer shows `Enter send · Alt+N new line`
+- **THEN** the left side of the footer shows `Enter send  Alt+N new line`
 
 #### Scenario: Action with no key
 - **WHEN** the configuration has `[keys.composer]` with `"prompt.newline" = []` and the draft is `fix`
@@ -257,10 +272,19 @@ The characters `?`, `/` and `@` of the hints are not keys of the key map.
 - **WHEN** the configuration changes no key and the draft is `fix`
 - **THEN** the hint shows `Ctrl+J` and does not show `Shift+Enter`
 
+#### Scenario: Last key that runs the action
+- **WHEN** the configuration changes no key and the focus of a form is on a text field
+- **THEN** the hint of `form.next` shows `Tab`, because `Down` edits the text there
+
+#### Scenario: Changed key of a confirmation
+- **WHEN** the configuration has `[keys.confirm]` with `"confirm.yes" = ["f5"]` and `"confirm.no" = ["f6"]`, and the confirmation of `app.quit` is open
+- **THEN** the left side of the footer shows `F5 quit  F6 stay`
+
 ### Requirement: Key names in the hints
-A hint SHALL write each part of a key name with an upper case first letter. `+` SHALL be between the parts.
-It SHALL write `pageup` as `PageUp` and `pagedown` as `PageDown`.
-Each row of the live area or of a child view that names a key SHALL follow these rules.
+Each text that names a key SHALL write each part of the key name with an upper case first letter, with `+` between the parts.
+It SHALL write `pageup` as `PageUp` and `pagedown` as `PageDown`. A key that is one printable character SHALL show as that character: `a` as `a`, `shift+g` as `G`.
+Two keys of a pair of actions, such as `view.previous_tool` and `view.next_tool`, SHALL show as one hint with one space between the two keys.
+The help and the palette SHALL use these rules too.
 
 #### Scenario: Key name table
 - **WHEN** a hint names the key of a row of this table
@@ -275,10 +299,18 @@ Each row of the live area or of a child view that names a key SHALL follow these
 | `alt+up` | `Alt+Up` |
 | `ctrl+pagedown` | `Ctrl+PageDown` |
 | `f2` | `F2` |
+| `a` | `a` |
+| `shift+g` | `G` |
+| `[` | `[` |
 
 #### Scenario: Key in the status row
 - **WHEN** the configuration has `[keys.global]` with `"app.interrupt" = ["esc", "ctrl+g"]` and the visible session is `running`
-- **THEN** the status row shows `Ctrl+G to interrupt`
+- **THEN** the footer shows `Ctrl+G interrupt`
+
+#### Scenario: Same spelling in the help
+- **WHEN** the configuration changes no key and the user opens the help
+- **THEN** the help shows `Ctrl+P` for `app.palette`
+- **AND** the help does not show `ctrl+p`
 
 ### Requirement: Footer message
 A footer message SHALL replace the hints for 5 seconds, or until the next key of the user. The 5 seconds give the time to read one line.
@@ -317,7 +349,7 @@ With no session on screen, each item that needs a session SHALL be absent.
 - **THEN** the footer shows `Haiku` and `ctx 10%`
 
 #### Scenario: No session
-- **WHEN** the handshake succeeded and the start view shows `Session failed`
+- **WHEN** `footer.items` is `["agent", "mode", "model", "context"]`, the handshake succeeded and the first screen shows `Session failed`
 - **THEN** the footer shows the agent name
 - **AND** the footer shows no mode, no model and no context use
 
@@ -352,6 +384,10 @@ The limits stop one long name from taking the row of the other items.
 - **WHEN** the current model has the name `claude-opus-4-with-a-very-long-suffix`
 - **THEN** the `model` item shows `claude-opus-4-with-a-ve…`
 
+#### Scenario: Long mode name
+- **WHEN** the current mode has a name of 30 characters `m`
+- **THEN** the `mode` item shows 23 characters `m` and `…`
+
 ### Requirement: Values of one session only
 The `context`, `cost` and `tokens` items SHALL show only the values that the agent reported for the session on screen.
 `lott` SHALL NOT add the values of child sessions or of other live sessions.
@@ -371,4 +407,4 @@ The capability `accessibility` gives the data of the footer and the footer messa
 #### Scenario: Screen reader mode
 - **WHEN** the user runs `lott --screen-reader -- fake-agent` and the agent sends a `usage_update` with `used` 50000 and `size` 200000
 - **THEN** the output has no line with `ctx 25%`
-- **AND** the output has no line with `? help · / commands · @ files`
+- **AND** the output has no line with `Enter send  ? keys  / commands`

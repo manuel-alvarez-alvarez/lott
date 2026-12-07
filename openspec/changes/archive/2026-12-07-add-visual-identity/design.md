@@ -1,9 +1,9 @@
 ## Context
 
-The user selected the direction Duet in [UI identity of lott](../../../docs/research/ui-identity.md#selected-direction), round four, with no changes.
+The user selected the direction Duet in [UI identity of lott](../../../../docs/research/ui-identity.md#selected-direction), round four, with no changes.
 That page holds the frames, the palette, the icon table and the rules of Duet. This change turns them into claims.
-The decisions [0010](../../../docs/decisions/0010-signature-default-theme.md) and [0011](../../../docs/decisions/0011-shape-of-the-tui-with-duet.md) record the choices. They replace 0009 and 0008.
-The page [Visual identity](../../../docs/visual-identity.md) explains the identity to a reader.
+The decisions [0010](../../../../docs/decisions/0010-signature-default-theme.md) and [0011](../../../../docs/decisions/0011-shape-of-the-tui-with-duet.md) record the choices. They replace 0009 and 0008.
+The page [Visual identity](../../../../docs/visual-identity.md) explains the identity to a reader.
 
 The delta specs are the claims. This page gives the terms, the shared primitives, the owner module of each primitive and the reasons.
 When this page and a delta spec disagree, the delta spec is correct, and this page needs a repair.

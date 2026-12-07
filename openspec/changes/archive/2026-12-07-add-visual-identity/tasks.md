@@ -1,7 +1,7 @@
 # Tasks
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
-Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only. The list under each group names them as `capability: requirement`.
 The `Foundation` task builds each shared primitive of [design.md](design.md#shared-primitives). The other tasks use these primitives and add no second form.
 
@@ -101,6 +101,6 @@ Requirements:
 
 - [ ] 7.1 Make sure that a test cites each scenario of this change.
 - [ ] 7.2 Mark each completed item of this file.
-- [ ] 7.3 Archive the change with `openspec archive add-visual-identity --yes`, and repair the relative links of the moved files.
-- [ ] 7.4 Correct `docs/visual-identity.md` so that it tells the look that the code draws, and remove its status note.
-- [ ] 7.5 Run `openspec validate --all --strict` and `just check`.
+- [x] 7.3 Archive the change with `openspec archive add-visual-identity --yes`, and repair the relative links of the moved files.
+- [x] 7.4 Correct `docs/visual-identity.md` so that it tells the look that the code draws, and remove its status note.
+- [x] 7.5 Run `openspec validate --all --strict` and `just check`.

@@ -181,10 +181,10 @@ The next `-32000` error on an action that the user starts SHALL open the login v
 - **THEN** the login view opens
 
 ### Requirement: Confirmation of a login command
-When the user selects a terminal method or a legacy terminal method, `lott` SHALL open a confirmation dialog of the context `confirm`. It MUST NOT run a command before the user confirms.
-The dialog SHALL show the title `Run this command to log in?`, the command line and one row for each environment entry of the method.
-`confirm.yes` SHALL run the command. `confirm.no` SHALL go back to the login view with no run.
-The dialog SHALL have the key guard of the `keymap` capability.
+When the user selects a terminal method or a legacy terminal method, `lott` SHALL open a confirmation band of the context `confirm`, and MUST NOT run a command first.
+The band SHALL have the title `Run this command to log in?`, the command line and one row for each environment entry of the method.
+`confirm.yes` SHALL run the command. `confirm.no` SHALL go back to the login view with no run. The footer shows their hints `run` and `back`.
+The dialog SHALL have the key guard of `keymap`.
 
 #### Scenario: Dialog before the run
 - **WHEN** the user selects the terminal method `Log in` with the argument `--login`
@@ -199,6 +199,11 @@ The dialog SHALL have the key guard of the `keymap` capability.
 #### Scenario: Two fast Enter keys
 - **WHEN** the user selects a terminal method with `Enter` and presses `Enter` again after 100 ms
 - **THEN** `lott` starts no program
+
+#### Scenario: Title row and hints
+- **WHEN** the configuration changes no key and the dialog is open
+- **THEN** the title row of the band shows `Run this command to log in?`
+- **AND** the footer shows `Enter run  Esc back`
 
 ### Requirement: Command line of a login command
 For a terminal method, the command line SHALL be the agent program, the agent arguments and then the method arguments.

@@ -7,7 +7,7 @@ The composer capability owns the editor for the next prompt: the draft, the edit
 ## Requirements
 
 ### Requirement: Composer rows
-The composer SHALL be a text editor with a border and one or more text rows.
+The composer SHALL be a text editor with one rule row and one or more text rows under it. The rule SHALL be the top border that other capabilities name.
 An empty draft SHALL show 1 text row.
 The composer SHALL have one text row for each visual row of the draft, up to a limit.
 The limit SHALL be the smaller of `composer.max_rows` and one third of the screen rows, rounded down.
@@ -668,18 +668,18 @@ A chip whose text is not in the new text SHALL be removed.
 
 ### Requirement: Placeholder
 An empty composer SHALL show one line of dim text: the placeholder.
-The placeholder SHALL be the first of this list that applies: the reason that the session takes no prompt, the prompt suggestion, the text `Ask <agent name>`.
+The placeholder SHALL be the first of this list that applies: the reason that the session takes no prompt, the prompt suggestion, the text `Message <agent name>`.
 The placeholder MUST NOT be a part of the draft. It SHALL NOT show while the draft has text or a chip.
 In shell mode, the `shell-commands` capability sets the placeholder.
 
 #### Scenario: Agent name in the placeholder
 - **WHEN** the agent name is `Fake Agent`, the session has no suggestion and the draft is empty
-- **THEN** the composer shows `Ask Fake Agent` as dim text
+- **THEN** the composer shows `Message Fake Agent` as dim text
 
 #### Scenario: Placeholder goes with the first character
-- **WHEN** the composer shows `Ask Fake Agent` and the user types `h`
+- **WHEN** the composer shows `Message Fake Agent` and the user types `h`
 - **THEN** the composer shows `h`
-- **AND** the composer does not show `Ask Fake Agent`
+- **AND** the composer does not show `Message Fake Agent`
 
 ### Requirement: Reason that the session takes no prompt
 While a state of the reason table applies, the session takes no prompt. The placeholder SHALL then be the reason of that row.
@@ -717,7 +717,7 @@ The placeholder SHALL show the first line of that text, cut to the text width wi
 
 #### Scenario: No usable suggestion
 - **WHEN** the agent `Fake Agent` sends one suggestion that has only an `image` block
-- **THEN** the composer shows `Ask Fake Agent` as dim text
+- **THEN** the composer shows `Message Fake Agent` as dim text
 
 ### Requirement: Accept a prompt suggestion
 `prompt.accept_suggestion` SHALL put the full text of the shown suggestion in the draft, with the cursor at the end.
@@ -746,7 +746,7 @@ A list with no usable suggestion, and an empty list, SHALL leave the session wit
 
 #### Scenario: Typing drops the suggestion
 - **WHEN** the agent name is `Fake Agent`, the composer shows the suggestion `Run the tests`, and the user types `x` and presses `Backspace`
-- **THEN** the composer shows `Ask Fake Agent` as dim text
+- **THEN** the composer shows `Message Fake Agent` as dim text
 
 #### Scenario: Empty list
 - **WHEN** the composer shows the suggestion `Run the tests` and the agent sends `prompt_suggestions_update` with `"suggestions": []`
@@ -758,46 +758,58 @@ A list with no usable suggestion, and an empty list, SHALL leave the session wit
 - **AND** the child view does not show `Child idea`
 
 ### Requirement: Border labels
-The top border of the composer SHALL show these labels in this order from the left: the state label, the vim mode label, `stash`.
-The state label SHALL be `shell` in shell mode. In each other case it SHALL be the name of the current mode of the session. The first value of the mode option SHALL show no label.
+The rule of the composer SHALL show these labels in this order from the left, after `── `: the state label, the vim mode label, `stash`. ` · ` SHALL be between two labels.
+The state label SHALL be `shell` in shell mode. In each other case there SHALL be no state label: the footer item `mode` shows the mode.
 The `vim-mode` capability owns the vim mode label. `stash` SHALL show only while the stash slot is full.
 
 #### Scenario: Mode that is not the first
 - **WHEN** the session has the mode values `Default` and `Plan`, in this order, and the current value is `Plan`
-- **THEN** the top border of the composer shows `Plan`
+- **THEN** the rule of the composer shows no mode name
+- **AND** the `mode` item of the footer shows `Plan`
 
 #### Scenario: First mode
 - **WHEN** the session has the mode values `Default` and `Plan` and the current value is `Default`
-- **THEN** the top border of the composer shows no mode name
+- **THEN** the rule of the composer shows no mode name
 
 #### Scenario: Session without a mode option
 - **WHEN** the session has no config option of the category `mode` and the stash slot is full
-- **THEN** the top border shows `stash` and no other label
+- **THEN** the rule shows `stash` and no other label
 
-### Requirement: Long mode name
-A mode name of more than 20 characters SHALL show as its first 19 characters and `…`.
-With this limit, all labels fit the border of the smallest screen.
-
-#### Scenario: Mode name of 30 characters
-- **WHEN** the current mode has a name of 30 characters `m` and is not the first value
-- **THEN** the top border shows 19 characters `m` and `…`
+#### Scenario: Shell mode
+- **WHEN** the user types `!` in an empty draft
+- **THEN** the rule of the composer starts with `── shell`
 
 ### Requirement: Border colour
-The border SHALL have the colour role `shell` in shell mode. It SHALL have the colour role `mode_other` while a mode name shows.
-In each other state the border SHALL have the role `border_focus` while the composer has the keys, and `border` if not.
+The rule, the user icon and the send icon of the composer SHALL have the role `shell` in shell mode.
+In each other state they SHALL have the role `border_focus` while the composer has the keys, and `border` if not.
 The label SHALL give the state without the colour.
 
 #### Scenario: No colours
 - **WHEN** `ui.colors` is `none` and the current mode `Plan` is not the first value
-- **THEN** the top border of the composer shows `Plan`
+- **THEN** the footer shows `Plan`
+
+#### Scenario: Composer without the keys
+- **WHEN** `ui.theme` is `duet`, the background is `dark` and the session list is open
+- **THEN** the rule of the composer has the colour `#90959d`
 
 ### Requirement: Composer under a dialog
-While a dialog is open, the composer SHALL NOT show and SHALL get no key.
+While a dialog is open, the composer SHALL show one text row with the dim text of the dialog table, and SHALL get no key.
+The draft SHALL not show and SHALL not change.
 When the dialog closes, the composer SHALL show again with the same draft, chips, cursor position and undo list.
 
 #### Scenario: Draft across a permission dialog
 - **WHEN** the draft is `next step`, a permission dialog opens, and the user types `x` and then answers the request
 - **THEN** the draft is `next step`
+
+#### Scenario: Dialog table
+- **WHEN** a dialog of a row of this table is open
+- **THEN** the composer row shows the text of that row, dim
+
+| Dialog | Text |
+| --- | --- |
+| A permission request | `Answer the request above` |
+| A question of the agent | `Answer the question above` |
+| Each other dialog | `Answer above` |
 
 ### Requirement: Trigger characters
 The composer SHALL offer each typed trigger character of the trigger table to the capability of its row.
@@ -860,3 +872,17 @@ A cluster that is two columns wide SHALL take two columns. A wrap MUST NOT split
 - **WHEN** the draft is `日本` with the cursor at the end, and the user presses `Left` one time
 - **THEN** the composer shows `日本` in 4 columns
 - **AND** the terminal cursor is on the first column of `本`
+
+### Requirement: Composer row
+The first text row of the composer SHALL have the user icon in column 1 and the send icon at the right edge.
+The draft SHALL show from column 4. The text width of the composer SHALL end 3 columns before the send icon.
+Each text row after the first SHALL have an empty gutter.
+
+#### Scenario: Composer row at 80 columns
+- **WHEN** the screen has 80 columns, the icon form is `unicode` and the draft is empty
+- **THEN** the composer row has `»` in column 1, the placeholder from column 4 and `⏎` in column 78
+- **AND** the text width of the composer is 72 columns
+
+#### Scenario: Composer in ASCII
+- **WHEN** `ui.ascii` is true and the draft is empty
+- **THEN** the composer row has `>` in column 1 and `<` at the right edge

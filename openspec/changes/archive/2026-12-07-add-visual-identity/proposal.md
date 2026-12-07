@@ -2,7 +2,7 @@
 
 `lott` has no look of its own. The default theme `terminal` takes the 16 colours of the terminal of each user, so two terminals give two looks.
 The screen also has weak points: a heavy composer box, overlays with and without a border, a permission dialog with no title, hints that ignore the key map, and a tool row for each tool call.
-The user selected the direction Duet in [UI identity of lott](../../../docs/research/ui-identity.md#selected-direction), round four, with no changes.
+The user selected the direction Duet in [UI identity of lott](../../../../docs/research/ui-identity.md#selected-direction), round four, with no changes.
 This change specifies Duet for each surface, so that the code tasks can build it.
 
 ## What Changes

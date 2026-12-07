@@ -484,10 +484,10 @@ Before the approval, `lott` MUST NOT send a request to an archive address. It MU
 - **AND** no download starts
 
 ### Requirement: Content of the consent dialog
-The consent dialog SHALL show each line of the consent line table, in the order of the table.
+The consent dialog SHALL be a band with the title `Registry agent`, with each line of the consent line table, in order.
 The command line SHALL show the program and each argument with one space between them. An argument that is empty or has a space SHALL show in single quotes.
 The dialog SHALL wrap a long line and MUST NOT cut it.
-The dialog SHALL show the hints `Enter: start` and `Esc: back`.
+The footer SHALL show the hints `<key> start` and `<key> back`, for `confirm.yes` and `confirm.no`, by the key rule of `status-line`.
 
 #### Scenario: Consent line table
 - **WHEN** the consent dialog shows for a registry agent
@@ -517,6 +517,11 @@ The dialog SHALL show the hints `Enter: start` and `Esc: back`.
 #### Scenario: Long address on a narrow screen
 - **WHEN** the screen has 40 columns and the archive address has 120 characters
 - **THEN** the dialog shows all 120 characters of the address on more than one row
+
+#### Scenario: Hints of the consent dialog
+- **WHEN** the configuration changes no key and the consent dialog shows
+- **THEN** the footer shows `Enter start  Esc back`
+- **AND** the band does not show `Enter: start`
 
 ### Requirement: Consent record
 When the user approves, `lott` SHALL store the ID, the version and the kind in the state file `consent.json`.

@@ -220,8 +220,8 @@ A viewer action that this capability does not name SHALL have no effect in the l
 ### Requirement: Agent error output section
 `lott` SHALL keep the last 200 lines of the standard error of the agent. The reason for 200 is one long error report.
 The action `view.next_section`, with the default key `tab`, SHALL change between the sections `Messages` and `Agent error output`.
-The second section SHALL show one row for each kept line, newest last. The follow rule of the log applies.
-With no line, it SHALL show `No error output`.
+The fact of the title rule of the protocol log SHALL name the section in view.
+The second section SHALL show one row for each kept line, newest last. The follow rule of the log applies. With no line, it SHALL show `No error output`.
 
 #### Scenario: Change of the section
 - **WHEN** the agent wrote `warn: slow` to standard error, the protocol log is open and the user presses `Tab`
@@ -235,6 +235,11 @@ With no line, it SHALL show `No error output`.
 #### Scenario: Agent that wrote nothing
 - **WHEN** the agent wrote nothing to standard error and the user opens the second section
 - **THEN** the section shows `No error output`
+
+#### Scenario: Section in the title rule
+- **WHEN** the protocol log opens
+- **THEN** the title rule ends with `Messages ──`
+- **AND** after `Tab` it ends with `Agent error output ──`
 
 ### Requirement: Long line of the agent error output
 `lott` SHALL keep at most the first 10 000 characters of each line of the agent error output.
@@ -345,30 +350,31 @@ The status view SHALL show each environment entry of the agent as `<NAME>=••
 - **AND** the log file does not hold `s3cret`
 
 ### Requirement: Status view
-The action `app.status` SHALL open an overlay with the title `Status` and the keys of the `viewer` context.
-The view SHALL show one line for each row of the status table, in that order, as `<label>: <value>`.
+The action `app.status` SHALL open a full sheet with the title `Status` and the keys of the `viewer` context.
+The view SHALL show one line for each row of the status table, in that order, as `<label>: <value>`, under the heading of its row.
+The label and its colon SHALL have the role `text_dim`, and the value the role `text`, so that the values stand out.
 The view SHALL show the state at each draw. `view.close` SHALL close it.
 
 #### Scenario: Status table
 - **WHEN** the user runs `app.status` on a connected agent with a visible session
-- **THEN** the view has a line for each row of this table
+- **THEN** the view has a line for each row of this table, under the heading of its row
 
-| Label | Value |
-| --- | --- |
-| `lott` | The `lott` version |
-| `Configuration` | The path of the configuration file |
-| `Agent` | The name of the agent from the `initialize` result |
-| `Agent title` | The title of the agent from the `initialize` result |
-| `Agent version` | The version of the agent from the `initialize` result |
-| `Command` | The agent program and its arguments |
-| `Environment` | The environment entries that `lott` adds for the agent, with hidden values |
-| `Protocol` | `ACP 1` or `ACP 2` |
-| `Auth methods` | The names of the auth methods, with `, ` between them |
-| `Session` | The ID of the visible session |
-| `Directory` | The working directory of the visible session |
-| `Additional directories` | The additional directories of the visible session |
-| `Live sessions` | The number of live sessions |
-| `Terminal` | The terminal features that the capability `terminal-integration` found |
+| Heading | Label | Value |
+| --- | --- | --- |
+| `lott` | `lott` | The `lott` version |
+| `lott` | `Configuration` | The path of the configuration file |
+| `Agent` | `Agent` | The name of the agent from the `initialize` result |
+| `Agent` | `Agent title` | The title of the agent from the `initialize` result |
+| `Agent` | `Agent version` | The version of the agent from the `initialize` result |
+| `Agent` | `Command` | The agent program and its arguments |
+| `Agent` | `Environment` | The environment entries that `lott` adds for the agent, with hidden values |
+| `Agent` | `Protocol` | `ACP 1` or `ACP 2` |
+| `Agent` | `Auth methods` | The names of the auth methods, with `, ` between them |
+| `Session` | `Session` | The ID of the visible session |
+| `Session` | `Directory` | The working directory of the visible session |
+| `Session` | `Additional directories` | The additional directories of the visible session |
+| `Session` | `Live sessions` | The number of live sessions |
+| `Terminal` | `Terminal` | The terminal features that the capability `terminal-integration` found |
 
 #### Scenario: Open with the slash name
 - **WHEN** the agent `Fake Agent` with the name `fake` and the version `1.2.0` is connected and the user sends the draft `/status`
@@ -391,9 +397,9 @@ With no visible session, `Directory` SHALL show the directory where `lott` start
 - **THEN** the view shows `Protocol: not connected` and `Session: none`
 
 ### Requirement: Capability lines of the status view
-After the status table, the view SHALL show the line `Capabilities`.
+After the status table, the view SHALL show the heading `Capabilities`.
 Then it SHALL show one line for each row of the capability line table.
-Each line SHALL be `<name>: yes` or `<name>: no`.
+Each line SHALL be `<name>: yes` or `<name>: no`. The value `no` SHALL have the role `text_dim`.
 The value SHALL be `yes` only when the gates of `acp-v1` or `acp-v2` let `lott` use that part.
 Until a handshake succeeds, the view SHALL show no capability line.
 
@@ -434,3 +440,12 @@ The copied text SHALL have the hidden values as the view shows them.
 - **WHEN** the status view is open and the user presses `y`
 - **THEN** the clipboard has the line `Protocol: ACP 1`
 - **AND** the footer message starts with `Copied the status`
+
+### Requirement: Headings of the status view
+Each heading of the status view SHALL be on its own row, in bold with the role `accent`, from column 4.
+One empty row SHALL be before each heading, with the exception of the first.
+The lines under a heading SHALL start in column 4. The copy of the status SHALL have the headings as plain lines.
+
+#### Scenario: Headings in order
+- **WHEN** the status view is open on a connected agent and the footer showed one message
+- **THEN** the view shows the headings `lott`, `Agent`, `Session`, `Terminal`, `Capabilities` and `Messages`, in this order

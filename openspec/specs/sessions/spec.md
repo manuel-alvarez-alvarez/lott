@@ -232,11 +232,10 @@ With no row, the list SHALL show `No sessions`.
 - **THEN** the session list shows `No sessions`
 
 ### Requirement: Row of the session list
-A row SHALL show the title and the relative time of the last activity. A live row SHALL also show the session mark.
-In the scope all directories, the row SHALL also show the directory of the session. The home directory of the user SHALL show as `~`.
+A row SHALL show the title and the relative time of the last activity, at the right edge. A live row SHALL also show the session mark in column 1.
+In the scope all directories, the row SHALL also show the directory of the session after the title, with `~` for the home directory.
 The relative time SHALL be `now` under 1 minute, `<n>m` under 1 hour and `<n>h` under 24 hours. After that it SHALL be `<n>d`.
-`lott` SHALL round each number down.
-A session with no time SHALL show no time.
+`lott` SHALL round each number down. A session with no time shows no time.
 
 #### Scenario: Relative time table
 - **WHEN** the last activity of a session has the age of a row of this table
@@ -257,6 +256,11 @@ A session with no time SHALL show no time.
 #### Scenario: Stored session with no time
 - **WHEN** `session/list` returns the session `s7` with no `updatedAt`
 - **THEN** the row of `s7` shows its title and no time
+
+#### Scenario: Columns of the rows
+- **WHEN** the session list shows two live sessions with titles of 10 and 30 characters
+- **THEN** the session marks of the two rows are in column 1
+- **AND** the times of the two rows end in the same column
 
 ### Requirement: Long rows of the session list
 When a row is wider than the list, `lott` SHALL first cut the directory at its start with `…`.
@@ -288,14 +292,13 @@ After a change of the scope, `lott` SHALL drop the stored rows and send `session
 - **THEN** `lott` sends `session/list` with the `cwd` of the run
 
 ### Requirement: Header of the session list
-The first row of the session list SHALL be a header.
-The header SHALL be `Sessions · this directory` or `Sessions · all directories`, by the scope.
-When the stored rows come from the local index, the header SHALL start with `Sessions known to lott` in place of `Sessions`.
-The selection SHALL NOT stop on the header. `list.accept` on the rows `Loading` and `No sessions` SHALL have no effect.
+The title rule of the session list SHALL show the header: the title `Sessions`, and the scope `this directory` or `all directories` as its fact.
+When the stored rows come from the local index, the title SHALL be `Sessions known to lott` in place of `Sessions`.
+`list.accept` on the rows `Loading` and `No sessions` SHALL have no effect.
 
 #### Scenario: Header with an agent list
 - **WHEN** the agent can list sessions and the user opens the session list
-- **THEN** the header is `Sessions · this directory`
+- **THEN** the title rule shows `Sessions` and `this directory`
 
 #### Scenario: Enter on the loading row
 - **WHEN** the last row shows `Loading`, the user selects it and presses `Enter`
@@ -304,7 +307,7 @@ The selection SHALL NOT stop on the header. `list.accept` on the rows `Loading` 
 
 #### Scenario: Header with the local index
 - **WHEN** the agent cannot list sessions and the user opens the session list and presses `Tab`
-- **THEN** the header is `Sessions known to lott · all directories`
+- **THEN** the title rule shows `Sessions known to lott` and `all directories`
 
 ### Requirement: Pages of the session list
 When the selection is 5 rows or fewer from the last row, `lott` SHALL ask for the next page.
@@ -620,9 +623,9 @@ When the user answers no, `lott` SHALL send nothing and change nothing.
 - **AND** `lott` sent no `session/close` and no `session/cancel`
 
 ### Requirement: Confirmation dialog
-A confirmation of this capability SHALL be a dialog with its text and the hint `y: yes · n: no`.
+A confirmation of this capability SHALL be a band of the `app-shell` capability, with a title of the title table and its text.
 It SHALL take the keys in the context `confirm` of the `keymap` capability: `confirm.yes` answers yes, and `confirm.no` answers no.
-It SHALL have no key guard, as the requirement `Views with a key guard` of `keymap` says.
+The footer SHALL show the hints `<key> yes` and `<key> no`, by the key rule of `status-line`. It SHALL have no key guard, as the requirement `Views with a key guard` of `keymap` says.
 
 #### Scenario: Yes with a letter
 - **WHEN** the confirmation `Close this session? It still works.` shows and the user presses `y`
@@ -636,6 +639,16 @@ It SHALL have no key guard, as the requirement `Views with a key guard` of `keym
 - **WHEN** the confirmation `Close this session? It still works.` shows and the user presses `Esc`
 - **THEN** the confirmation closes
 - **AND** `lott` sends no `session/cancel` and no `session/close`
+
+#### Scenario: Title table
+- **WHEN** the configuration changes no key and the confirmation of a row of this table shows
+- **THEN** the band has the title of the row
+- **AND** the footer shows `Enter yes  Esc no`
+
+| Confirmation | Title |
+| --- | --- |
+| Close of a session | `Close session` |
+| Delete of a stored session | `Delete session` |
 
 ### Requirement: View after a session leaves
 When the visible session leaves the live set, the live session before it in the order of creation SHALL show. With none before it, the next one SHALL show.
