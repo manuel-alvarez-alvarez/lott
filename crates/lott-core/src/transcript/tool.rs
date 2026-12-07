@@ -183,7 +183,10 @@ pub(crate) fn render_tool_call(
 
 fn mark_spans(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptSpan> {
     let (symbol, role) = mark(call.status, options.ascii, options.spinner);
-    vec![TranscriptSpan::new(symbol, SpanStyle::role(role))]
+    vec![TranscriptSpan::new(
+        symbol,
+        SpanStyle::role(role).as_chrome(),
+    )]
 }
 
 fn compact_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> TranscriptRow {
@@ -328,7 +331,10 @@ fn render_content(
     }
     // The unsupported item shows its line in a failed tool call too.
     for row in &mut out {
-        row.spans.insert(0, TranscriptSpan::plain("  "));
+        row.spans.insert(
+            0,
+            TranscriptSpan::new("  ", SpanStyle::default().as_chrome()),
+        );
     }
     out
 }
@@ -352,7 +358,7 @@ fn more_row(count: usize, options: RenderOptions) -> TranscriptRow {
     TranscriptRow::from_spans(
         vec![TranscriptSpan::new(
             format!("{ellipsis} +{count} lines"),
-            SpanStyle::dim(),
+            SpanStyle::dim().as_chrome(),
         )],
         RowBg::None,
         0,

@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use lott_core::State;
+use lott_core::mouse::SelectView;
 use lott_core::safety::{AnsiColor, TerminalColor};
 use lott_core::settings::{Background, Colors};
 use lott_core::transcript::{
@@ -26,6 +27,7 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
     let theme = ThemePalette::from_settings(settings);
     let fill_width =
         u16::try_from(tf.text_width.min(usize::from(area.width))).unwrap_or(area.width);
+    let hyperlinks = state.hyperlinks_on();
 
     for (idx, row) in tf.rows.into_iter().enumerate() {
         let Ok(rel_y) = u16::try_from(idx) else {
@@ -47,6 +49,18 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
             }
             frame.buffer_mut().set_style(row_rect, bg_style);
         }
+        if hyperlinks {
+            let mut x = area.x;
+            let end = area.x.saturating_add(fill_width);
+            for span in &row.spans {
+                let width =
+                    u16::try_from(lott_core::safety::display_width(&span.text)).unwrap_or(u16::MAX);
+                if let Some(link) = span.style.link {
+                    crate::links::record(row_rect.y, x, x.saturating_add(width).min(end), link);
+                }
+                x = x.saturating_add(width);
+            }
+        }
         let line = to_ratatui_line(
             row,
             row_bg,
@@ -55,6 +69,36 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
             spinner_frame(state, now),
         );
         frame.render_widget(line, row_rect);
+    }
+    show_selection(state, SelectView::Transcript, area, fill_width, frame);
+}
+
+/// Show the selected cells of `view` with the roles `selection_background`
+/// and `selection_text`. `origin` is the first cell of the rows, and the rows
+/// are `width` cells wide.
+fn show_selection(state: &State, view: SelectView, origin: Rect, width: u16, frame: &mut Frame) {
+    let Some(cells) = state.selection().filter(|cells| cells.view == view) else {
+        return;
+    };
+    let style = selection_style(state.settings());
+    for row in cells.start.1..=cells.end.1 {
+        if row >= origin.height {
+            break;
+        }
+        let from = if row == cells.start.1 {
+            cells.start.0
+        } else {
+            0
+        };
+        let to = if row == cells.end.1 {
+            cells.end.0.saturating_add(1).min(width)
+        } else {
+            width
+        };
+        if from < to {
+            let rect = Rect::new(origin.x + from, origin.y + row, to - from, 1);
+            frame.buffer_mut().set_style(rect, style);
+        }
     }
 }
 
@@ -201,6 +245,13 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         let line = highlighted(line, &viewer_row.highlights, colors_enabled, &theme);
         frame.render_widget(line, row_rect);
     }
+    let rows_area = Rect::new(area.x + 1, area.y, fill, body);
+    crate::hits::set_viewer(crate::hits::ViewerHit {
+        rows: rows_area,
+        width: area.width,
+        height: area.height,
+    });
+    show_selection(state, SelectView::Viewer, rows_area, fill, frame);
     if let Some(list) = list {
         let height = u16::try_from(list.rows.len() + 2)
             .unwrap_or(u16::MAX)

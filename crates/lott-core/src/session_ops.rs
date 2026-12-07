@@ -103,7 +103,7 @@ impl State {
         matches!(self.connection, Connection::Connected { .. })
     }
 
-    fn display_options(&self) -> safety::DisplayOptions {
+    pub(crate) fn display_options(&self) -> safety::DisplayOptions {
         if self.settings.ui.ascii {
             safety::DisplayOptions::ascii()
         } else {

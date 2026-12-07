@@ -160,7 +160,6 @@ fn unknown_escape_sequences_are_dropped_as_a_whole() {
         "\x1b]999;unknown\x1b\\",
         "\x1b]999;bell\x07",
         "\x1bPignored\x1b\\",
-        "\x1b[<0;10;20M",
         "\x1b[M !#",
     );
     assert_eq!(decode_all(input.as_bytes()), vec![]);

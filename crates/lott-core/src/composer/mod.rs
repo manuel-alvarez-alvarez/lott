@@ -95,6 +95,9 @@ pub struct Draft {
     desired_col: Option<usize>,
     /// Index of the first visible visual row when the draft scrolls.
     scroll_top: usize,
+    /// The user scrolled the view with the wheel, so the caret can be out of view
+    /// until the next edit or move.
+    scroll_free: bool,
     /// The chips. The chip character `n` stands for the chip at index `n`.
     chips: Vec<Arc<Chip>>,
     /// The state before each edit group, the newest last.
@@ -327,6 +330,7 @@ impl Draft {
         self.cursor = 0;
         self.reset_edits();
         self.scroll_top = 0;
+        self.scroll_free = false;
     }
 
     /// Give the full draft text, as [`Draft::entry_text`] tells, and clear the
@@ -349,6 +353,7 @@ impl Draft {
         self.cursor = 0;
         self.reset_edits();
         self.scroll_top = 0;
+        self.scroll_free = false;
         taken
     }
 
@@ -360,6 +365,7 @@ impl Draft {
         self.chips = saved.chips;
         self.reset_edits();
         self.scroll_top = 0;
+        self.scroll_free = false;
     }
     fn reset_edits(&mut self) {
         self.desired_col = None;
@@ -479,9 +485,53 @@ impl Draft {
         }
     }
 
+    /// Move the caret to the cell at `column` of the visible row `row`, or to
+    /// the end of its line when the cell is past the text. `row` counts from
+    /// the first visible row.
+    pub(crate) fn click_cell(
+        &mut self,
+        text_width: usize,
+        visible_rows: usize,
+        row: usize,
+        column: usize,
+    ) {
+        let layout = self.layout(text_width);
+        let top = self.view_top(&layout, visible_rows);
+        let Some(visual) = layout.rows.get(top + row) else {
+            return;
+        };
+        let metrics = Metrics {
+            chips: &self.chips,
+            max: layout.width,
+        };
+        self.cursor = offset_for_col(&self.text, visual, column, &metrics);
+        self.desired_col = None;
+    }
+
+    /// The first visible row of the draft in `layout`. After a scroll with the
+    /// wheel, the caret can be out of view.
+    pub fn view_top(&self, layout: &DraftLayout, visible_rows: usize) -> usize {
+        if self.scroll_free {
+            self.scroll_top
+                .min(layout.rows.len().saturating_sub(visible_rows))
+        } else {
+            layout.scroll_top(self.scroll_top, visible_rows)
+        }
+    }
+
+    /// Scroll the view by `by` rows (negative: up). The caret stays where it is.
+    pub(crate) fn scroll_view(&mut self, text_width: usize, visible_rows: usize, by: isize) {
+        let layout = self.layout(text_width);
+        let max_top = layout.rows.len().saturating_sub(visible_rows);
+        let top = self.view_top(&layout, visible_rows);
+        self.scroll_top = top.saturating_add_signed(by).min(max_top);
+        self.scroll_free = true;
+    }
+
     /// Update the stored scroll offset so the cursor stays in view.
     pub(crate) fn keep_cursor_in_view(&mut self, text_width: usize, visible_rows: usize) {
         let layout = self.layout(text_width);
+        self.scroll_free = false;
         self.scroll_top = layout.scroll_top(self.scroll_top, visible_rows);
     }
 

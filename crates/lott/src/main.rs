@@ -92,6 +92,12 @@ impl lott_tui::Host for ProcessHost {
         in_tmux(&self.env)
     }
 
+    fn term_program(&self) -> Option<String> {
+        self.env
+            .get("TERM_PROGRAM")
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
     fn start_shell(
         &self,
         id: u64,

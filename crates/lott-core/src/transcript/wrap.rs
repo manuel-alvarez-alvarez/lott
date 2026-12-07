@@ -71,6 +71,38 @@ pub(crate) fn wrap_words_prefixed(
         return (Vec::new(), base_offset);
     }
 
+    let chrome = |prefix: &[TranscriptSpan]| -> Vec<TranscriptSpan> {
+        prefix
+            .iter()
+            .map(|span| TranscriptSpan::new(span.text.clone(), span.style.as_chrome()))
+            .collect()
+    };
+    let first_prefix = &chrome(first_prefix)[..];
+    let rest_prefix = &chrome(rest_prefix)[..];
+    let (mut rows, cursor) = wrap_prefixed(
+        spans,
+        max_width,
+        first_prefix,
+        rest_prefix,
+        bg,
+        base_offset,
+        keep_initial_spaces,
+    );
+    for row in rows.iter_mut().skip(1) {
+        row.wrapped = true;
+    }
+    (rows, cursor)
+}
+
+fn wrap_prefixed(
+    spans: &[TranscriptSpan],
+    max_width: usize,
+    first_prefix: &[TranscriptSpan],
+    rest_prefix: &[TranscriptSpan],
+    bg: RowBg,
+    base_offset: usize,
+    keep_initial_spaces: bool,
+) -> (Vec<TranscriptRow>, usize) {
     let mut graphemes = Vec::new();
     let mut cursor = base_offset;
     for span in spans {
@@ -126,6 +158,8 @@ pub(crate) fn wrap_words_prefixed(
     let mut has_content = false;
     let mut pending_spaces: Vec<Grapheme<'_>> = Vec::new();
     let mut pending_width = 0usize;
+    // The rows that start after the wrap took the space between two words.
+    let mut space_rows: Vec<(usize, usize)> = Vec::new();
 
     let finish_row = |rows: &mut Vec<TranscriptRow>,
                       cur_spans: &mut Vec<TranscriptSpan>,
@@ -179,11 +213,13 @@ pub(crate) fn wrap_words_prefixed(
                 }
 
                 // Needs a new row if something is already on this row.
+                let taken = pending_spaces.len();
                 pending_spaces.clear();
                 pending_width = 0;
                 if has_content {
                     row_offset =
                         finish_row(&mut rows, &mut cur_spans, row_offset, gs[0].char_offset);
+                    space_rows.push((rows.len(), taken));
                     avail = max_width.saturating_sub(rest_pw).max(1);
                     col = 0;
                     has_content = false;
@@ -232,6 +268,11 @@ pub(crate) fn wrap_words_prefixed(
     }
 
     rows.push(TranscriptRow::from_spans(cur_spans, bg, row_offset));
+    for (index, taken) in space_rows {
+        if let Some(row) = rows.get_mut(index) {
+            row.wrapped_spaces = taken;
+        }
+    }
     (rows, cursor)
 }
 
@@ -308,6 +349,9 @@ pub(crate) fn wrap_code_line(
             RowBg::Code,
             row_offset,
         ));
+    }
+    for row in rows.iter_mut().skip(1) {
+        row.wrapped = true;
     }
     (rows, cursor)
 }

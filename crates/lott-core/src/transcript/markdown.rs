@@ -5,7 +5,9 @@ use crate::safety::{
     is_safe_hyperlink_target,
 };
 
-use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
+use super::style::{
+    LinkId, RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan,
+};
 use super::syntax::{Language, highlight_code};
 use super::table::render_table;
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
@@ -1117,6 +1119,9 @@ fn emit_link(
     if is_safe_hyperlink_target(raw_target) || raw_target.contains("://") {
         link_style.role = SpanRole::Link;
         link_style.underline = true;
+    }
+    if is_safe_hyperlink_target(raw_target) {
+        link_style.link = Some(LinkId::of(raw_target));
     }
     out.push(TranscriptSpan::new(shown, link_style));
 }

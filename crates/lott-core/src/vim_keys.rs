@@ -84,7 +84,7 @@ impl State {
         }
     }
 
-    fn run_id(&mut self, id: &str, now: Instant) {
+    pub(crate) fn run_id(&mut self, id: &str, now: Instant) {
         if let Some(action) = action::action(id) {
             self.run(action, now);
         }

@@ -68,7 +68,13 @@ pub struct HelpRow {
 pub struct HelpView {
     pub rows: Vec<HelpRow>,
     pub selected: usize,
+    /// The line below the rows, such as the hint about the selection with the
+    /// terminal.
+    pub hint: Option<&'static str>,
 }
+
+/// The line of the help that tells how to select text while `lott` has the mouse.
+pub const SHIFT_SELECT_HINT: &str = "Hold Shift to select text with the terminal";
 
 /// The slash name of a client command in the slash list.
 pub(crate) fn client_name(action: &Action, agent: &[AdvertisedCommand]) -> Option<String> {

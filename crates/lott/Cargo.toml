@@ -104,3 +104,8 @@ workspace = true
 [[test]]
 name = "subagents"
 harness = false
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "terminal_features"
+harness = false

@@ -982,6 +982,8 @@ fn terminal_span(span: &StyledSpan) -> TranscriptSpan {
             reverse,
             spinner: false,
             word_bg: WordBg::None,
+            link: None,
+            chrome: false,
         },
     )
 }

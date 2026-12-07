@@ -437,7 +437,7 @@ fn indexed_rows(
             None => format!("{:>width$} ", ""),
         };
         let mut spans = vec![
-            TranscriptSpan::new(label, SpanStyle::dim()),
+            TranscriptSpan::new(label, SpanStyle::dim().as_chrome()),
             TranscriptSpan::new(sign.to_string(), SpanStyle::role(role)),
         ];
         spans.extend(body);

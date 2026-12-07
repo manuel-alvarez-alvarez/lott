@@ -69,6 +69,10 @@ pub struct PermissionLayout {
     max_scroll: usize,
     /// The rows that the subject has in the full view.
     viewport: usize,
+    /// The first row and the count of the rows of each option that the window
+    /// shows, as rows of `rows`. An option that is cut keeps its visible rows.
+    /// An option that does not show has none.
+    pub options: Vec<Option<(usize, usize)>>,
 }
 
 impl PermissionLayout {
@@ -424,13 +428,28 @@ impl State {
             }
             None => 0,
         };
+        let base = out.len();
         out.extend(option_rows.into_iter().skip(start).take(option_shown));
+        let options = if choices.is_empty() {
+            Vec::new()
+        } else {
+            firsts
+                .iter()
+                .map(|&(first, count)| {
+                    // The rows of the option that the window shows.
+                    let from = first.max(start);
+                    let to = (first + count).min(start + option_shown);
+                    (from < to).then(|| (base + from - start, to - from))
+                })
+                .collect()
+        };
         out.extend(hint_rows);
         Some(PermissionLayout {
             rows: out,
             full,
             max_scroll,
             viewport,
+            options,
         })
     }
 
@@ -493,6 +512,19 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// A click on the option `index` of the dialog: select it and answer with
+    /// it. The key guard of the dialog also applies to a click.
+    pub(crate) fn click_permission_option(&mut self, index: usize, now: Instant) {
+        if self.focus() != Focus::Dialog(Dialog::Permission) || !self.permission_guard_over(now) {
+            return;
+        }
+        let Some((session, request)) = self.shown_request() else {
+            return;
+        };
+        self.permission.selected = index;
+        self.answer_permission(&session, &request, index);
     }
 
     /// Answer `request` with the option at `index`. An index with no option

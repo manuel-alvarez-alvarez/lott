@@ -3,11 +3,14 @@
 //! The data flows in one direction. An event changes the [`State`], and
 //! [`view`] draws the state.
 
+mod announce;
 mod decoder;
 mod footer;
+mod hits;
 mod input;
 mod keys;
 mod layout;
+mod links;
 mod probe;
 mod screen;
 mod terminal;
@@ -21,17 +24,26 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use announce::Announcer;
 use input::{Events, InputControl};
-use lott_core::settings::{Clipboard, Embed};
+use lott_core::mouse::{Click, Phase, Select, SelectView, WheelView};
+use lott_core::settings::{Clipboard, Embed, Mouse};
+use lott_core::shell::{Focus, Overlay};
 use lott_core::{
     AgentCommand, AgentLink, AgentPort, CatalogPort, ClipboardImageOutcome, Event, Exit, HostPort,
     IndexEvent, IndexRequest, InstallHandle, LoginCommandOutcome, LoginCommandRequest,
     MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome, ResolvedPrompt,
     Settings, ShellEvent, ShellRequest, Signal, State,
 };
-use lott_core::{EditorOutcome, ExportRequest, StatusContext};
+use lott_core::{EditorOutcome, ExportRequest, MouseEvent, MouseKind, StatusContext};
+use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType};
-use ratatui::{DefaultTerminal, Terminal};
+use ratatui::layout::{Position, Rect};
+
+pub use links::LinkBackend;
+
+/// The terminal of `lott`.
+pub type DefaultTerminal = Terminal<LinkBackend>;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
@@ -40,7 +52,7 @@ pub use keys::key_of;
 pub use layout::{LIVE_ROWS, LiveArea, Regions};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
 pub use screen::{QUIT_HINT, regions, view, view_at, view_at_time};
-pub use terminal::{CursorShaper, enable_modes, require_terminal, with_terminal};
+pub use terminal::{CursorShaper, enable_modes, enable_mouse, require_terminal, with_terminal};
 
 /// Result of a host clipboard write attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +87,11 @@ pub trait Host: HostPort {
     /// Whether `lott` is running inside tmux (for OSC 52 passthrough).
     fn in_tmux(&self) -> bool {
         false
+    }
+
+    /// The value of the variable `TERM_PROGRAM`.
+    fn term_program(&self) -> Option<String> {
+        None
     }
 
     /// Start a background file index build or single-directory read, sending
@@ -164,6 +181,8 @@ pub fn run(
     let result = with_terminal(|terminal| {
         let (probes, early, decoder) = input::probe(program_status)?;
         terminal::enable_modes(&probes)?;
+        terminal::enable_mouse(state.settings().ui.mouse)?;
+        state.set_terminal_answered(probes.answered_any);
         state.set_status_context(status_context(&state, &command, &probes));
         // Paint the first frame right after the probes settle, before spawning
         // the input threads and the agent process, so process-spawn latency
@@ -173,8 +192,12 @@ pub fn run(
             columns: size.width,
             rows: size.height,
         });
-        let mut renderer = Renderer::new(terminal, probes.synchronized_output);
-        renderer.draw(&state)?;
+        let mut renderer = Renderer::new(
+            terminal,
+            probes.synchronized_output,
+            Announcer::new(&probes, host.in_tmux(), host.term_program()),
+        );
+        renderer.draw(&mut state)?;
 
         let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent, and starts none when the
@@ -346,20 +369,29 @@ struct Renderer<'a> {
     terminal: &'a mut DefaultTerminal,
     painter: Painter,
     shaper: CursorShaper,
+    announcer: Announcer,
     sync_output: bool,
 }
 
 impl<'a> Renderer<'a> {
-    fn new(terminal: &'a mut DefaultTerminal, sync_output: bool) -> Self {
+    fn new(terminal: &'a mut DefaultTerminal, sync_output: bool, announcer: Announcer) -> Self {
         Renderer {
             terminal,
             painter: Painter::default(),
             shaper: CursorShaper::default(),
+            announcer,
             sync_output,
         }
     }
 
-    fn draw(&mut self, state: &State) -> io::Result<()> {
+    /// Forget what the terminal has, after the terminal was given back.
+    fn forget(&mut self) {
+        self.shaper.forget();
+        self.announcer.forget();
+    }
+
+    fn draw(&mut self, state: &mut State) -> io::Result<()> {
+        self.announcer.sync(state, Instant::now())?;
         draw_frame(&mut self.painter, self.terminal, state, self.sync_output)?;
         self.shaper
             .update(&mut io::stdout().lock(), state.cursor_shape())
@@ -378,8 +410,16 @@ fn drive(
 ) -> io::Result<Exit> {
     connection.service(state, host);
     renderer.draw(state)?;
+    let mut drag = None;
     loop {
-        match events.next(state.deadline())? {
+        let deadline = [state.deadline(), renderer.announcer.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
+        match events.next(deadline)? {
+            Some(Some(Event::Mouse(mouse))) => {
+                handle_mouse(state, renderer.terminal, &mut drag, mouse);
+            }
             Some(Some(event)) => state.update(event),
             Some(None) => {}
             None => state.update(Event::Tick),
@@ -418,14 +458,21 @@ fn drive(
             terminal::suspend(
                 renderer.terminal,
                 probes,
+                state.settings().ui.mouse,
                 || control.pause(),
                 || control.resume(),
             )?;
-            renderer.shaper.forget();
+            renderer.forget();
         }
         if let Some(draft) = state.take_editor_request() {
-            let outcome = run_editor(renderer.terminal, control, probes, host, &draft)?;
-            renderer.shaper.forget();
+            let outcome = run_editor(
+                renderer.terminal,
+                control,
+                (probes, state.settings().ui.mouse),
+                host,
+                &draft,
+            )?;
+            renderer.forget();
             state.update(Event::Editor(outcome));
         }
         if let Some(paste) = state.take_paste_request() {
@@ -497,7 +544,7 @@ fn drive(
                 connection,
                 request,
             )?;
-            renderer.shaper.forget();
+            renderer.forget();
             if let Some(exit) = exited {
                 return Ok(exit);
             }
@@ -529,13 +576,175 @@ fn drive(
     }
 }
 
+/// A drag with the left button that started on a view.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    view: SelectView,
+    /// The first cell of the rows of the view.
+    origin: Position,
+    width: u16,
+    height: u16,
+    /// The cell where the button went down.
+    down: (u16, u16),
+}
+
+/// Turn a mouse event into the event of the view under the pointer. With
+/// `ui.mouse = "wheel"`, only the wheel counts. An event over a different
+/// region does nothing.
+fn handle_mouse(
+    state: &mut State,
+    terminal: &DefaultTerminal,
+    drag: &mut Option<Drag>,
+    mouse: MouseEvent,
+) {
+    let wheel = matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown);
+    match state.settings().ui.mouse {
+        Mouse::Off => return,
+        Mouse::Wheel if !wheel => return,
+        Mouse::On | Mouse::Wheel => {}
+    }
+    let Ok(size) = terminal.size() else {
+        return;
+    };
+    let regions = regions(state, Rect::new(0, 0, size.width, size.height));
+    let at = Position::new(mouse.column, mouse.row);
+    match mouse.kind {
+        MouseKind::WheelUp | MouseKind::WheelDown => {
+            let up = mouse.kind == MouseKind::WheelUp;
+            let view = match state.focus() {
+                Focus::Composer if regions.transcript.contains(at) => Some(WheelView::Transcript),
+                Focus::Composer if regions.composer.contains(at) => Some(WheelView::Composer),
+                Focus::Overlay(Overlay::TranscriptViewer)
+                    if hits::viewer().is_some_and(|hit| hit.rows.contains(at)) =>
+                {
+                    Some(WheelView::Viewer)
+                }
+                Focus::Overlay(_) if hits::list_contains(at) => Some(WheelView::List),
+                Focus::Dialog(_) if hits::dialog_contains(at) => Some(WheelView::Dialog),
+                _ => None,
+            };
+            if let Some(view) = view {
+                state.update(Event::Wheel { view, up });
+            }
+        }
+        MouseKind::Down => {
+            *drag = None;
+            match state.focus() {
+                Focus::Composer if regions.transcript.contains(at) => {
+                    let rect = regions.transcript;
+                    start_drag(
+                        state,
+                        drag,
+                        SelectView::Transcript,
+                        (Position::new(rect.x, rect.y), rect.width, rect.height),
+                        at,
+                    );
+                }
+                Focus::Composer if regions.composer.contains(at) => {
+                    let inner = screen::composer_text_area(state, regions.composer);
+                    if inner.contains(at) {
+                        state.update(Event::Click(Click::Composer {
+                            row: mouse.row - inner.y,
+                            column: mouse.column - inner.x,
+                        }));
+                    }
+                }
+                Focus::Overlay(Overlay::TranscriptViewer) => {
+                    if let Some(hit) = hits::viewer().filter(|hit| hit.rows.contains(at)) {
+                        let origin = Position::new(hit.rows.x, hit.rows.y);
+                        start_drag(
+                            state,
+                            drag,
+                            SelectView::Viewer,
+                            (origin, hit.width, hit.height),
+                            at,
+                        );
+                    }
+                }
+                Focus::Overlay(_) => {
+                    if let Some(delta) = hits::list_delta(at) {
+                        state.update(Event::Click(Click::List { delta }));
+                    }
+                }
+                Focus::Dialog(_) => {
+                    if let Some(option) = hits::dialog_option(at) {
+                        state.update(Event::Click(Click::DialogOption(option)));
+                    }
+                }
+                Focus::Composer => {}
+            }
+        }
+        MouseKind::Drag => {
+            if let Some(drag) = drag {
+                state.update(Event::Select(select_at(drag, Phase::Drag, mouse)));
+            }
+        }
+        MouseKind::Up => {
+            let Some(finished) = drag.take() else {
+                return;
+            };
+            let select = select_at(&finished, Phase::End, mouse);
+            state.update(Event::Select(select));
+            // A click with no move is a click on a row of the transcript.
+            if (select.column, select.row) == finished.down
+                && finished.view == SelectView::Transcript
+            {
+                state.update(Event::Click(Click::TranscriptRow {
+                    row: select.row,
+                    width: finished.width,
+                    height: finished.height,
+                }));
+            }
+        }
+    }
+}
+
+fn start_drag(
+    state: &mut State,
+    drag: &mut Option<Drag>,
+    view: SelectView,
+    (origin, width, height): (Position, u16, u16),
+    at: Position,
+) {
+    let down = (at.x - origin.x, at.y - origin.y);
+    *drag = Some(Drag {
+        view,
+        origin,
+        width,
+        height,
+        down,
+    });
+    state.update(Event::Select(Select {
+        view,
+        phase: Phase::Start,
+        column: down.0,
+        row: down.1,
+        width,
+        height,
+    }));
+}
+
+/// The step of the drag at the cell of `mouse`, kept inside the view.
+fn select_at(drag: &Drag, phase: Phase, mouse: MouseEvent) -> Select {
+    let column = mouse.column.saturating_sub(drag.origin.x);
+    let row = mouse.row.saturating_sub(drag.origin.y);
+    Select {
+        view: drag.view,
+        phase,
+        column: column.min(drag.width.saturating_sub(1)),
+        row: row.min(drag.height.saturating_sub(1)),
+        width: drag.width,
+        height: drag.height,
+    }
+}
+
 /// Give the terminal to the external editor and take it again. The keys stay
 /// unread while the editor runs. The agent messages wait in the queue of the
 /// events, and the loop applies them after the editor.
 fn run_editor(
     terminal: &mut DefaultTerminal,
     control: &InputControl,
-    probes: &ProbeResults,
+    (probes, mouse): (&ProbeResults, Mouse),
     host: &dyn HostPort,
     draft: &str,
 ) -> io::Result<EditorOutcome> {
@@ -549,7 +758,7 @@ fn run_editor(
         &mut || {},
     );
     if released {
-        terminal::retake(terminal, probes, || control.resume())?;
+        terminal::retake(terminal, probes, mouse, || control.resume())?;
     }
     Ok(outcome)
 }
@@ -623,7 +832,9 @@ fn run_login_command(
             return Ok(Some(exit));
         }
     }
-    terminal::retake(terminal, probes, || control.resume())?;
+    terminal::retake(terminal, probes, state.settings().ui.mouse, || {
+        control.resume()
+    })?;
     control.set_ignore_sigint(false);
     state.update(Event::LoginCommand(outcome));
     Ok(None)
@@ -757,6 +968,7 @@ impl Painter {
             self.redraws = state.redraws();
             clear_for_redraw(terminal)?;
         }
+        links::clear();
         terminal.draw(|frame| view(state, frame))?;
         Ok(())
     }

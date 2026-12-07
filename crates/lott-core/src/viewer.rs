@@ -57,7 +57,7 @@ impl State {
     }
 
     /// The rows of the viewer for items: its height less the status row.
-    fn viewer_rows(&self) -> usize {
+    pub(crate) fn viewer_rows(&self) -> usize {
         usize::from(self.overlay_height()).saturating_sub(1).max(1)
     }
 
@@ -92,7 +92,9 @@ impl State {
     }
 
     /// The session on screen, the viewer state and the settings, as borrows that do not clash.
-    fn viewer_parts(&mut self) -> Option<(&mut Session, &mut ViewerState, &crate::Settings)> {
+    pub(crate) fn viewer_parts(
+        &mut self,
+    ) -> Option<(&mut Session, &mut ViewerState, &crate::Settings)> {
         let child = self
             .child_view
             .clone()

@@ -119,11 +119,26 @@ impl Terminal {
         self.poll_until(FAST_POLL, claim, holds);
     }
 
+    /// Wait as [`Self::wait_until`] does, for a claim that needs `timeout` of real time.
+    pub fn wait_until_within(&self, timeout: Duration, claim: &str, holds: impl Fn(&Self) -> bool) {
+        self.poll_until_within(POLL, timeout, claim, holds);
+    }
+
     fn poll_until(&self, poll: Duration, claim: &str, holds: impl Fn(&Self) -> bool) {
+        self.poll_until_within(poll, TIMEOUT, claim, holds);
+    }
+
+    fn poll_until_within(
+        &self,
+        poll: Duration,
+        timeout: Duration,
+        claim: &str,
+        holds: impl Fn(&Self) -> bool,
+    ) {
         let start = Instant::now();
         while !holds(self) {
             assert!(
-                start.elapsed() < TIMEOUT,
+                start.elapsed() < timeout,
                 "timeout: {claim}\noutput: {:?}",
                 self.output()
             );
@@ -134,7 +149,9 @@ impl Terminal {
     pub fn wait_for_first_screen(&self) {
         self.wait_until("the first screen appears", |terminal| {
             let screen = terminal.screen();
-            screen.alternate_screen() && screen.contents().contains(NAME_AND_VERSION)
+            // A fast agent can replace the start screen, so the version text
+            // is not a safe condition.
+            screen.alternate_screen() && !screen.contents().trim().is_empty()
         });
     }
 

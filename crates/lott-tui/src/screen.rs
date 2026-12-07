@@ -67,6 +67,7 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 
 /// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
 pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
+    crate::hits::clear();
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
@@ -211,6 +212,10 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             if rows > visible {
                 block = block.title_bottom("Up/Down: scroll");
             }
+            crate::hits::set_dialog(crate::hits::DialogHit {
+                area,
+                options: Vec::new(),
+            });
             frame.render_widget(Clear, area);
             frame.render_widget(
                 Paragraph::new(lines)
@@ -298,12 +303,40 @@ fn draw_permission(
     let block = Block::bordered();
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    // The options of the dialog are the targets of a click.
+    let options = layout
+        .options
+        .iter()
+        .map(|option| {
+            option.map(|(first, count)| {
+                (
+                    inner.y + u16::try_from(first).unwrap_or(u16::MAX),
+                    u16::try_from(count).unwrap_or(u16::MAX),
+                )
+            })
+        })
+        .collect();
+    crate::hits::set_dialog(crate::hits::DialogHit { area, options });
     let lines = styled_lines(state, layout.rows);
     frame.render_widget(Text::from(lines), inner);
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
 /// the terminal cursor at the caret when the composer has the focus.
+/// The area of the text of the draft inside the composer box at `area`.
+pub(crate) fn composer_text_area(state: &State, area: Rect) -> Rect {
+    let inner = Block::bordered().inner(area);
+    let chips = state.shell_chips().len();
+    let chip_height =
+        u16::try_from(chips.min(usize::from(inner.height).saturating_sub(1))).unwrap_or(0);
+    Rect::new(
+        inner.x,
+        inner.y + chip_height,
+        inner.width,
+        inner.height.saturating_sub(chip_height),
+    )
+}
+
 fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let mut block = Block::bordered();
     let labels = state.border_labels();
@@ -365,7 +398,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     }
 
     let layout = draft.layout(text_width);
-    let top = layout.scroll_top(draft.scroll_top(), visible_rows);
+    let top = draft.view_top(&layout, visible_rows);
     let end = (top + visible_rows).min(layout.rows.len());
     let selection = state.vim_selection();
     let lines: Vec<Line> = (top..end)
@@ -385,8 +418,9 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         frame.render_widget(Line::from(cut).dim(), area);
     }
 
-    if state.focus() == Focus::Composer {
-        let rel_y = layout.cursor_row.saturating_sub(top);
+    // After a scroll with the wheel, the caret can be out of view: no cursor.
+    if state.focus() == Focus::Composer && (top..top + visible_rows).contains(&layout.cursor_row) {
+        let rel_y = layout.cursor_row - top;
         let rel_x = layout.cursor_col.min(text_width.saturating_sub(1));
         let x = inner.x + u16::try_from(rel_x).unwrap_or(0);
         let y = inner.y + u16::try_from(rel_y).unwrap_or(0);
@@ -483,6 +517,12 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
 fn draw_rows(lines: Vec<Line<'static>>, selected: usize, area: Rect, frame: &mut Frame) {
     let room = usize::from(area.height);
     let top = (selected + 1).saturating_sub(room);
+    crate::hits::set_list(crate::hits::ListHit {
+        area,
+        top,
+        selected,
+        len: lines.len(),
+    });
     let shown: Vec<Line> = lines
         .into_iter()
         .enumerate()
@@ -545,7 +585,17 @@ fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
             Line::from(truncate_to_width_ellipsis(&text, width, options))
         })
         .collect();
-    draw_rows(lines, help.selected, area, frame);
+    let Some(hint) = help.hint.filter(|_| area.height > 1) else {
+        draw_rows(lines, help.selected, area, frame);
+        return;
+    };
+    let rows = Rect::new(area.x, area.y, area.width, area.height - 1);
+    draw_rows(lines, help.selected, rows, frame);
+    let line = Line::from(truncate_to_width_ellipsis(hint, width, options)).dim();
+    frame.render_widget(
+        line,
+        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
+    );
 }
 
 /// Draw the filter, status, rows and configuration notes of the agent picker.

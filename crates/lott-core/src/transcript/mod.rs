@@ -20,7 +20,7 @@ use crate::settings::{Detail, Settings, Thoughts};
 
 pub use blocks::format_binary_size;
 pub use style::{
-    RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan, WordBg,
+    LinkId, RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan, WordBg,
 };
 pub use syntax::Language;
 pub use viewer::{Highlight, ViewerFrame, ViewerList, ViewerRow, ViewerState};
@@ -357,6 +357,17 @@ impl TranscriptView {
 }
 
 pub(crate) fn scroll_up(session: &mut Session, viewport_height: usize, options: RenderOptions) {
+    let step = (viewport_height.max(1) / 2).max(1);
+    scroll_up_by(session, viewport_height, options, step);
+}
+
+/// Scroll the view up by `step` rows.
+pub(crate) fn scroll_up_by(
+    session: &mut Session,
+    viewport_height: usize,
+    options: RenderOptions,
+    step: usize,
+) {
     let viewport = viewport_height.max(1);
     let view_snapshot = session.transcript.clone();
     let mut cache = session.transcript.cache.lock().unwrap();
@@ -371,7 +382,6 @@ pub(crate) fn scroll_up(session: &mut Session, viewport_height: usize, options: 
     if cur_top == 0 {
         return;
     }
-    let step = (viewport / 2).max(1);
     let new_top = cur_top.saturating_sub(step);
     let seen_items = match view_snapshot.scroll {
         ScrollState::Follow => session.timeline.items().len(),
@@ -387,6 +397,17 @@ pub(crate) fn scroll_up(session: &mut Session, viewport_height: usize, options: 
 }
 
 pub(crate) fn scroll_down(session: &mut Session, viewport_height: usize, options: RenderOptions) {
+    let step = (viewport_height.max(1) / 2).max(1);
+    scroll_down_by(session, viewport_height, options, step);
+}
+
+/// Scroll the view down by `step` rows.
+pub(crate) fn scroll_down_by(
+    session: &mut Session,
+    viewport_height: usize,
+    options: RenderOptions,
+    step: usize,
+) {
     let ScrollState::At {
         top, seen_items, ..
     } = session.transcript.scroll
@@ -399,7 +420,6 @@ pub(crate) fn scroll_down(session: &mut Session, viewport_height: usize, options
     let ctx = layout_context(session, options);
     cache.refresh(session, &view_snapshot, &ctx, options);
     let max_top = cache.total_rows.saturating_sub(viewport);
-    let step = (viewport / 2).max(1);
     let new_top = top.saturating_add(step);
     if new_top >= max_top {
         drop(cache);
@@ -621,7 +641,15 @@ fn render_following(
     let skip = tagged.len().saturating_sub(viewport);
     let visible_slice = &tagged[skip..];
 
-    let mut rows: Vec<TranscriptRow> = visible_slice.iter().map(|(_, _, r)| r.clone()).collect();
+    let mut rows: Vec<TranscriptRow> = visible_slice
+        .iter()
+        .map(|(idx, _, row)| {
+            let mut row = row.clone();
+            // A separator has no spans and no item.
+            row.item = (!row.spans.is_empty()).then_some(*idx);
+            row
+        })
+        .collect();
 
     // Sticky prompt check when `viewport >= 3`.
     if viewport >= 3
@@ -722,6 +750,8 @@ fn render_scrolled(
             if rows.is_empty() {
                 top_item_idx = idx;
             }
+            let mut row = row;
+            row.item = Some(idx);
             rows.push(row);
             if rows.len() >= viewport {
                 break;
@@ -762,14 +792,15 @@ fn render_scrolled(
                 text_width,
                 options.display(),
             );
-            let new_row = TranscriptRow::from_spans(
+            let mut new_row = TranscriptRow::from_spans(
                 vec![TranscriptSpan::new(
                     text,
-                    SpanStyle::role(SpanRole::Accent).with_bold(),
+                    SpanStyle::role(SpanRole::Accent).with_bold().as_chrome(),
                 )],
                 RowBg::None,
                 0,
             );
+            new_row.new_mark = true;
             while rows.len() < viewport.saturating_sub(1) {
                 rows.push(TranscriptRow::empty());
             }
@@ -984,6 +1015,12 @@ pub(crate) fn viewer_toggle_item(session: &mut Session) {
     let Some(cursor) = viewer_cursor(session) else {
         return;
     };
+    toggle_item_at(session, cursor);
+}
+
+/// Open the item `cursor` when it shows folded detail, and fold it when it
+/// shows open. A group of tool calls shows its calls.
+pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize) {
     let view = &session.transcript;
     let items = session.timeline.items();
     if matches!(role_at(items, cursor, view), GroupRole::Leader { .. }) {

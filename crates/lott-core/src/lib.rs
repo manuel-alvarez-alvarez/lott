@@ -16,6 +16,7 @@ mod editor;
 mod key;
 mod keymap;
 pub mod model;
+pub mod mouse;
 pub mod permission;
 pub mod plans;
 pub mod review;
@@ -28,6 +29,7 @@ pub mod shell;
 mod start;
 mod status;
 mod subagents;
+pub mod terminal_signals;
 pub mod transcript;
 pub mod turn;
 mod viewer;
@@ -150,6 +152,39 @@ pub enum Event {
     Shell(ShellEvent),
     /// A terminal login command child process ended.
     LoginCommand(LoginCommandOutcome),
+    /// A mouse event of the terminal, at a cell. The terminal loop turns it
+    /// into the events below, with the regions of the screen.
+    Mouse(MouseEvent),
+    /// One step of the mouse wheel over a view.
+    Wheel {
+        view: mouse::WheelView,
+        up: bool,
+    },
+    /// A click of the left button on a target.
+    Click(mouse::Click),
+    /// A step of the selection of text with the left button.
+    Select(mouse::Select),
+}
+
+/// What a mouse event of the terminal does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseKind {
+    /// The left button went down.
+    Down,
+    /// The pointer moved with the left button down.
+    Drag,
+    /// The left button went up.
+    Up,
+    WheelUp,
+    WheelDown,
+}
+
+/// A mouse event of the terminal. The cell counts from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MouseEvent {
+    pub kind: MouseKind,
+    pub column: u16,
+    pub row: u16,
 }
 
 /// The terminal dimensions known to [`State`].
@@ -275,6 +310,14 @@ pub struct State {
     status_area: std::cell::Cell<(u16, u16)>,
     handshake: Option<HandshakeInfo>,
     pending_copy: Option<CopyRequest>,
+    /// The notifications that the loop has not sent.
+    terminal_notifications: Vec<String>,
+    /// Whether the terminal answered one or more start probes.
+    terminal_answered: bool,
+    /// The text that the user selects with the mouse.
+    selection: Option<mouse::Selection>,
+    /// The requests that the notification code has seen.
+    watch: terminal_signals::Watch,
     reload_requested: bool,
     /// Session notes emitted before the first live session opened.
     pending_session_notes: Vec<model::Note>,
@@ -620,6 +663,7 @@ impl State {
     /// Change the state as `event` tells, at the time `now`.
     pub fn update_at(&mut self, event: Event, now: Instant) {
         self.update_event(event, now);
+        self.watch_requests();
         self.sync_plan_view();
         self.sync_review();
         self.sync_permission(now);
@@ -629,6 +673,7 @@ impl State {
         self.now = Some(now);
         self.spinner_origin.get_or_insert(now);
         if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Run(_)) {
+            self.selection = None;
             self.previous_yank = self.yank.take();
             self.footer_message = None;
             self.footer_since = None;
@@ -830,6 +875,11 @@ impl State {
                 }
             }
             Event::Focus(focused) => self.unfocused = !focused,
+            // The terminal loop turns a mouse event into the next two events.
+            Event::Mouse(_) => {}
+            Event::Wheel { view, up } => self.wheel(view, up, now),
+            Event::Click(click) => self.click(click, now),
+            Event::Select(select) => self.select(select),
             Event::Run(action) => self.run(action, now),
             Event::Tick => {
                 if self
@@ -1169,6 +1219,7 @@ impl State {
                     self.drain_ready_queue(id);
                 }
                 if let Some((id, stop_reason)) = turn_end {
+                    self.notify_turn_end(&id, stop_reason.as_ref());
                     self.after_turn_end(id, stop_reason);
                 }
                 if let Some(id) = steering_reply {
@@ -1290,6 +1341,8 @@ impl State {
                 self.reopening = None;
                 self.post_login_action = None;
                 self.note_failure(&failure.kind);
+                let name = self.agent_name().to_owned();
+                self.notify_agent_failure(&name, &failure.kind);
                 self.cut_loading_sessions();
                 self.sessions.disconnect_all();
                 self.connection.update(AgentEvent::Failed(failure));
@@ -2140,6 +2193,8 @@ impl State {
             HelpView {
                 selected: self.help.selected.min(rows.len().saturating_sub(1)),
                 rows,
+                hint: (self.settings.ui.mouse != settings::Mouse::Off)
+                    .then_some(commands::SHIFT_SELECT_HINT),
             }
         })
     }

@@ -63,6 +63,45 @@ pub enum WordBg {
     Removed,
 }
 
+/// The identifier of a hyperlink target. The same target has the same
+/// identifier, and `0` is not an identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkId(std::num::NonZeroU32);
+
+impl LinkId {
+    /// The number of the link, for the `id` of an OSC 8 sequence.
+    pub fn number(self) -> u32 {
+        self.0.get()
+    }
+
+    /// The identifier of `target`. A target that the content safety did not
+    /// permit must not come here.
+    pub fn of(target: &str) -> LinkId {
+        let mut targets = TARGETS.lock().unwrap_or_else(|error| error.into_inner());
+        let index = targets
+            .iter()
+            .position(|known| known == target)
+            .unwrap_or_else(|| {
+                targets.push(target.to_owned());
+                targets.len() - 1
+            });
+        let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        LinkId(std::num::NonZeroU32::new(number).expect("the number is not 0"))
+    }
+
+    /// The address of the link.
+    pub fn target(self) -> String {
+        let targets = TARGETS.lock().unwrap_or_else(|error| error.into_inner());
+        targets
+            .get(self.0.get() as usize - 1)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// The targets of the links that the transcript showed in this run.
+static TARGETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Inline style attributes of one span.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpanStyle {
@@ -83,6 +122,11 @@ pub struct SpanStyle {
     pub spinner: bool,
     /// The background of a changed word of a diff.
     pub word_bg: WordBg,
+    /// The hyperlink of the span, when the content safety permits its target.
+    pub link: Option<LinkId>,
+    /// The span is not content: a border, a status mark, a line number or a
+    /// fold mark. The copy of a selection leaves it out.
+    pub chrome: bool,
 }
 
 impl SpanStyle {
@@ -100,6 +144,8 @@ impl SpanStyle {
             reverse: false,
             spinner: false,
             word_bg: WordBg::None,
+            link: None,
+            chrome: false,
         }
     }
 
@@ -117,6 +163,8 @@ impl SpanStyle {
             reverse: false,
             spinner: false,
             word_bg: WordBg::None,
+            link: None,
+            chrome: false,
         }
     }
 
@@ -127,6 +175,12 @@ impl SpanStyle {
 
     pub const fn with_dim(mut self) -> Self {
         self.dim = true;
+        self
+    }
+
+    /// The style of a span that is not content.
+    pub const fn as_chrome(mut self) -> Self {
+        self.chrome = true;
         self
     }
 
@@ -165,6 +219,16 @@ pub struct TranscriptRow {
     pub dimmed: bool,
     /// Character offset within the owning item where this visual row begins.
     pub(crate) source_offset: usize,
+    /// The row continues the row before it: `lott` wrapped one line.
+    pub wrapped: bool,
+    /// The count of the spaces that the wrap took between two words. The copy
+    /// of the two rows has them again. A wrap inside a word or a code line
+    /// takes none.
+    pub wrapped_spaces: usize,
+    /// The index of the timeline item that owns the row.
+    pub item: Option<usize>,
+    /// The row is the mark `↓ N new`.
+    pub new_mark: bool,
 }
 
 impl TranscriptRow {
@@ -178,6 +242,10 @@ impl TranscriptRow {
             bg,
             dimmed: false,
             source_offset,
+            wrapped: false,
+            wrapped_spaces: 0,
+            item: None,
+            new_mark: false,
         }
     }
 

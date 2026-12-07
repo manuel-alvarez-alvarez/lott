@@ -241,6 +241,7 @@ fn run_crash_with_modes() -> ExitCode {
             ..ProbeResults::default()
         };
         lott_tui::enable_modes(&probes)?;
+        lott_tui::enable_mouse(lott_core::settings::Mouse::On)?;
         terminal.draw(|frame| lott_tui::view(&State::default(), frame))?;
         panic!("intentional crash with modes enabled");
     });
@@ -797,6 +798,7 @@ fn cursor_in_a_viewer() {
 }
 
 // Scenario: terminal-integration > Suspend > Suspend and resume
+// Scenario: terminal-integration > Suspend > Mouse after a resume
 fn suspend_and_resume_restores_and_keeps_draft() {
     let env = Env::new();
     let mut terminal = Terminal::start(env.job_control_command(&silent_agent()));
@@ -826,6 +828,8 @@ fn suspend_and_resume_restores_and_keeps_draft() {
     assert!(suspend_out.contains(DISABLE_KEYBOARD), "{suspend_out:?}");
     assert!(suspend_out.contains(DISABLE_PASTE), "{suspend_out:?}");
     assert!(suspend_out.contains(DISABLE_FOCUS), "{suspend_out:?}");
+    assert!(suspend_out.contains("\x1b[?1002l"), "{suspend_out:?}");
+    assert!(suspend_out.contains("\x1b[?1006l"), "{suspend_out:?}");
 
     // Send SIGCONT via the job-control parent.
     let before_resume = terminal.mark();
@@ -842,6 +846,8 @@ fn suspend_and_resume_restores_and_keeps_draft() {
     assert!(resume_out.contains(ENABLE_KEYBOARD), "{resume_out:?}");
     assert!(resume_out.contains(ENABLE_PASTE), "{resume_out:?}");
     assert!(resume_out.contains(ENABLE_FOCUS), "{resume_out:?}");
+    assert!(resume_out.contains("\x1b[?1002h"), "{resume_out:?}");
+    assert!(resume_out.contains("\x1b[?1006h"), "{resume_out:?}");
 
     terminal.press(CTRL_C);
     terminal.press(QUIT);
@@ -1009,6 +1015,7 @@ fn split_arrow_key_reads_up_and_not_escape() {
 }
 
 // Scenario: terminal-integration > Restore of each terminal feature > Restore table
+// Scenario: terminal-integration > Restore of each terminal feature > Restore after a crash
 fn restore_table_on_exit_and_crash() {
     let env = Env::new();
     let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
@@ -1042,6 +1049,8 @@ fn restore_table_on_exit_and_crash() {
     assert!(out.contains(DISABLE_KEYBOARD), "{out:?}");
     assert!(out.contains(DISABLE_PASTE), "{out:?}");
     assert!(out.contains(DISABLE_FOCUS), "{out:?}");
+    assert!(out.contains("\x1b[?1002l"), "{out:?}");
+    assert!(out.contains("\x1b[?1006l"), "{out:?}");
     assert!(out.contains(LEAVE_ALTERNATE_SCREEN), "{out:?}");
 }
 

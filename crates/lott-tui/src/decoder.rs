@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use lott_core::{Key, KeyCode, Modifiers};
+use lott_core::{Key, KeyCode, Modifiers, MouseEvent, MouseKind};
 
 use crate::probe::{ProbeAnswer, parse_rgb};
 
@@ -28,6 +28,7 @@ pub enum Decoded {
     Key(Key),
     Paste(String),
     Focus(bool),
+    Mouse(MouseEvent),
     Probe(ProbeAnswer),
 }
 
@@ -373,9 +374,11 @@ fn decode_csi(params: &[u8], final_byte: u8) -> Option<Decoded> {
         }
     }
 
-    // SGR mouse events (`CSI < ... M/m`) are dropped here until task 11.2.
-    if text.starts_with('<') && matches!(final_byte, b'M' | b'm') {
-        return None;
+    // SGR mouse events (`CSI < <button> ; <column> ; <row> M/m`).
+    if let Some(rest) = text.strip_prefix('<')
+        && matches!(final_byte, b'M' | b'm')
+    {
+        return decode_mouse(rest, final_byte == b'm').map(Decoded::Mouse);
     }
 
     // Probe answers with leading `?`.
@@ -394,6 +397,35 @@ fn decode_csi(params: &[u8], final_byte: u8) -> Option<Decoded> {
     }
 
     decode_csi_key(text, final_byte).map(Decoded::Key)
+}
+
+/// The mouse event of the SGR parameters `button ; column ; row`. An event
+/// with the Shift key is for the selection of the terminal, and a button
+/// other than the left button and the wheel does nothing: both give `None`.
+fn decode_mouse(params: &str, release: bool) -> Option<MouseEvent> {
+    let mut fields = params.split(';').map(|field| field.parse::<u16>().ok());
+    let button = fields.next()??;
+    let column = fields.next()??.checked_sub(1)?;
+    let row = fields.next()??.checked_sub(1)?;
+    if fields.next().is_some() || button & 4 != 0 {
+        return None;
+    }
+    let kind = if button & 64 != 0 {
+        match button & 3 {
+            0 => MouseKind::WheelUp,
+            1 => MouseKind::WheelDown,
+            _ => return None,
+        }
+    } else if button & 3 != 0 {
+        return None;
+    } else if release {
+        MouseKind::Up
+    } else if button & 32 != 0 {
+        MouseKind::Drag
+    } else {
+        MouseKind::Down
+    };
+    Some(MouseEvent { kind, column, row })
 }
 
 fn decode_csi_private(rest: &str, final_byte: u8) -> Option<Decoded> {
