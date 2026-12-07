@@ -17,7 +17,7 @@ use super::blocks::{
 use super::diff::display_path;
 use super::markdown::code_blocks_of;
 use super::style::RenderOptions;
-use super::tool::{GroupRole, output_lines};
+use super::tool::{RunRole, output_lines};
 
 /// The width that a line of source gets: the lines do not wrap.
 const SOURCE_WIDTH: usize = 4096;
@@ -413,6 +413,7 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         return Vec::new();
     }
     let ctx = ItemContext {
+        session,
         session_cwd: session.cwd.as_deref(),
         terminals: &session.terminals,
         child_title: &|_| None,
@@ -420,7 +421,9 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         message_label: &|_| "Session message".to_owned(),
         thoughts: Thoughts::Shown,
         detail: Detail::Full,
-        role: GroupRole::Single,
+        role: RunRole::Outside,
+        band_diff: None,
+        now: None,
         thought_streams: false,
         dimmed: false,
         spinner_step: None,

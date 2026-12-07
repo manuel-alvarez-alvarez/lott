@@ -225,7 +225,11 @@ fn each_key_of_the_viewer_key_table_has_its_effect() {
     tool(&mut state, "t2", "tool two", "third line\nfourth line");
     press(&mut state, &["f3", "g"]);
     assert!(!frame_text(&state).contains("second line"));
+    // The first stop is the run row. `Enter` opens the run, and the next stop
+    // is the tool row of the first tool call.
     press(&mut state, &["enter"]);
+    assert!(!frame_text(&state).contains("second line"));
+    press(&mut state, &["down", "enter"]);
     assert!(frame_text(&state).contains("second line"));
     assert!(!frame_text(&state).contains("fourth line"));
     press(&mut state, &["enter"]);

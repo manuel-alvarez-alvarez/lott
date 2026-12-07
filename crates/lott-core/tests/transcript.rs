@@ -485,7 +485,7 @@ fn new_items_while_scrolled_up_show_count_until_ctrl_end() {
 
     state.update(key("ctrl+end"));
     let at_end = lines(&state, 80, 20);
-    assert_eq!(at_end.last().unwrap(), "• Read b.rs");
+    assert_eq!(at_end.last().unwrap(), "used 2 tools");
     assert!(at_end.iter().all(|row| !row.contains("↓ 3 new")));
 }
 
@@ -958,12 +958,26 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
     assert_eq!(icon("error"), Some(("✗".into(), SpanRole::Error)));
     assert_eq!(icon("careful"), Some(("!".into(), SpanRole::Warning)));
     assert_eq!(
-        icon("Explored · 2 reads"),
+        icon("explored 2 files"),
         Some(("⊞".into(), SpanRole::Gutter)),
         "the folded run"
     );
     // The icon shows only on the first row of an item.
     assert_eq!(icon("second row"), None);
+}
+
+// Scenario: transcript > Gutter of each item > Gutter table
+#[test]
+fn the_first_row_of_an_opened_run_has_the_open_item_icon_with_the_role_accent() {
+    let mut state =
+        state_with(|settings| settings.transcript.detail = lott_core::settings::Detail::Full);
+    state.update(update("s1", read("a")));
+    state.update(update("s1", read("b")));
+    let shown = rows(&state, 80, 10);
+    assert_eq!(
+        gutter(row_of(&shown, "explored 2 files")),
+        Some(("▾".into(), SpanRole::Accent))
+    );
 }
 
 // Scenario: transcript > Gutter of each item > Shell command item
@@ -1120,7 +1134,7 @@ fn the_icons_of_the_gutter_have_an_ascii_form() {
     assert_eq!(icon("information").as_deref(), Some("-"));
     assert_eq!(icon("warning").as_deref(), Some("!"));
     assert_eq!(icon("error").as_deref(), Some("x"));
-    assert_eq!(icon("Explored - 2 reads").as_deref(), Some("#"));
+    assert_eq!(icon("explored 2 files").as_deref(), Some("#"));
     // No glyph of the transcript is outside ASCII.
     for row in &shown {
         assert!(row.plain_text().is_ascii(), "{:?}", row.plain_text());

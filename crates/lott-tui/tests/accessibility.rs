@@ -375,7 +375,11 @@ fn the_shared_symbols_have_their_ascii_forms() {
 // Scenario: accessibility > Colour is never the only signal > Failed tool call without colour
 #[test]
 fn a_failed_tool_call_has_another_mark_than_a_completed_one_without_colour() {
-    let mut state = conversation(|s| s.ui.colors = Colors::None);
+    // The detail is full, so that each tool call shows its own row.
+    let mut state = conversation(|s| {
+        s.ui.colors = Colors::None;
+        s.transcript.detail = lott_core::settings::Detail::Full;
+    });
     tool_call(&mut state, "t1", "Read a", ToolStatus::Completed);
     tool_call(&mut state, "t2", "Read b", ToolStatus::Failed);
     let terminal = screen(&state);
@@ -667,7 +671,10 @@ fn the_status_view_says_when_there_is_no_message() {
 // Scenario: accessibility > Colour is never the only signal > Signal table
 #[test]
 fn each_state_of_the_signal_table_has_its_signal_without_colour() {
-    let mut state = conversation(|s| s.ui.colors = Colors::None);
+    let mut state = conversation(|s| {
+        s.ui.colors = Colors::None;
+        s.transcript.detail = lott_core::settings::Detail::Full;
+    });
     // The status of a tool call.
     for (id, status) in [
         ("t1", ToolStatus::Pending),

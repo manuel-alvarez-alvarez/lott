@@ -277,7 +277,8 @@ impl ToolTiming {
         } else {
             self.duration = None;
         }
-        if status != ToolStatus::Pending && self.started.is_none() {
+        // A final status ends the work. It does not start it.
+        if status != ToolStatus::Pending && !status.is_final() && self.started.is_none() {
             self.started = Some(now);
         }
     }

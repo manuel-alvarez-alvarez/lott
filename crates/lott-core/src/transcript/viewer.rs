@@ -9,8 +9,8 @@ use super::blocks::{ItemContext, render_item};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
-    Face, GroupRole, LayoutCache, RowAnchor, TranscriptRow, all_roles, effective_text_width,
-    layout_context, role_at, viewer_cursor, viewer_stops,
+    Face, LayoutCache, RowAnchor, RunRole, Stop, TranscriptRow, all_roles, effective_text_width,
+    layout_context, open_run_of, set_stop, viewer_stop, viewer_stops,
 };
 
 /// A place where a line of an item contains the search text.
@@ -266,11 +266,11 @@ impl ViewerState {
         });
         self.top = Some(anchor);
         let stops = viewer_stops(session);
-        let visible: Vec<usize> = stops
+        let visible: Vec<Stop> = stops
             .into_iter()
-            .filter(|idx| in_view.contains(idx))
+            .filter(|stop| in_view.contains(&stop.item))
             .collect();
-        let Some(cursor) = viewer_cursor(session) else {
+        let Some(cursor) = viewer_stop(session) else {
             return;
         };
         if visible.contains(&cursor) {
@@ -281,8 +281,8 @@ impl ViewerState {
         } else {
             visible.last()
         };
-        if let Some(&idx) = pick {
-            session.transcript.viewer_cursor = idx;
+        if let Some(&stop) = pick {
+            set_stop(session, stop);
         }
     }
 }
@@ -330,8 +330,8 @@ pub struct ViewerFrame {
 /// The status row of the viewer, without the search input.
 pub(crate) fn status_line(session: &Session, search: Option<&Search>, matches: &[Match]) -> String {
     let stops = viewer_stops(session);
-    let place = viewer_cursor(session)
-        .and_then(|cursor| stops.iter().position(|&idx| idx == cursor))
+    let place = viewer_stop(session)
+        .and_then(|cursor| stops.iter().position(|&stop| stop == cursor))
         .map_or(0, |at| at + 1);
     let mut text = format!("Transcript · item {place} of {}", stops.len());
     if let Some(search) = search {
@@ -400,12 +400,13 @@ pub(crate) fn frame(
         out.empty = true;
         return out;
     }
-    let cursor = viewer_cursor(session);
+    let cursor = viewer_stop(session);
     let running = session.activity() == Activity::Running;
     let newest = session.newest_item();
     let ctx = ItemContext {
         child_title,
         spinner_step,
+        now: face.now,
         ..layout_context(session, options)
     };
     let needle = search
@@ -418,6 +419,12 @@ pub(crate) fn frame(
     let top = top_row(viewer.top, &cache, rows_room);
     let bottom = top + rows_room;
     let roles = all_roles(items, view);
+    let marked_run = cursor
+        .filter(|stop| stop.run)
+        .and_then(|stop| match roles[stop.item] {
+            RunRole::Lead { first, last, .. } => Some((first, last)),
+            _ => None,
+        });
     for (idx, item) in items.iter().enumerate() {
         let count = cache.items[idx].row_offsets.len();
         if count == 0 {
@@ -464,6 +471,7 @@ pub(crate) fn frame(
                     &item_matches,
                     needle,
                     current,
+                    roles[idx],
                 )
             }
             None => vec![Vec::new(); rendered.len()],
@@ -475,7 +483,7 @@ pub(crate) fn frame(
             }
             out.rows.push(ViewerRow {
                 row,
-                marked: cursor == Some(idx),
+                marked: is_marked(cursor, marked_run, roles[idx], idx, r),
                 highlights,
             });
         }
@@ -484,6 +492,26 @@ pub(crate) fn frame(
         }
     }
     out
+}
+
+/// Whether the row `r` of the item `idx` has the mark of the cursor. The cursor
+/// on a run row marks each row of the run, `run` being the first and the last
+/// item of that run. The cursor on a tool row marks the rows of that tool
+/// call, and not the run row above them.
+fn is_marked(
+    cursor: Option<Stop>,
+    run: Option<(usize, usize)>,
+    role: RunRole,
+    idx: usize,
+    r: usize,
+) -> bool {
+    let Some(cursor) = cursor else {
+        return false;
+    };
+    if let Some((first, last)) = run {
+        return (first..=last).contains(&idx);
+    }
+    cursor.item == idx && !(r == 0 && matches!(role, RunRole::Lead { open: true, .. }))
 }
 
 /// Whether the line of a match shows in the rows of the compact detail of `item`.
@@ -495,6 +523,7 @@ pub(crate) fn shows_when_folded(
     ctx_thoughts: Thoughts,
 ) -> bool {
     let ctx = ItemContext {
+        session,
         session_cwd: session.cwd.as_deref(),
         terminals: &session.terminals,
         child_title: &|_| None,
@@ -502,7 +531,9 @@ pub(crate) fn shows_when_folded(
         message_label: &|_| "Session message".to_owned(),
         thoughts: ctx_thoughts,
         detail: Detail::Compact,
-        role: GroupRole::Single,
+        role: RunRole::Outside,
+        band_diff: None,
+        now: None,
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
@@ -523,32 +554,36 @@ pub(crate) enum Jump {
     Tool,
 }
 
-/// Move the cursor to the nearest item of the kind before or after it. A group counts as one tool call.
+/// Move the cursor to the nearest place of the kind before or after it. A run
+/// row counts as one tool call, and a tool row of an opened run too.
 pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
     let stops = viewer_stops(session);
-    let Some(cursor) = viewer_cursor(session) else {
+    let Some(cursor) = viewer_stop(session) else {
         return;
     };
-    let Some(place) = stops.iter().position(|&idx| idx == cursor) else {
+    let Some(place) = stops.iter().position(|&stop| stop == cursor) else {
         return;
     };
     let items = session.timeline.items();
-    let wanted = |idx: usize| match (&items[idx], kind) {
+    let wanted = |stop: Stop| match (&items[stop.item], kind) {
         (Item::Message(message), Jump::Prompt) => message.kind == MessageKind::User,
         (Item::ToolCall(_), Jump::Tool) => true,
         _ => false,
     };
     let found = if forward {
-        stops[place + 1..].iter().copied().find(|&idx| wanted(idx))
+        stops[place + 1..]
+            .iter()
+            .copied()
+            .find(|&stop| wanted(stop))
     } else {
         stops[..place]
             .iter()
             .rev()
             .copied()
-            .find(|&idx| wanted(idx))
+            .find(|&stop| wanted(stop))
     };
-    if let Some(idx) = found {
-        session.transcript.viewer_cursor = idx;
+    if let Some(stop) = found {
+        set_stop(session, stop);
     }
 }
 
@@ -559,7 +594,6 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
     let Some(item) = items.get(found.item) else {
         return;
     };
-    let member = role_at(items, found.item, &session.transcript) == GroupRole::Member;
     let line = search_lines(item, session, thoughts)
         .get(found.line)
         .cloned()
@@ -576,15 +610,13 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
         spinner: None,
     };
     let folded = !shows_when_folded(item, session, &line, options, thoughts);
+    open_run_of(session, found.item);
     let view = &mut session.transcript;
     let current = view
         .item_detail
         .get(&found.item)
         .copied()
         .unwrap_or(view.detail);
-    if member {
-        view.ungrouped.insert(found.item);
-    }
     if folded && current == Detail::Compact {
         view.item_detail.insert(found.item, Detail::Full);
     }
@@ -633,6 +665,7 @@ pub(crate) fn match_row(
         &item_matches,
         text,
         Some(found),
+        roles[found.item],
     );
     if let Some(r) = lights
         .iter()
@@ -642,6 +675,9 @@ pub(crate) fn match_row(
     }
     Some(start)
 }
+
+/// The columns of the hairline of an opened run and the space after it.
+const HAIRLINE_COLUMNS: usize = 2;
 
 /// Where a displayed row is in the unwrapped lines: the line, the offset of the
 /// text of the row in the line and its length, and the offset of the text in the row.
@@ -711,15 +747,27 @@ fn row_highlights(
     matches: &[Match],
     needle: &str,
     current: Option<Match>,
+    role: RunRole,
 ) -> Vec<Vec<Highlight>> {
     let length = needle.chars().count();
     let ignore = ignores_case(needle);
     let line_chars: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
-    let row_chars: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
+    // The hairline of an opened run and its space come before the text of a row.
+    let prefix = |r: usize| match role {
+        RunRole::Lead { open: true, .. } if r > 0 => HAIRLINE_COLUMNS,
+        RunRole::Member { open: true } => HAIRLINE_COLUMNS,
+        _ => 0,
+    };
+    let row_chars: Vec<Vec<char>> = rows
+        .iter()
+        .enumerate()
+        .map(|(r, row)| row.chars().skip(prefix(r)).collect())
+        .collect();
     place_rows(&line_chars, &row_chars)
         .into_iter()
         .zip(rows)
-        .map(|(placed, row)| match placed {
+        .enumerate()
+        .map(|(r, (placed, row))| match placed {
             Some(place) => matches
                 .iter()
                 .filter(|m| m.line == place.line)
@@ -727,8 +775,8 @@ fn row_highlights(
                     let from = m.col.max(place.start);
                     let to = (m.col + length).min(place.start + place.len);
                     (from < to).then(|| Highlight {
-                        start: place.lead + from - place.start,
-                        end: place.lead + to - place.start,
+                        start: prefix(r) + place.lead + from - place.start,
+                        end: prefix(r) + place.lead + to - place.start,
                         current: Some(*m) == current,
                     })
                 })

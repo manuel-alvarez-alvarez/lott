@@ -79,17 +79,19 @@ impl State {
         let Some(index) = transcript::viewer_cursor(session) else {
             return false;
         };
-        match &session.timeline.items()[index] {
-            Item::Subagent(_) => true,
-            Item::ToolCall(call) => {
-                or_call
-                    && call
+        if let Item::Subagent(_) = &session.timeline.items()[index] {
+            return true;
+        }
+        or_call
+            && transcript::viewer_calls(session).into_iter().any(|index| {
+                match &session.timeline.items()[index] {
+                    Item::ToolCall(call) => call
                         .content
                         .iter()
-                        .any(|content| matches!(content, ToolContent::Session(_)))
-            }
-            _ => false,
-        }
+                        .any(|content| matches!(content, ToolContent::Session(_))),
+                    _ => false,
+                }
+            })
     }
 
     /// The stop of the tool call at the cursor: `None` when the cursor is not
@@ -100,28 +102,43 @@ impl State {
     /// call that runs and that the agent lets `lott` stop.
     fn cursor_tool_call_stop(&self) -> Option<Option<ModelCommand>> {
         let session = self.on_screen()?;
-        let index = transcript::viewer_cursor(session)?;
-        let Item::ToolCall(call) = &session.timeline.items()[index] else {
+        let calls: Vec<&crate::model::ToolCall> = transcript::viewer_calls(session)
+            .into_iter()
+            .filter_map(|index| match &session.timeline.items()[index] {
+                Item::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        if calls.is_empty() {
             return None;
-        };
-        if call.can_cancel {
-            return Some(Some(ModelCommand::CancelToolCall {
-                session: session.id.clone(),
-                tool_call: call.id.clone(),
-            }));
         }
-        let terminal = call.content.iter().find_map(|content| match content {
-            ToolContent::Terminal(id) => session
-                .terminals
-                .get(id)
-                .filter(|terminal| terminal.can_cancel && terminal.exit.is_none())
-                .map(|_| id.clone()),
-            _ => None,
+        // A run row stands for its tool calls. The tool calls that work go first.
+        let mut ordered: Vec<&crate::model::ToolCall> = calls
+            .iter()
+            .copied()
+            .filter(|call| !call.status.is_final())
+            .collect();
+        ordered.extend(calls.iter().copied().filter(|call| call.status.is_final()));
+        let stop = ordered.into_iter().find_map(|call| {
+            if call.can_cancel {
+                return Some(ModelCommand::CancelToolCall {
+                    session: session.id.clone(),
+                    tool_call: call.id.clone(),
+                });
+            }
+            call.content.iter().find_map(|content| match content {
+                ToolContent::Terminal(id) => session
+                    .terminals
+                    .get(id)
+                    .filter(|terminal| terminal.can_cancel && terminal.exit.is_none())
+                    .map(|_| ModelCommand::CancelTerminal {
+                        session: session.id.clone(),
+                        terminal: id.clone(),
+                    }),
+                _ => None,
+            })
         });
-        Some(terminal.map(|terminal| ModelCommand::CancelTerminal {
-            session: session.id.clone(),
-            terminal,
-        }))
+        Some(stop)
     }
 
     /// The session on screen, the viewer state and the settings, as borrows that do not clash.
@@ -198,7 +215,7 @@ impl State {
             session,
             &self.settings,
             &child_title,
-            self.face(step),
+            self.face(step, self.clock()),
             width,
             height,
         ))
@@ -341,7 +358,13 @@ impl State {
             return;
         };
         transcript::viewer::open_for_match(session, found);
-        session.transcript.viewer_cursor = found.item;
+        transcript::set_stop(
+            session,
+            transcript::Stop {
+                item: found.item,
+                run: false,
+            },
+        );
         transcript::reanchor_on_resize(session, viewport, opts);
         let matches = viewer.matches(session, &text);
         let row =

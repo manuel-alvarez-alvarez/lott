@@ -248,7 +248,7 @@ fn the_next_tool_key_moves_to_the_tool_call_below() {
 
     assert_eq!(status(&state, 40, 20), "Transcript · item 4 of 4");
     let rows = screen(&state, 40, 20);
-    assert!(rows.iter().any(|row| row.starts_with("▌   ▷ Run check")));
+    assert!(rows.iter().any(|row| row.starts_with("▌⊞  ran Run check")));
 }
 
 // Scenario: transcript > Jumps in the viewer > No earlier prompt
@@ -317,7 +317,11 @@ fn one_tool_call_opened_in_the_viewer() -> State {
     let before = screen(&state, 40, 20).join("\n");
     assert!(!before.contains("out two") && !before.contains("out four"));
     press(&mut state, "f3");
-    // The cursor is on the last item, `t2`.
+    // The cursor is on the run row. `Enter` opens the run, and the cursor goes
+    // down to the tool row of `t2`.
+    press(&mut state, "enter");
+    press(&mut state, "down");
+    press(&mut state, "down");
     press(&mut state, "enter");
     press(&mut state, "q");
     state
@@ -653,7 +657,7 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌⊞  Explored · 2 reads                ✓ "
+    "▌⊞  explored 2 files                  ✓ "
     "                                        "
     "                                        "
     "                                        "
@@ -670,15 +674,15 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "enter");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌   ≡ Read a                          ✓ "
-    "    ≡ Read b                          ✓ "
+    "▌▾  explored 2 files                  ✓ "
+    "▌   │ ≡ Read a                        ✓ "
+    "▌   │ ≡ Read b                        ✓ "
     "                                        "
     "                                        "
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
-    "Transcript · item 1 of 2                "
+    "Transcript · item 1 of 3                "
     "────────────────────────────────────────"
     " »                                    ⏎ "
     "                                        "
@@ -726,4 +730,46 @@ fn c_copies_an_indented_code_block() {
     let copy = state.take_copy().expect("a copy");
     assert_eq!(copy.text, "a\nb");
     assert!(copy.label.starts_with("Copied 2 lines"));
+}
+
+// Scenario: tool-calls > Opened run > Run opened with Enter
+#[test]
+fn the_selected_run_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
+    let mut state = state_with(60, 12, |settings| {
+        settings.ui.theme = Some("duet".into());
+        settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    });
+    tool(
+        &mut state,
+        "a",
+        "Read a",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    tool(
+        &mut state,
+        "b",
+        "Read b",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    let terminal = draw(&state, 60, 12);
+    let buffer = terminal.backend().buffer();
+    for y in 0..3 {
+        assert_eq!(buffer[(0, y)].symbol(), "▌", "row {y}");
+        assert_eq!(
+            buffer[(0, y)].fg,
+            Color::Rgb(0x3f, 0xd6, 0xa0),
+            "accent, row {y}"
+        );
+    }
+    // The cursor moves to the first tool row: the run row has no bar.
+    press(&mut state, "down");
+    let terminal = draw(&state, 60, 12);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), " ");
+    assert_eq!(buffer[(0, 1)].symbol(), "▌");
+    assert_eq!(buffer[(0, 2)].symbol(), " ");
 }

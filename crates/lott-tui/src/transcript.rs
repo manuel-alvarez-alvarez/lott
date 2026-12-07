@@ -136,6 +136,17 @@ fn draw_row(
         )
     });
     let bare = row.bare;
+    // The bar of a run that waits for the user shows instead of the mark of the cursor.
+    let bar = row
+        .bar
+        .as_ref()
+        .map(|span| {
+            Span::styled(
+                span.text.clone(),
+                span_style(span.style, false, None, theme),
+            )
+        })
+        .or(parts.bar);
     let line = to_ratatui_line(row, row_bg, theme, parts.spinner);
     let line = highlighted(line, parts.highlights, theme);
     if bare {
@@ -146,7 +157,7 @@ fn draw_row(
     let drawn = gutter_line(
         state,
         GutterRow {
-            bar: parts.bar,
+            bar,
             icon: gutter,
             text: line.spans,
             fact: placeholder,
@@ -425,6 +436,7 @@ fn role_of(role: SpanRole) -> Role {
         SpanRole::Avatar => Role::Avatar,
         SpanRole::Gutter => Role::Gutter,
         SpanRole::ToolText => Role::ToolText,
+        SpanRole::Attention => Role::Attention,
         SpanRole::SyntaxKeyword => Role::SyntaxKeyword,
         SpanRole::SyntaxString => Role::SyntaxString,
         SpanRole::SyntaxComment => Role::SyntaxComment,

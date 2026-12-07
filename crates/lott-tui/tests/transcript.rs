@@ -143,7 +143,7 @@ fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "    • Run check                       ✓ "
+    " ⊞  used Run check                    ✓ "
     "                                        "
     " ◇  Done                                "
     "                                        "
@@ -219,7 +219,7 @@ fn chunks_without_message_id_join_or_split_by_last_item_rules() {
         [
             " ◇  A",
             "",
-            "    • ls                              ✓",
+            " ⊞  used ls                           ✓",
             "",
             " ◇  B"
         ]
@@ -1118,7 +1118,7 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
     let back = transcript_rows(&state, 60, 24);
     assert_eq!(
         back[20],
-        "    • Read 2                                              ✓"
+        " ⊞  used 2 tools                                          ✓"
     );
     assert!(back.iter().all(|r| !r.contains("new")));
 
@@ -1322,7 +1322,7 @@ fn spacing_leaves_one_empty_row_around_messages_and_a_run_of_tool_calls() {
     assert_snapshot!(terminal.backend(), @r#"
     " ◇  First                               "
     "                                        "
-    " ⊞  Explored · 2 reads                ✓ "
+    " ⊞  explored 2 files                  ✓ "
     "                                        "
     " ◇  Last                                "
     "                                        "
@@ -1926,8 +1926,15 @@ fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
     );
 
     let terminal = draw(&state, 80, 24);
-    let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.starts_with("    ✎ Edit src/main.rs · +3 −2"), "{row:?}");
+    // The run row comes first, and the tool row is behind the hairline.
+    let run = row_text(terminal.backend().buffer(), 0);
+    assert!(run.starts_with(" ▾  edited main.rs +3 −2"), "{run:?}");
+    assert!(run.trim_end().ends_with("✓ 2.1s"), "{run:?}");
+    let row = row_text(terminal.backend().buffer(), 1);
+    assert!(
+        row.starts_with("    │ ✎ Edit src/main.rs · +3 −2"),
+        "{row:?}"
+    );
     // The fact ends in column 78, and column 79 stays empty.
     let cells: Vec<char> = row.chars().collect();
     assert_eq!(cells[73..79].iter().collect::<String>(), "✓ 2.1s");
@@ -1937,7 +1944,9 @@ fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
 // Scenario: tool-calls > Row of a tool call > Row with no fact
 #[test]
 fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
-    let mut state = State::default();
+    let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Full;
+    let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1951,8 +1960,8 @@ fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
     ));
 
     let terminal = draw(&state, 80, 12);
-    let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.starts_with("    ≡ Read a.txt "), "{row:?}");
+    let row = row_text(terminal.backend().buffer(), 1);
+    assert!(row.starts_with("    │ ≡ Read a.txt "), "{row:?}");
     let cells: Vec<char> = row.chars().collect();
     assert_eq!(cells[78], '✓');
     assert_eq!(cells[79], ' ');
@@ -2003,7 +2012,7 @@ fn the_gutter_shows_only_ascii_with_ui_ascii() {
     assert_eq!(rows[0], " >  hi");
     assert_eq!(rows[2], " :  plan");
     assert_eq!(rows[4], " ~  ok");
-    assert_eq!(rows[6], format!("    $ Run{}x", " ".repeat(29)));
+    assert_eq!(rows[6], format!(" #  ran Run{}x", " ".repeat(27)));
     let buffer = terminal.backend().buffer();
     for y in 0..8 {
         assert!(row_text(buffer, y).is_ascii(), "{:?}", row_text(buffer, y));
@@ -2013,7 +2022,7 @@ fn the_gutter_shows_only_ascii_with_ui_ascii() {
 // Requirement: themes > Colour roles: each style of the transcript comes from a role.
 #[test]
 fn each_part_of_the_transcript_takes_its_colour_from_its_role() {
-    let mut state = duet_with(|_| {});
+    let mut state = duet_with(|settings| settings.transcript.detail = Detail::Full);
     typed(&mut state, "hi");
     state.update(key("enter"));
     state.update(update("s1", thought_chunk(None, "plan")));
@@ -2107,4 +2116,230 @@ fn the_plane_of_a_long_user_message_stops_before_the_time() {
     for x in 72..79 {
         assert_ne!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
     }
+}
+
+// ---- The run row of the Duet identity ----
+
+const SUCCESS: Color = Color::Rgb(0x7f, 0xd8, 0x96);
+const ERROR: Color = Color::Rgb(0xf5, 0x8a, 0x84);
+const AMBER: Color = Color::Rgb(0xff, 0xb0, 0x2e);
+
+fn call_of(id: &str, title: &str, kind: lott_core::model::ToolKind, status: ToolStatus) -> Event {
+    update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from(id),
+            title: Field::Value(title.into()),
+            kind: Field::Value(kind),
+            status: Field::Value(status),
+            ..ToolCallUpdate::default()
+        })),
+    )
+}
+
+fn waits_for(id: &str, call: &str) -> Event {
+    update(
+        "s1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: id.into(),
+            kind: RequestKind::Permission {
+                tool_call: Some(call.into()),
+                options: Vec::new(),
+                details: None,
+            },
+        }),
+    )
+}
+
+/// The column of the first cell of the row `y` that holds `symbol`.
+fn column_of(buffer: &Buffer, y: u16, symbol: &str) -> u16 {
+    (0..buffer.area.width)
+        .find(|&x| buffer[(x, y)].symbol() == symbol)
+        .unwrap_or_else(|| panic!("no {symbol:?} in {:?}", row_text(buffer, y)))
+}
+
+// Requirement: tool-calls > Groups of tool calls: the run icon in column 1, the words from column 4.
+// Requirement: themes > Colour roles: the style of a run row comes from a role.
+#[test]
+fn a_folded_run_row_takes_its_styles_from_the_roles_gutter_tool_text_and_success() {
+    let mut state = duet_with(|_| {});
+    state.update(call_of(
+        "a",
+        "Read a",
+        lott_core::model::ToolKind::Read,
+        ToolStatus::Completed,
+    ));
+    state.update(call_of(
+        "b",
+        "Read b",
+        lott_core::model::ToolKind::Read,
+        ToolStatus::Completed,
+    ));
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), " ", "no bar: no request waits");
+    assert_eq!(buffer[(1, 0)].symbol(), "⊞");
+    assert_eq!(buffer[(1, 0)].fg, DIM, "gutter");
+    assert!(row_text(buffer, 0).starts_with(" ⊞  explored 2 files"));
+    assert_eq!(buffer[(4, 0)].fg, DIM, "tool_text");
+    let at = column_of(buffer, 0, "✓");
+    assert_eq!(buffer[(at, 0)].fg, SUCCESS, "success");
+    assert_eq!(buffer[(at + 1, 0)].symbol(), " ", "column 79 stays empty");
+}
+
+// Scenario: tool-calls > Status of a run > Run status table
+#[test]
+fn a_failed_run_row_has_the_failed_icon_with_the_role_error() {
+    let mut state = duet_with(|_| {});
+    state.update(call_of(
+        "a",
+        "Read a",
+        lott_core::model::ToolKind::Read,
+        ToolStatus::Failed,
+    ));
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    let at = column_of(buffer, 0, "✗");
+    assert_eq!(buffer[(at, 0)].fg, ERROR);
+}
+
+// Scenario: tool-calls > Words of a run row > Present verb
+#[test]
+fn a_run_row_that_works_has_the_present_words_in_the_role_text_and_the_accent_mark() {
+    let mut state = duet_with(|_| {});
+    state.update(call_of(
+        "a",
+        "Read a",
+        lott_core::model::ToolKind::Read,
+        ToolStatus::InProgress,
+    ));
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    assert!(row_text(buffer, 0).starts_with(" ⊞  explores 1 file"));
+    assert_eq!(
+        buffer[(4, 0)].fg,
+        TEXT,
+        "the phrase in the present has the role text"
+    );
+    let at = column_of(buffer, 0, "●");
+    assert_eq!(buffer[(at, 0)].fg, JADE, "accent");
+}
+
+// Scenario: tool-calls > Run that waits for the user > Waiting run
+#[test]
+fn a_run_row_that_waits_has_the_bar_and_the_words_in_the_role_attention() {
+    let mut state = duet_with(|_| {});
+    state.update(call_of(
+        "a",
+        "Edit a",
+        lott_core::model::ToolKind::Edit,
+        ToolStatus::Pending,
+    ));
+    state.update(waits_for("r1", "a"));
+    let terminal = draw(&state, 80, 24);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), "▌");
+    assert_eq!(buffer[(0, 0)].fg, AMBER, "attention");
+    let row = row_text(buffer, 0);
+    assert!(row.trim_end().ends_with("○ waits for you"), "{row:?}");
+    let at = column_of(buffer, 0, "○");
+    assert_eq!(buffer[(at, 0)].fg, AMBER);
+    assert_eq!(buffer[(at + 3, 0)].fg, AMBER, "the words `waits for you`");
+}
+
+// Scenario: tool-calls > Opened run > Run opened with Enter
+#[test]
+fn an_opened_run_has_the_open_icon_in_the_accent_and_the_hairline_in_the_role_border() {
+    let mut state = duet_with(|settings| settings.transcript.detail = Detail::Full);
+    state.update(call_of(
+        "a",
+        "Read a",
+        lott_core::model::ToolKind::Read,
+        ToolStatus::Completed,
+    ));
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(1, 0)].symbol(), "▾");
+    assert_eq!(buffer[(1, 0)].fg, JADE, "accent");
+    assert_eq!(buffer[(4, 1)].symbol(), "│");
+    assert_eq!(buffer[(4, 1)].fg, DIM, "border");
+    assert_eq!(buffer[(6, 1)].symbol(), "≡", "the kind icon in column 6");
+    assert_eq!(buffer[(8, 1)].symbol(), "R", "the title from column 8");
+}
+
+// Requirement: icons > Icon set: the icons of a run row in each form.
+#[test]
+fn the_icons_of_a_run_row_have_their_nerd_font_unicode_and_ascii_forms() {
+    let table = [
+        (
+            lott_core::settings::Icons::Nerd,
+            false,
+            ("\u{F09FE}", "\u{F0140}", "\u{F09EE}", "\u{F05E1}", "│"),
+        ),
+        (
+            lott_core::settings::Icons::Unicode,
+            false,
+            ("⊞", "▾", "≡", "✓", "│"),
+        ),
+        (
+            lott_core::settings::Icons::Unicode,
+            true,
+            ("#", "v", "r", "+", "|"),
+        ),
+    ];
+    for (icons, ascii, (run, open, kind, status, hairline)) in table {
+        let settings = |detail| {
+            let mut settings = Settings::default();
+            settings.ui.icons = icons;
+            settings.ui.ascii = ascii;
+            settings.transcript.detail = detail;
+            settings
+        };
+        let call = || {
+            call_of(
+                "a",
+                "Read a",
+                lott_core::model::ToolKind::Read,
+                ToolStatus::Completed,
+            )
+        };
+        // Folded.
+        let mut state = State::new(settings(Detail::Compact), Vec::new());
+        state.update(opened("s1"));
+        state.update(call());
+        let terminal = draw(&state, 80, 12);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 0)].symbol(), run, "the run icon");
+        let at = column_of(buffer, 0, status);
+        assert!(at > 20, "the status icon {status:?} is at the right edge");
+        // Opened.
+        let mut state = State::new(settings(Detail::Full), Vec::new());
+        state.update(opened("s1"));
+        state.update(call());
+        let terminal = draw(&state, 80, 12);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 0)].symbol(), open, "the open item icon");
+        assert_eq!(buffer[(4, 1)].symbol(), hairline, "the hairline");
+        assert_eq!(buffer[(6, 1)].symbol(), kind, "the kind icon");
+    }
+}
+
+// Scenario: tool-calls > Run that waits for the user > Waiting run
+#[test]
+fn the_bar_of_a_run_that_waits_has_an_ascii_form() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state.update(call_of(
+        "a",
+        "Edit a",
+        lott_core::model::ToolKind::Edit,
+        ToolStatus::Pending,
+    ));
+    state.update(waits_for("r1", "a"));
+    let terminal = draw(&state, 80, 24);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].symbol(), "|");
+    assert!(row_text(buffer, 0).trim_end().ends_with("o waits for you"));
 }

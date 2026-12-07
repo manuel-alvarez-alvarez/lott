@@ -27,9 +27,12 @@ impl Loop {
     fn new(version: Version) -> Self {
         let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
+        // Full detail shows the tool row of each tool call under its run row.
+        let mut settings = lott_core::Settings::default();
+        settings.transcript.detail = lott_core::settings::Detail::Full;
         let mut this = Loop {
             machine,
-            state: State::default(),
+            state: State::new(settings, Vec::new()),
             clock: Instant::now(),
             lines: Vec::new(),
         };
@@ -175,7 +178,7 @@ fn a_request_for_an_unknown_tool_call_makes_the_tool_call(version: Version) {
     );
     assert_eq!(run.tool_calls(), 1);
     assert!(
-        run.rows().contains(&"✎ Write a.txt  [○]".to_owned()),
+        run.rows().contains(&"│ ✎ Write a.txt  [○]".to_owned()),
         "{:?}",
         run.rows()
     );
@@ -186,10 +189,10 @@ fn a_request_for_an_unknown_tool_call_makes_the_tool_call(version: Version) {
 fn a_request_changes_the_title_of_the_tool_call(version: Version) {
     let mut run = Loop::new(version);
     run.line(&tool_call_message("s1", "t1", "Terminal", "pending"));
-    assert!(run.rows().contains(&"• Terminal  [○]".to_owned()));
+    assert!(run.rows().contains(&"│ • Terminal  [○]".to_owned()));
     run.ask(3, json!({ "toolCallId": "t1", "title": "rm -rf build" }));
     assert!(
-        run.rows().contains(&"• rm -rf build  [○]".to_owned()),
+        run.rows().contains(&"│ • rm -rf build  [○]".to_owned()),
         "{:?}",
         run.rows()
     );

@@ -280,13 +280,18 @@ impl State {
         let Some(index) = transcript::viewer_cursor(session) else {
             return;
         };
-        let target = match &session.timeline.items()[index] {
+        let items = session.timeline.items();
+        let target = match &items[index] {
             Item::Subagent(child) => Some(child.clone()),
-            Item::ToolCall(call) => call.content.iter().find_map(|content| match content {
-                ToolContent::Session(id) => Some(id.clone()),
-                _ => None,
-            }),
-            _ => None,
+            _ => transcript::viewer_calls(session)
+                .into_iter()
+                .find_map(|index| match &items[index] {
+                    Item::ToolCall(call) => call.content.iter().find_map(|content| match content {
+                        ToolContent::Session(id) => Some(id.clone()),
+                        _ => None,
+                    }),
+                    _ => None,
+                }),
         };
         if let Some(id) = target {
             self.open_child_view(id);

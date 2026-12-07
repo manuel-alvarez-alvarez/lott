@@ -2131,7 +2131,8 @@ fn a_diff_copies_without_line_numbers(version: Version) {
     let fixture = tool_call_with_diff(version);
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start {
-        config: "[transcript]\ndiff_lines = 10\n",
+        // A diff shows only in an opened run: full detail opens each run.
+        config: "[transcript]\ndetail = \"full\"\ndiff_lines = 10\n",
         ..Start::default()
     });
     wait_for_text(&terminal, "four");

@@ -4347,11 +4347,13 @@ impl State {
     }
 
     /// What the screen decides about the look of the rows of the transcript.
-    pub(crate) fn face(&self, spinner_step: Option<usize>) -> transcript::Face {
+    pub(crate) fn face(&self, spinner_step: Option<usize>, now: Instant) -> transcript::Face<'_> {
         transcript::Face {
             icons: self.icon_form(),
             utc_offset: self.utc_offset,
             spinner_step,
+            now: Some(now),
+            band_diff: None,
         }
     }
 
@@ -5967,7 +5969,7 @@ impl State {
         };
         session.transcript.detail = next;
         session.transcript.item_detail.clear();
-        session.transcript.ungrouped.clear();
+        session.transcript.run_open.clear();
         transcript::reanchor_on_resize(session, viewport, opts);
         self.show_message(msg.to_owned());
     }
@@ -6038,7 +6040,10 @@ impl State {
                     &message_label,
                     width,
                     height,
-                    self.face(step),
+                    transcript::Face {
+                        band_diff: self.band_diff_call(),
+                        ..self.face(step, now)
+                    },
                 )
             }
             None => transcript::TranscriptFrame::default(),

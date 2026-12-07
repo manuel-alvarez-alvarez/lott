@@ -44,6 +44,8 @@ pub enum SpanRole {
     Gutter,
     /// The words of a tool row (`tool_text`).
     ToolText,
+    /// A run that waits for the user (`attention`).
+    Attention,
     SyntaxKeyword,
     SyntaxString,
     SyntaxComment,
@@ -252,6 +254,10 @@ pub struct TranscriptRow {
     /// The width of the text that the plane of the row covers. `0`: the
     /// width of the text of the row. A card covers the widest of its rows.
     pub plane_width: usize,
+    /// The bar in column 0 of the row, such as the bar of a run that waits for the user.
+    pub bar: Option<TranscriptSpan>,
+    /// The row is the run row of a run of tool calls.
+    pub run: bool,
 }
 
 impl TranscriptRow {
@@ -273,6 +279,8 @@ impl TranscriptRow {
             fact: Vec::new(),
             bare: false,
             plane_width: 0,
+            bar: None,
+            run: false,
         }
     }
 

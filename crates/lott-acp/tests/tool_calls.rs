@@ -21,9 +21,12 @@ impl Loop {
     fn new() -> Self {
         let mut machine = Machine::new("fake-agent");
         let start = machine.start();
+        // Full detail shows the tool row of each tool call under its run row.
+        let mut settings = lott_core::Settings::default();
+        settings.transcript.detail = lott_core::settings::Detail::Full;
         let mut this = Loop {
             machine,
-            state: State::default(),
+            state: State::new(settings, Vec::new()),
             lines: Vec::new(),
             clock: Instant::now(),
         };
@@ -103,13 +106,13 @@ fn loading() -> Loop {
 fn a_replayed_open_tool_call_is_stopped_with_no_duration_when_the_load_ends() {
     let mut run = loading();
     run.line(&tool_call_message("s1", "t1", "Work", "in_progress"));
-    assert_eq!(run.rows(), ["• Work  [●]"]);
+    assert_eq!(run.rows(), ["uses Work  [●]", "│ • Work  [●]"]);
 
     let id = run.id_of("session/load");
     run.wait(9);
     run.respond(id, json!({}));
 
-    assert_eq!(run.rows(), ["• Work  [◌]"]);
+    assert_eq!(run.rows(), ["used Work  [◌]", "│ • Work  [◌]"]);
 }
 
 // Scenario: tool-calls > Tool calls of a session that loads > Replay with a completed tool call
@@ -129,7 +132,7 @@ fn a_replayed_completed_tool_call_shows_a_check_and_no_duration() {
     let id = run.id_of("session/load");
     run.respond(id, json!({}));
 
-    assert_eq!(run.rows(), ["• Work  [✓]"]);
+    assert_eq!(run.rows(), ["used Work  [✓]", "│ • Work  [✓]"]);
 }
 
 /// The stop of one tool call or terminal, on the whole path of a v2 agent.

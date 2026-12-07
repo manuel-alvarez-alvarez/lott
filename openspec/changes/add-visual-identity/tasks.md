@@ -37,10 +37,10 @@ Requirements:
 
 ## 3. Tool runs
 
-- [ ] 3.1 Group the tool calls between two items that show a row into one run.
-- [ ] 3.2 Draw the run row: its words, its status, its duration, the waiting bar and the narrow form.
-- [ ] 3.3 Open and fold a run in the viewer and in full detail, with the tool rows behind the hairline.
-- [ ] 3.4 Show the failed content, the running output and the session line under the run row, and fold the diffs.
+- [x] 3.1 Group the tool calls between two items that show a row into one run.
+- [x] 3.2 Draw the run row: its words, its status, its duration, the waiting bar and the narrow form.
+- [x] 3.3 Open and fold a run in the viewer and in full detail, with the tool rows behind the hairline.
+- [x] 3.4 Show the failed content, the running output and the session line under the run row, and fold the diffs.
 
 Requirements:
 

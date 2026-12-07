@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Instant;
 
 use crate::icons::Icon;
 use crate::model::{
     ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
-    MessageKind, Note, NoteKind, Notice, ResourceBody, SessionId, SessionMark, SessionMessage,
-    Severity, ShellCommand, Terminal, TerminalId,
+    MessageKind, Note, NoteKind, Notice, ResourceBody, Session, SessionId, SessionMark,
+    SessionMessage, Severity, ShellCommand, Terminal, TerminalId, ToolCallId,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
@@ -21,7 +22,7 @@ use super::style::{
     RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
 };
 use super::syntax::{Language, highlight_code};
-use super::tool::{GroupRole, render_tool_call};
+use super::tool::{RunRole, render_tool_call};
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
 use crate::safety::{StyledSpan, TerminalStyle};
 
@@ -44,6 +45,8 @@ pub fn format_binary_size(bytes: u64) -> String {
 /// Per-item rendering inputs: the frame, the view of the item and its place in a group.
 #[derive(Clone, Copy)]
 pub(crate) struct ItemContext<'a> {
+    /// The session of the item: the timeline of a run, and its requests.
+    pub session: &'a Session,
     pub session_cwd: Option<&'a Path>,
     pub terminals: &'a HashMap<TerminalId, Terminal>,
     /// The title of a child session.
@@ -55,8 +58,12 @@ pub(crate) struct ItemContext<'a> {
     pub message_label: &'a dyn Fn(&SessionMessage) -> String,
     pub thoughts: Thoughts,
     pub detail: Detail,
-    /// The place of a tool call in a group of reads and searches.
-    pub role: GroupRole,
+    /// The place of a tool call in its run.
+    pub role: RunRole,
+    /// The tool call whose diff the band shows. Its rows show no diff line.
+    pub band_diff: Option<&'a ToolCallId>,
+    /// The time of the frame. A run that works shows the time since its start.
+    pub now: Option<Instant>,
     /// The item is a thought that still streams.
     pub thought_streams: bool,
     /// The agent dropped the item from its context.
@@ -135,11 +142,16 @@ fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
             },
             options,
         )),
-        Item::ToolCall(_) if matches!(ctx.role, GroupRole::Leader { .. }) => {
-            Some(gutter_icon(Icon::Run, SpanRole::Gutter, options))
-        }
-        Item::ToolCall(_)
-        | Item::Compaction(_)
+        Item::ToolCall(_) => match ctx.role {
+            RunRole::Lead { open: true, .. } => {
+                Some(gutter_icon(Icon::Open, SpanRole::Accent, options))
+            }
+            RunRole::Lead { open: false, .. } => {
+                Some(gutter_icon(Icon::Run, SpanRole::Gutter, options))
+            }
+            RunRole::Member { .. } | RunRole::Outside => None,
+        },
+        Item::Compaction(_)
         | Item::ShellCommand(_)
         | Item::Subagent(_)
         | Item::SessionMessage(_) => None,

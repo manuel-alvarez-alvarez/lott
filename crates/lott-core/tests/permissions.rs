@@ -1251,7 +1251,7 @@ fn an_interrupt_shows_cancelled_in_the_full_detail_of_the_tool_call() {
         .transcript_frame(80, 100)
         .rows
         .iter()
-        .map(|row| row.plain_text().trim().to_owned())
+        .map(|row| row.plain_text().trim_start_matches('│').trim().to_owned())
         .collect();
     assert!(
         rows.contains(&"Permission: cancelled".to_owned()),
@@ -1283,7 +1283,7 @@ fn a_v2_request_with_a_tool_call_records_the_outcome() {
         .transcript_frame(80, 100)
         .rows
         .iter()
-        .map(|row| row.plain_text().trim().to_owned())
+        .map(|row| row.plain_text().trim_start_matches('│').trim().to_owned())
         .collect();
     assert!(rows.contains(&"Permission: Yes".to_owned()), "{rows:?}");
 }
@@ -1389,4 +1389,84 @@ fn the_band_of_a_tool_call_with_no_diff_names_no_tool_call() {
     ));
     rig.ask_for("s1", "r1", "t1", yes_no());
     assert!(rig.state.band_diff_call().is_none());
+}
+
+/// The text of each row of the transcript of the visible session.
+fn transcript_rows(rig: &Rig) -> Vec<String> {
+    rig.state
+        .transcript_frame(80, 100)
+        .rows
+        .iter()
+        .map(|row| row.plain_text())
+        .collect()
+}
+
+// Scenario: permissions > Diff only in the band > Open run during a request
+#[test]
+fn the_transcript_shows_no_line_of_the_diff_that_the_band_shows() {
+    let mut rig = Rig::new();
+    rig.call(with_content(
+        "t1",
+        "Edit a.rs",
+        vec![diff_of("/work/a.rs", Some("old"), "one\ntwo\nthree")],
+    ));
+    // The user opens the run in the viewer, and the tool row shows the diff.
+    rig.key("f3", 10);
+    rig.key("enter", 20);
+    rig.key("esc", 30);
+    let rows = transcript_rows(&rig);
+    assert!(rows.iter().any(|row| row.contains("+ three")), "{rows:?}");
+    rig.ask_for("s1", "r1", "t1", yes_no());
+    let rows = transcript_rows(&rig);
+    for line in ["one", "two", "three", "old"] {
+        assert!(
+            !rows.iter().any(|row| row.contains(line)),
+            "the transcript shows `{line}`: {rows:?}"
+        );
+    }
+    // The tool row stays, and the counts of the diff stay with it.
+    assert!(rows.iter().any(|row| row.contains("Edit a.rs")), "{rows:?}");
+    // The request ends: the diff shows in the tool row again.
+    rig.key("1", 500);
+    let rows = transcript_rows(&rig);
+    assert!(rows.iter().any(|row| row.contains("+ three")), "{rows:?}");
+}
+
+// Scenario: permissions > Diff only in the band > Open run during a request
+#[test]
+fn the_transcript_shows_the_diff_of_a_tool_call_whose_band_shows_no_diff() {
+    let mut rig = Rig::new();
+    rig.call(with_content(
+        "t1",
+        "Edit a.rs",
+        vec![diff_of("/work/a.rs", Some("old"), "one\ntwo\nthree")],
+    ));
+    rig.call(with_content(
+        "t2",
+        "Prune",
+        vec![text_item("Delete 3 branches")],
+    ));
+    rig.key("f3", 10);
+    rig.key("enter", 20);
+    rig.key("esc", 30);
+    // The request is for the tool call with no diff: the diff of `t1` shows.
+    rig.ask_for("s1", "r1", "t2", yes_no());
+    let rows = transcript_rows(&rig);
+    assert!(rows.iter().any(|row| row.contains("+ three")), "{rows:?}");
+}
+
+// Scenario: permissions > Diff only in the band > Open run during a request
+#[test]
+fn the_full_detail_shows_no_line_of_the_diff_that_the_band_shows() {
+    let mut settings = Settings::default();
+    settings.transcript.detail = lott_core::settings::Detail::Full;
+    let mut rig = Rig::with(settings, 80, 24);
+    rig.call(with_content(
+        "t1",
+        "Edit a.rs",
+        vec![diff_of("/work/a.rs", Some("old"), "one\ntwo\nthree")],
+    ));
+    rig.ask_for("s1", "r1", "t1", yes_no());
+    let rows = transcript_rows(&rig);
+    assert!(!rows.iter().any(|row| row.contains("three")), "{rows:?}");
 }
