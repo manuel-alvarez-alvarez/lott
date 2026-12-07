@@ -13,6 +13,7 @@ pub mod composer;
 pub mod config_ui;
 pub mod diagnostics;
 mod editor;
+pub mod elicitation;
 mod key;
 mod keymap;
 pub mod look;
@@ -67,6 +68,7 @@ pub use config_ui::{
 };
 pub use diagnostics::{CopyRequest, ProtocolLog, WireItem, WireTap};
 pub use editor::{EditorOutcome, HostPort};
+pub use elicitation::{OpenOutcome, OpenRequest};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
 use model::{
@@ -153,6 +155,11 @@ pub enum Event {
     PromptResolved(Box<ResolvedPrompt>),
     /// News of a local `!` command.
     Shell(ShellEvent),
+    /// The system opener of a URL question ended or failed.
+    UrlOpen {
+        request: model::RequestId,
+        outcome: elicitation::OpenOutcome,
+    },
     /// A terminal login command child process ended.
     LoginCommand(LoginCommandOutcome),
     /// A mouse event of the terminal, at a cell. The terminal loop turns it
@@ -271,7 +278,13 @@ pub struct State {
     /// The requests of the connection that wait for the user.
     requests: Vec<PendingRequest>,
     /// The requests of the sessions in the order of their arrival.
-    arrivals: Vec<(SessionId, model::RequestId)>,
+    arrivals: Vec<(Option<SessionId>, model::RequestId)>,
+    /// The state of each question that the user can see.
+    questions: std::collections::HashMap<model::RequestId, elicitation::QuestionState>,
+    /// The URL that the host must open with the system opener.
+    open_request: Option<elicitation::OpenRequest>,
+    /// The URL questions that the user accepted and that wait for the agent.
+    browser_steps: Vec<(model::RequestId, Option<SessionId>)>,
     /// The permission dialog that shows.
     permission: permission::PermissionState,
     /// The events that `notifications` can tell the user about.
@@ -714,6 +727,7 @@ impl State {
                     self.scroll_permission(id);
                 }
             }
+            Event::Key(key) if self.question_key(key, now) => {}
             Event::Key(key) if !self.in_child_view() && self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) if self.mention_open() => {
@@ -845,6 +859,7 @@ impl State {
             Event::Paste(text) if self.review_input_open() => {
                 self.review_input_paste(&text, now);
             }
+            Event::Paste(text) if self.question_focused() => self.question_paste(&text),
             Event::Paste(text) => {
                 if self.focus() == Focus::Dialog(Dialog::Rename) {
                     self.rename_insert(&text);
@@ -872,6 +887,7 @@ impl State {
                 }
             }
             Event::Editor(outcome) => self.editor_done(outcome),
+            Event::UrlOpen { request, outcome } => self.url_opened(request, outcome),
             Event::Resize { columns, rows } => {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
@@ -1083,18 +1099,25 @@ impl State {
                 }
             }
             AgentEvent::Session(event) => {
-                let ended_request = matches!(
-                    &event,
+                let ended_request = match &event {
                     SessionEvent::Update {
                         session,
                         update: SessionUpdate::RequestEnded(id),
                         ..
-                    } if self.permission_request() == Some(id)
-                        && self
-                            .sessions
-                            .get(session)
-                            .is_some_and(|s| s.requests.iter().any(|r| r.id == *id))
-                );
+                    } if self.permission_request() == Some(id) => self
+                        .sessions
+                        .get(session)
+                        .and_then(|s| s.requests.iter().find(|r| r.id == *id))
+                        .map(|r| withdrawn_text(r)),
+                    _ => None,
+                };
+                let completed = match &event {
+                    SessionEvent::Update {
+                        update: SessionUpdate::QuestionComplete(id),
+                        ..
+                    } => Some(id.clone()),
+                    _ => None,
+                };
                 let arrived = match &event {
                     SessionEvent::Update {
                         session,
@@ -1160,8 +1183,11 @@ impl State {
                 };
                 self.sessions
                     .apply(event, self.clock(), &self.settings.transcript);
-                if ended_request {
-                    self.say(permission::WITHDRAWN.to_owned());
+                if let Some(text) = ended_request {
+                    self.say(text.to_owned());
+                }
+                if let Some(id) = completed {
+                    self.browser_step_done(&id);
                 }
                 if let Some((session, request)) = arrived
                     && self
@@ -1169,11 +1195,14 @@ impl State {
                         .get(&session)
                         .is_some_and(|s| s.requests.iter().any(|r| r.id == request.id))
                 {
-                    self.track_request(&session, &request.id);
-                    if matches!(request.kind, model::RequestKind::Permission { .. }) {
+                    self.track_request(Some(&session), &request.id);
+                    if matches!(&request.kind, model::RequestKind::Question(q) if elicitation::unshowable(q))
+                    {
+                        self.refuse_question(Some(session), &request);
+                    } else {
                         self.notifications.push(Notification {
                             event: settings::NotifyEvent::NeedsYou,
-                            session,
+                            session: Some(session),
                         });
                     }
                 }
@@ -1249,9 +1278,34 @@ impl State {
                 self.abilities = abilities;
                 self.auth_methods = auth_methods;
             }
-            AgentEvent::RequestWaiting(request) => self.requests.push(request),
-            AgentEvent::RequestEnded(id) => self.requests.retain(|request| request.id != id),
-            AgentEvent::QuestionComplete(id) => model::complete_question(&mut self.requests, &id),
+            AgentEvent::RequestWaiting(request) => {
+                if matches!(&request.kind, model::RequestKind::Question(q) if elicitation::unshowable(q))
+                {
+                    self.refuse_question(None, &request);
+                }
+                self.track_request(None, &request.id);
+                if !matches!(&request.kind, model::RequestKind::Question(q) if elicitation::unshowable(q))
+                {
+                    self.notifications.push(Notification {
+                        event: settings::NotifyEvent::NeedsYou,
+                        session: None,
+                    });
+                }
+                self.requests.push(request);
+            }
+            AgentEvent::RequestEnded(id) => {
+                if self.permission_request() == Some(&id)
+                    && let Some(request) = self.requests.iter().find(|r| r.id == id)
+                {
+                    let text = withdrawn_text(request);
+                    self.say(text.to_owned());
+                }
+                self.requests.retain(|request| request.id != id);
+            }
+            AgentEvent::QuestionComplete(id) => {
+                model::complete_question(&mut self.requests, &id);
+                self.browser_step_done(&id);
+            }
             AgentEvent::LoginNeeded { command, retry } => {
                 self.login_needed = true;
                 if retry {
@@ -4099,7 +4153,11 @@ impl State {
     /// The view that has the focus.
     pub fn focus(&self) -> Focus {
         match self.views.focus() {
+            Focus::Composer if self.permission.is_question() => Focus::Dialog(Dialog::Question),
             Focus::Composer if self.permission.is_shown() => Focus::Dialog(Dialog::Permission),
+            Focus::Overlay(_) if self.permission.is_connection_question() => {
+                Focus::Dialog(Dialog::Question)
+            }
             focus => focus,
         }
     }
@@ -5876,5 +5934,13 @@ fn retarget_session_command(command: ModelCommand, new_session: &SessionId) -> M
             value,
         },
         other => other,
+    }
+}
+
+/// The footer text for a request that the agent ended while it waited.
+fn withdrawn_text(request: &PendingRequest) -> &'static str {
+    match request.kind {
+        model::RequestKind::Question(_) => elicitation::WITHDRAWN,
+        model::RequestKind::Permission { .. } => permission::WITHDRAWN,
     }
 }

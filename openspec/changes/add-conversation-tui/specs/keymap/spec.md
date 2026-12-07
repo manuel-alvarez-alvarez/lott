@@ -294,6 +294,8 @@ In a text field of a form, `space`, `up` and `down` SHALL edit the text of the f
 | `form.toggle` | `space` | Change a yes or no field, or one entry of a choice field. |
 | `form.accept` | `enter` | Go to the next field, or press the button that has the focus. |
 | `form.cancel` | `esc` | Dismiss the form. |
+| `form.scroll_down` | `ctrl+d` | Scroll the message of a question down, when the message does not fit. |
+| `form.scroll_up` | `ctrl+u` | Scroll the message of a question up. |
 
 #### Scenario: Space in a text field
 - **WHEN** a text field of a form has the focus and the user presses `Space`

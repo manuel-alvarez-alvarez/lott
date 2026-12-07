@@ -109,3 +109,8 @@ harness = false
 [[test]]
 name = "terminal_features"
 harness = false
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "elicitation"
+harness = false

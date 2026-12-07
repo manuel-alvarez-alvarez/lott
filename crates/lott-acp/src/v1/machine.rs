@@ -9,15 +9,15 @@ use agent_client_protocol::ErrorCode;
 use lott_core::diagnostics::{Direction, EntryKind, IgnoreReason, ResponseOutcome, WireItem};
 use lott_core::model::{
     ChildState, CompactionStatus, CompactionUpdate, ConfigOption, ConfigValue, ContentBlock,
-    ContextUse, Cost, Field, LocalId, MessageKind, Notice, PendingRequest, Plan, PromptContent,
-    PromptId, Question, QuestionMode, ReportedState, RequestId, RequestKind, SelectValue,
-    SessionEvent, SessionId, SessionMessageUpdate, SessionUpdate, StateReport, StopReason,
-    SubagentUpdate, TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId, ToolCallUpdate,
-    ToolContent, TurnError, timeline_prompt_content,
+    ContextUse, Cost, Field, LocalId, MessageKind, Note, NoteKind, Notice, PendingRequest, Plan,
+    PromptContent, PromptId, Question, QuestionMode, ReportedState, RequestId, RequestKind,
+    SelectValue, SessionEvent, SessionId, SessionMessageUpdate, SessionUpdate, StateReport,
+    StopReason, SubagentUpdate, TerminalExit, TerminalId, TerminalUpdate, TokenUse, ToolCallId,
+    ToolCallUpdate, ToolContent, TurnError, timeline_prompt_content,
 };
 use lott_core::{
     Abilities, AgentEvent, AuthKind, AuthMethod, HandshakeInfo, ModelCommand, OptionValue,
-    StoredSession,
+    QuestionAnswer, StoredSession,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +60,9 @@ pub struct Machine {
     sessions: HashMap<SessionId, Known>,
     /// The requests of the agent that wait for the user, in their order.
     waiting: Vec<Waiting>,
+    /// The URL questions that the user accepted and that the agent did not
+    /// complete: the elicitation ID, the request and the session.
+    accepted: Vec<(String, RequestId, Option<SessionId>)>,
     out: Vec<Output>,
     /// The wire items recorded since the last [`Machine::take_wire`] call.
     wire: Vec<WireItem>,
@@ -225,6 +228,7 @@ impl Machine {
             auth_methods: Vec::new(),
             sessions: HashMap::new(),
             waiting: Vec::new(),
+            accepted: Vec::new(),
             out: Vec::new(),
             wire: Vec::new(),
             flawed: false,
@@ -1395,6 +1399,18 @@ impl Machine {
                 }) else {
                     return;
                 };
+                if matches!(answer, QuestionAnswer::AcceptUrl)
+                    && let WaitingKind::Question {
+                        elicitation: Some(elicitation),
+                    } = &self.waiting[index].kind
+                {
+                    let waiting = &self.waiting[index];
+                    self.accepted.push((
+                        elicitation.clone(),
+                        waiting.id.clone(),
+                        waiting.session.clone(),
+                    ));
+                }
                 self.answer(index, write::answer(&answer));
             }
             ModelCommand::Authenticate { method } => {
@@ -1800,7 +1816,22 @@ impl Machine {
                 };
                 (mode, Some(elicitation_id))
             }
-            _ => return Err(invalid),
+            other => {
+                let text = lott_core::safe_text(&format!(
+                    "The agent asked a question in the unknown mode {other}"
+                ));
+                match &session {
+                    Some(session) if self.sessions.contains_key(session) => self.update(
+                        session,
+                        SessionUpdate::Note(Note {
+                            kind: NoteKind::Warning,
+                            text,
+                        }),
+                    ),
+                    _ => self.event(AgentEvent::Message(text)),
+                }
+                return Err(invalid);
+            }
         };
         if let Some(session) = &session
             && !self.sessions.contains_key(session)
@@ -1845,12 +1876,19 @@ impl Machine {
                 let Some(elicitation) = params.and_then(|p| string(p, "elicitationId")) else {
                     return Some(IgnoreReason::Malformed);
                 };
-                let Some(waiting) = self.waiting.iter().find(|w| {
+                let waiting = self.waiting.iter().find(|w| {
                     matches!(&w.kind, WaitingKind::Question { elicitation: Some(e) } if *e == elicitation)
-                }) else {
-                    return Some(IgnoreReason::UnknownRequest);
+                });
+                let (id, session) = match waiting {
+                    Some(waiting) => (waiting.id.clone(), waiting.session.clone()),
+                    None => {
+                        let Some(at) = self.accepted.iter().position(|a| a.0 == elicitation) else {
+                            return Some(IgnoreReason::UnknownRequest);
+                        };
+                        let (_, id, session) = self.accepted.remove(at);
+                        (id, session)
+                    }
                 };
-                let (id, session) = (waiting.id.clone(), waiting.session.clone());
                 match session {
                     Some(session) => self.update(&session, SessionUpdate::QuestionComplete(id)),
                     None => self.event(AgentEvent::QuestionComplete(id)),

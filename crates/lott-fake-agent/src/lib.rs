@@ -388,6 +388,70 @@ impl Script {
         })
     }
 
+    /// Send an `elicitation/create` request with the ID `id`. `params` has the
+    /// mode and the message, and the session when the question has one.
+    #[must_use]
+    pub fn request_question(self, id: impl Into<Value>, params: Value) -> Self {
+        self.then(Step::Write {
+            line: request(id, "elicitation/create", params),
+        })
+    }
+
+    /// Send a form question for `session` with `schema` as its `requestedSchema`.
+    #[must_use]
+    pub fn request_form(
+        self,
+        id: impl Into<Value>,
+        session: &str,
+        message: &str,
+        schema: Value,
+    ) -> Self {
+        self.request_question(
+            id,
+            json!({
+                "sessionId": session,
+                "mode": "form",
+                "message": message,
+                "requestedSchema": schema,
+            }),
+        )
+    }
+
+    /// Send a URL question for `session`. `session` `None` makes a question of
+    /// the connection, which needs the JSON-RPC ID `id` as its `requestId`.
+    #[must_use]
+    pub fn request_url(
+        self,
+        id: u64,
+        session: Option<&str>,
+        message: &str,
+        elicitation_id: &str,
+        url: &str,
+    ) -> Self {
+        let mut params = json!({
+            "mode": "url",
+            "message": message,
+            "elicitationId": elicitation_id,
+            "url": url,
+        });
+        match session {
+            Some(session) => params["sessionId"] = json!(session),
+            None => params["requestId"] = json!(id),
+        }
+        self.request_question(id, params)
+    }
+
+    /// Send `elicitation/complete` for the URL question `elicitation_id`.
+    #[must_use]
+    pub fn complete_question(self, elicitation_id: &str) -> Self {
+        self.then(Step::Write {
+            line: notification(
+                "elicitation/complete",
+                json!({ "elicitationId": elicitation_id }),
+            ),
+        })
+    }
+
     /// Send `$/cancel_request` for the request of the agent with the ID `id`.
     #[must_use]
     pub fn cancel_request(self, id: impl Into<Value>) -> Self {

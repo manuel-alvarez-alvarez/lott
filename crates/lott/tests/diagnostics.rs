@@ -616,29 +616,18 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
 
     let state = Arc::new(Mutex::new(State::default()));
     let s = Arc::clone(&state);
-    let cmd = AgentCommand {
-        program: fixture.agent().into_os_string(),
-        args: Vec::new(),
-        ..AgentCommand::default()
-    };
-    // `Acp` inherits the test process env; pass the script path via a tiny wrapper script.
-    let wrapper = fixture.path("run-agent.sh");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nexport {SCRIPT_VARIABLE}='{}'\nexec '{}'\n",
-            fixture.path("script.json").display(),
-            cmd.program.to_string_lossy()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-
+    // The agent gets the script path through the environment entries of the
+    // command. A script file that the test writes and runs at once can fail
+    // with "Text file busy", when another test thread forks in between.
     let link = acp.connect(
         AgentCommand {
-            program: wrapper.into_os_string(),
+            program: fixture.agent().into_os_string(),
             args: Vec::new(),
-            ..AgentCommand::default()
+            env: [(
+                SCRIPT_VARIABLE.to_owned(),
+                fixture.path("script.json").display().to_string(),
+            )]
+            .into(),
         },
         Box::new(move |event| s.lock().unwrap().update(Event::Agent(event))),
     );

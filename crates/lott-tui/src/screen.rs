@@ -5,10 +5,9 @@ use lott_core::auth;
 use lott_core::composer;
 use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
-use lott_core::model::{QuestionMode, RequestKind};
 use lott_core::safety::{
-    DisplayOptions, clean_multiline_with, clean_url, display_width, truncate_start_ellipsis,
-    truncate_to_width, truncate_to_width_ellipsis, wrap_to_width,
+    DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
+    truncate_to_width_ellipsis,
 };
 use lott_core::session_list;
 use lott_core::shell::{Dialog, Focus, Overlay};
@@ -107,11 +106,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
         .collect();
     frame.render_widget(Text::from(rows), regions.live);
 
-    let permission = if state.views().overlay().is_none() {
-        state.permission_layout()
-    } else {
-        None
-    };
+    let permission = state.permission_layout();
     let dialog_shown = state.views().overlay().is_none()
         && (state.views().dialog().is_some() || permission.is_some());
     if state.permission_aside() {
@@ -186,9 +181,6 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
                 draw_queue(state, &queue, inner, frame);
             } else if let Some(login) = state.login_view() {
                 draw_login(state, &login, inner, frame);
-                if login.waiting.is_some() {
-                    draw_login_question(state, regions, frame);
-                }
             }
         }
     }
@@ -1304,53 +1296,6 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
     frame.render_widget(Text::from(visible), body_area);
 }
 
-/// Draw a pending connection question above the login view while waiting for `authenticate`.
-fn draw_login_question(state: &State, regions: Regions, frame: &mut Frame) {
-    let pal = Palette::of(state);
-    let Some(question) = state.requests().iter().find_map(|req| match &req.kind {
-        RequestKind::Question(q) => Some(q.as_ref()),
-        RequestKind::Permission { .. } => None,
-    }) else {
-        return;
-    };
-    let options = display_options(state);
-    let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let cleaned_message = clean_multiline_with(
-        &question.message,
-        lott_core::safety::TextPlace::Plain,
-        options,
-    );
-    for part in cleaned_message.split('\n') {
-        for wrapped in wrap_to_width(part, inner_width) {
-            lines.push(Line::from(wrapped));
-        }
-    }
-    if let QuestionMode::Url { url, .. } = &question.mode {
-        let safe_url = clean_url(url);
-        for wrapped in wrap_to_width(&safe_url, inner_width) {
-            lines.push(Line::from(wrapped));
-        }
-    }
-    let height = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2);
-    let area = regions.dialog(height);
-    if area.height < 3 || area.width < 3 {
-        return;
-    }
-    let title = format!("Question from {}", state.agent_name());
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-            Block::bordered()
-                .border_style(pal.text(Role::BorderFocus))
-                .title(Line::styled(title, pal.text(Role::Accent))),
-        ),
-        area,
-    );
-}
-
 /// Draw the protocol log overlay across the full overlay width (so narrow 40-col
 /// rows keep all 40 columns without side borders).
 fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
@@ -1465,6 +1410,7 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
         ),
         // The permission dialog has its own rows.
         Dialog::Permission => ("Permission", Vec::new()),
+        Dialog::Question => ("Question", Vec::new()),
         Dialog::LoginCommand => ("Run this command to log in?", Vec::new()),
         Dialog::Logout => (
             "Log out",

@@ -894,6 +894,22 @@ pub(super) static ACTIONS: &[Action] = &[
         defaults: &[(Form, &["esc"])],
     },
     Action {
+        id: "form.scroll_down",
+        description: "Scroll the message of a question down",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Form, &["ctrl+d"])],
+    },
+    Action {
+        id: "form.scroll_up",
+        description: "Scroll the message of a question up",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Form, &["ctrl+u"])],
+    },
+    Action {
         id: "view.down",
         description: "Move the item cursor down",
         slash: None,

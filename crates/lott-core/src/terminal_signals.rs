@@ -38,7 +38,7 @@ impl ProgramState {
 /// The requests that the notification code has seen.
 #[derive(Debug, Default)]
 pub(crate) struct Watch {
-    requests: HashSet<(SessionId, crate::model::RequestId)>,
+    requests: HashSet<(Option<SessionId>, crate::model::RequestId)>,
 }
 
 impl State {
@@ -83,9 +83,20 @@ impl State {
         let mut opened = Vec::new();
         for session in self.sessions.live() {
             for request in &session.requests {
-                let key = (session.id.clone(), request.id.clone());
+                let key = (Some(session.id.clone()), request.id.clone());
                 if !self.watch.requests.contains(&key) {
                     opened.push(session_title(session, self.display_options()));
+                }
+                now.insert(key);
+            }
+        }
+        for request in &self.requests {
+            let key = (None, request.id.clone());
+            let unshowable = matches!(&request.kind,
+                crate::model::RequestKind::Question(q) if crate::elicitation::unshowable(q));
+            if !unshowable {
+                if !self.watch.requests.contains(&key) {
+                    opened.push(self.agent_name().to_owned());
                 }
                 now.insert(key);
             }

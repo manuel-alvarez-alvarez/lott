@@ -104,6 +104,8 @@ pub enum Dialog {
     /// A permission request of `permissions`. The state of the request
     /// holds its rows.
     Permission,
+    /// A question of `elicitation`. The state of the question holds its rows.
+    Question,
 }
 
 impl Dialog {
@@ -119,6 +121,7 @@ impl Dialog {
             // The input has the `edit` actions of the composer.
             Dialog::Rename => Context::Composer,
             Dialog::Permission => Context::Dialog,
+            Dialog::Question => Context::Form,
         }
     }
 

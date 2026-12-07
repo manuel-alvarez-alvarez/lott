@@ -122,6 +122,12 @@ impl lott_tui::Host for ProcessHost {
         self.shell.start(id, command, directory, emit);
     }
 
+    fn open_url(&self, url: &str, emit: Box<dyn FnOnce(lott_core::OpenOutcome) + Send>) {
+        let env = self.env.clone();
+        let url = url.to_owned();
+        thread::spawn(move || emit(lott_host::open_url(&env, &url)));
+    }
+
     fn interrupt_shell(&self, id: u64) {
         self.shell.interrupt(id);
     }

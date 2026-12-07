@@ -997,8 +997,9 @@ fn the_program_status_follows_the_state() {
         ..Start::default()
     });
     wait_for_output(&terminal, &program_status("state=idle"));
-    terminal.press(b"go");
-    terminal.press(ENTER);
+    // The status is idle from the start. Send the prompt when the session
+    // has its title, so that the prompt has a session to go to.
+    send_prompt_without_wait(&mut terminal, "Port race · lott");
     wait_for_output(&terminal, &program_status("state=working"));
     fixture.touch_go();
     wait_for_output(&terminal, &program_status("state=blocked:kind=permission"));

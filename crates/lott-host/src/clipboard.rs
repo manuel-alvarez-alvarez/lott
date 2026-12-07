@@ -87,7 +87,7 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
 }
 
-fn find_in_path(env: &Environment, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(env: &Environment, name: &str) -> Option<PathBuf> {
     let path_var = env.get("PATH")?;
     for dir in std::env::split_paths(path_var) {
         let candidate = dir.join(name);

@@ -36,14 +36,17 @@ const NO_OPTION: &str = "The agent gave no option";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub event: crate::settings::NotifyEvent,
-    pub session: SessionId,
+    /// The session of the request. A question of the connection has none.
+    pub session: Option<SessionId>,
 }
 
 /// The dialog that shows now.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PermissionState {
     /// The session and the ID of the request that the dialog shows.
-    shown: Option<(SessionId, RequestId)>,
+    shown: Option<(Option<SessionId>, RequestId)>,
+    /// The shown request is a question.
+    question: bool,
     /// The time when the dialog showed. The key guard counts from it.
     since: Option<Instant>,
     selected: usize,
@@ -56,6 +59,16 @@ impl PermissionState {
     /// Whether a dialog shows.
     pub(crate) fn is_shown(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// Whether the dialog shows a question.
+    pub(crate) fn is_question(&self) -> bool {
+        self.shown.is_some() && self.question
+    }
+
+    /// Whether the dialog shows a question of the connection.
+    pub(crate) fn is_connection_question(&self) -> bool {
+        self.is_question() && self.shown.as_ref().is_some_and(|(s, _)| s.is_none())
     }
 }
 
@@ -76,6 +89,33 @@ pub struct PermissionLayout {
 }
 
 impl PermissionLayout {
+    /// Set the scroll limits of a layout that the question dialog scrolls.
+    pub(crate) fn set_scroll(&mut self, max_scroll: usize, viewport: usize) {
+        self.max_scroll = max_scroll;
+        self.viewport = viewport;
+    }
+
+    /// The most that the dialog can scroll.
+    pub(crate) fn max_scroll(&self) -> usize {
+        self.max_scroll
+    }
+
+    /// The rows that the scrolling region shows.
+    pub(crate) fn viewport(&self) -> usize {
+        self.viewport
+    }
+
+    /// A layout of rows with no option and no scroll.
+    pub(crate) fn of_rows(rows: Vec<TranscriptRow>) -> Self {
+        PermissionLayout {
+            rows,
+            full: false,
+            max_scroll: 0,
+            viewport: 0,
+            options: Vec::new(),
+        }
+    }
+
     /// The plain text of each row.
     pub fn lines(&self) -> Vec<String> {
         self.rows.iter().map(TranscriptRow::plain_text).collect()
@@ -109,34 +149,50 @@ impl State {
         false
     }
 
-    /// The requests that wait for the view on the main screen, oldest first.
-    fn permission_queue(&self) -> Vec<(SessionId, PendingRequest)> {
+    /// The requests that wait for the view on the main screen and the
+    /// questions of the connection, oldest first. A question that `lott`
+    /// cannot show is not in the queue.
+    pub(crate) fn permission_queue(&self) -> Vec<(Option<SessionId>, PendingRequest)> {
         self.arrivals
             .iter()
-            .filter(|(session, _)| self.permission_in_view(session))
+            .filter(|(session, _)| session.as_ref().is_none_or(|s| self.permission_in_view(s)))
             .filter_map(|(session, id)| {
-                let request = self
-                    .sessions
-                    .get(session)?
-                    .requests
-                    .iter()
-                    .find(|request| request.id == *id)?;
+                let request = match session {
+                    Some(session) => self
+                        .sessions
+                        .get(session)?
+                        .requests
+                        .iter()
+                        .find(|request| request.id == *id)?,
+                    None => self.requests.iter().find(|request| request.id == *id)?,
+                };
+                if matches!(&request.kind, RequestKind::Question(q) if crate::elicitation::unshowable(q))
+                {
+                    return None;
+                }
                 Some((session.clone(), request.clone()))
             })
             .collect()
     }
 
-    /// The oldest permission request of the view.
-    fn permission_head(&self) -> Option<(SessionId, PendingRequest)> {
+    /// The oldest request of a session of the view.
+    fn permission_head(&self) -> Option<(Option<SessionId>, PendingRequest)> {
         self.permission_queue()
             .into_iter()
-            .find(|(_, request)| matches!(request.kind, RequestKind::Permission { .. }))
+            .find(|(session, _)| session.is_some())
     }
 
-    /// Note a request of a session that the state applies now.
-    pub(crate) fn track_request(&mut self, session: &SessionId, id: &RequestId) {
+    /// The oldest question of the connection.
+    fn connection_head(&self) -> Option<(Option<SessionId>, PendingRequest)> {
+        self.permission_queue()
+            .into_iter()
+            .find(|(session, _)| session.is_none())
+    }
+
+    /// Note a request that the state applies now.
+    pub(crate) fn track_request(&mut self, session: Option<&SessionId>, id: &RequestId) {
         if !self.arrivals.iter().any(|(_, known)| known == id) {
-            self.arrivals.push((session.clone(), id.clone()));
+            self.arrivals.push((session.cloned(), id.clone()));
         }
     }
 
@@ -144,32 +200,54 @@ impl State {
     /// request, or shows again, starts its key guard.
     pub(crate) fn sync_permission(&mut self, now: Instant) {
         let sessions = &self.sessions;
-        self.arrivals.retain(|(session, id)| {
-            sessions
+        let connection = &self.requests;
+        self.arrivals.retain(|(session, id)| match session {
+            Some(session) => sessions
                 .get(session)
-                .is_some_and(|s| s.requests.iter().any(|request| request.id == *id))
+                .is_some_and(|s| s.requests.iter().any(|request| request.id == *id)),
+            None => connection.iter().any(|request| request.id == *id),
         });
         let free = self.views.overlay().is_none() && self.views.dialog().is_none();
-        let next = if free { self.permission_head() } else { None };
+        // A question of the connection shows over each view, but not over a dialog.
+        let next = if self.views.dialog().is_some() {
+            None
+        } else if free {
+            self.permission_queue().into_iter().next()
+        } else {
+            self.connection_head()
+        };
         let next = next.map(|(session, request)| (session, request.id));
         if next != self.permission.shown {
+            let question = next
+                .as_ref()
+                .and_then(|(_, id)| {
+                    self.permission_queue()
+                        .into_iter()
+                        .find(|(_, r)| r.id == *id)
+                })
+                .is_some_and(|(_, r)| matches!(r.kind, RequestKind::Question(_)));
             self.permission = PermissionState {
                 shown: next,
+                question,
                 since: Some(now),
                 ..PermissionState::default()
             };
         }
+        self.sync_questions();
     }
 
-    /// The request that the dialog shows.
-    fn shown_request(&self) -> Option<(SessionId, PendingRequest)> {
+    /// The request that the dialog shows, and its session.
+    pub(crate) fn shown_request(&self) -> Option<(Option<SessionId>, PendingRequest)> {
         let (session, id) = self.permission.shown.as_ref()?;
-        let request = self
-            .sessions
-            .get(session)?
-            .requests
-            .iter()
-            .find(|request| request.id == *id)?;
+        let request = match session {
+            Some(session) => self
+                .sessions
+                .get(session)?
+                .requests
+                .iter()
+                .find(|request| request.id == *id)?,
+            None => self.requests.iter().find(|request| request.id == *id)?,
+        };
         Some((session.clone(), request.clone()))
     }
 
@@ -214,7 +292,7 @@ impl State {
     }
 
     /// The key guard is over at `now`.
-    fn permission_guard_over(&self, now: Instant) -> bool {
+    pub(crate) fn permission_guard_over(&self, now: Instant) -> bool {
         self.permission
             .since
             .is_none_or(|since| now.saturating_duration_since(since) >= KEY_GUARD)
@@ -223,6 +301,10 @@ impl State {
     /// The layout of the dialog, or `None` when no dialog shows.
     pub fn permission_layout(&self) -> Option<PermissionLayout> {
         let (session_id, request) = self.shown_request()?;
+        if let RequestKind::Question(question) = &request.kind {
+            return self.question_layout(session_id.as_ref(), &request, question);
+        }
+        let session_id = session_id?;
         let session = self.sessions.get(&session_id)?;
         let RequestKind::Permission {
             tool_call,
@@ -459,7 +541,7 @@ impl State {
         if self.focus() != Focus::Dialog(Dialog::Permission) {
             return false;
         }
-        let Some((session, request)) = self.shown_request() else {
+        let Some((Some(session), request)) = self.shown_request() else {
             return false;
         };
         let RequestKind::Permission { options, .. } = &request.kind else {
@@ -520,7 +602,7 @@ impl State {
         if self.focus() != Focus::Dialog(Dialog::Permission) || !self.permission_guard_over(now) {
             return;
         }
-        let Some((session, request)) = self.shown_request() else {
+        let Some((Some(session), request)) = self.shown_request() else {
             return;
         };
         self.permission.selected = index;

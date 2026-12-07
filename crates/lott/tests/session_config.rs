@@ -157,6 +157,13 @@ fn mode_option(id: &str, current: &str) -> Value {
     })
 }
 
+/// The option `approval` with the value `plan`, named `Plan mode`.
+fn renamed_plan() -> Value {
+    let mut option = mode_option("approval", "plan");
+    option["options"][1]["name"] = json!("Plan mode");
+    option
+}
+
 fn thought_option(current: &str) -> Value {
     json!({
         "id": "effort",
@@ -231,7 +238,7 @@ fn legacy_modes_use_set_mode_until_config_options_arrive() {
             )
             .read_and_respond(Some("requests.jsonl".into()), json!({}))
             .then(Step::Write {
-                line: config_option_update("s1", json!([mode_option("approval", "plan")])),
+                line: config_option_update("s1", json!([renamed_plan()])),
             })
             .read_and_respond(
                 Some("requests.jsonl".into()),
@@ -250,6 +257,9 @@ fn legacy_modes_use_set_mode_until_config_options_arrive() {
         json!({ "sessionId": "s1", "modeId": "plan" })
     );
     wait_for_text(&terminal, "Plan");
+    // The new name shows only after the update is applied: the key must not
+    // come earlier, or `lott` still has the legacy modes.
+    wait_for_text(&terminal, "Plan mode");
 
     // After config_option_update arrives, Shift+Tab sends session/set_config_option.
     terminal.press(b"\x1b[Z");

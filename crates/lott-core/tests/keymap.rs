@@ -225,6 +225,8 @@ const FORM: &[Row] = &[
     ("form.toggle", &["space"]),
     ("form.accept", &["enter"]),
     ("form.cancel", &["esc"]),
+    ("form.scroll_down", &["ctrl+d"]),
+    ("form.scroll_up", &["ctrl+u"]),
 ];
 
 const VIEWER: &[Row] = &[

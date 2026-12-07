@@ -15,6 +15,7 @@ mod http;
 mod index;
 mod install;
 mod log;
+mod opener;
 mod parse;
 mod registry;
 mod registry_index;
@@ -106,4 +107,5 @@ impl HostPort for Host {
     }
 }
 pub use log::{LogFile, SharedLogFile, resolve_log_path};
+pub use opener::{OPEN_WAIT, open_url, opener_name};
 pub use shell::{DEFAULT_SHELL, ShellRunner};

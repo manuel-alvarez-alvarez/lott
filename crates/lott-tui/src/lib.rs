@@ -36,8 +36,8 @@ use lott_core::theme::ThemeFile;
 use lott_core::{
     AgentCommand, AgentLink, AgentPort, CatalogPort, ClipboardImageOutcome, Event, Exit, HostPort,
     IndexEvent, IndexRequest, InstallHandle, LoginCommandOutcome, LoginCommandRequest,
-    MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome, ResolvedPrompt,
-    Settings, ShellEvent, ShellRequest, Signal, State,
+    MentionResolution, MentionTarget, ModelCommand, Note, OpenOutcome, PastedPathOutcome,
+    ResolvedPrompt, Settings, ShellEvent, ShellRequest, Signal, State,
 };
 use lott_core::{EditorOutcome, ExportRequest, MouseEvent, MouseKind, StatusContext};
 use ratatui::Terminal;
@@ -145,6 +145,14 @@ pub trait Host: HostPort {
             id,
             error: "No shell".to_owned(),
         });
+    }
+
+    /// Open `url` with the system opener, with no shell, no terminal input
+    /// and no terminal output. Report through `emit` when the opener starts
+    /// and does not fail in 2 seconds, or when it fails. The default host has
+    /// no opener.
+    fn open_url(&self, _url: &str, emit: Box<dyn FnOnce(OpenOutcome) + Send>) {
+        emit(OpenOutcome::Failed);
     }
 
     /// Send `SIGINT` to the process group of the command `id`.
@@ -526,6 +534,16 @@ fn drive(
                 request,
                 Box::new(move |event| {
                     let _ = tx.send(Ok(Some(Event::Index(event))));
+                }),
+            );
+        }
+        if let Some(open) = state.take_open_request() {
+            let tx = connection.sender.clone();
+            let request = open.request;
+            host.open_url(
+                &open.url,
+                Box::new(move |outcome| {
+                    let _ = tx.send(Ok(Some(Event::UrlOpen { request, outcome })));
                 }),
             );
         }

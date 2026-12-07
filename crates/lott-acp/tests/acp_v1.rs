@@ -15,10 +15,10 @@ use lott_acp::Acp;
 use lott_acp::v1::{Machine, Output};
 use lott_core::model::{
     Activity, Choice, CompactionStatus, ConfigValue, ContentBlock, ContextUse, Cost, EntryStatus,
-    FieldKind, FormSchema, Item, ItemKey, LocalId, Message, MessageKind, OptionKind,
-    PendingRequest, Plan, Priority, PromptId, QuestionMode, RequestId, RequestKind, ResourceBody,
-    Session, SessionEvent, SessionUpdate, Severity, StopReason, ToolCall, ToolContent, ToolKind,
-    ToolStatus, TurnError,
+    FieldKind, FormSchema, Item, ItemKey, LocalId, Message, MessageKind, Note, NoteKind,
+    OptionKind, PendingRequest, Plan, Priority, PromptId, QuestionMode, RequestId, RequestKind,
+    ResourceBody, Session, SessionEvent, SessionUpdate, Severity, StopReason, ToolCall,
+    ToolContent, ToolKind, ToolStatus, TurnError,
 };
 use lott_core::{
     AgentCommand, AgentEvent, AgentLink, AgentPort, AuthKind, Event, FormValue, ModelCommand,
@@ -97,6 +97,11 @@ fn main() -> ExitCode {
         a_request_for_an_unknown_session_gets_not_found,
         the_agent_withdraws_a_permission_request,
         a_late_withdrawal_sends_nothing,
+        a_choice_list_with_no_entry_takes_the_keys_without_a_crash,
+        an_unknown_mode_writes_a_warning_note,
+        an_interrupt_cancels_a_waiting_question,
+        a_cancel_after_the_answer_of_a_question_sends_nothing,
+        the_completion_of_an_accepted_url_question_reaches_the_session,
         an_extension_notification_sends_nothing,
         each_session_update_has_its_model_effect,
         an_update_applies_after_the_turn,
@@ -1499,6 +1504,107 @@ fn a_late_withdrawal_sends_nothing() {
     harness.line(&withdrawal);
     assert_eq!(harness.lines.len(), lines);
     assert_eq!(harness.ignored, [withdrawal]);
+}
+
+// Scenario: elicitation > Unknown mode > Mode that lott does not know
+fn an_unknown_mode_writes_a_warning_note() {
+    let mut harness = Harness::session(json!({}));
+    let params = json!({ "sessionId": "s1", "mode": "voice", "message": "Speak" });
+    harness.line(&request(9, "elicitation/create", params));
+    assert_eq!(harness.response(9)["error"]["code"], -32602);
+    assert!(harness.get("s1").requests.is_empty());
+    let notes: Vec<&Note> = harness
+        .get("s1")
+        .timeline
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Note(note) => Some(note),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, NoteKind::Warning);
+    assert_eq!(
+        notes[0].text,
+        "The agent asked a question in the unknown mode voice"
+    );
+}
+
+// Scenario: elicitation > Question that ends without the user > Interrupt with a question that waits
+fn an_interrupt_cancels_a_waiting_question() {
+    let mut harness = Harness::session(json!({}));
+    harness.prompt(1);
+    ask_permission(&mut harness, 5, "s1");
+    form_question(&mut harness, 6, "s1");
+    harness.command(ModelCommand::Interrupt("s1".into()));
+    assert_eq!(harness.response(6)["result"], json!({ "action": "cancel" }));
+    assert!(harness.get("s1").requests.is_empty());
+}
+
+// Scenario: elicitation > No answer without the user > Cancel after the answer
+fn a_cancel_after_the_answer_of_a_question_sends_nothing() {
+    let mut harness = Harness::session(json!({}));
+    form_question(&mut harness, 9, "s1");
+    harness.command(ModelCommand::AnswerQuestion {
+        request: request_id(9),
+        answer: QuestionAnswer::Form(vec![("name".into(), FormValue::Text("Ada".into()))]),
+    });
+    let (lines, events) = (harness.lines.len(), harness.events.len());
+    harness.line(&notification("$/cancel_request", json!({ "requestId": 9 })));
+    assert_eq!(harness.lines.len(), lines);
+    assert_eq!(harness.events.len(), events);
+    assert_eq!(harness.responses(9).len(), 1);
+}
+
+// Scenario: elicitation > Browser step > Browser step ends
+fn the_completion_of_an_accepted_url_question_reaches_the_session() {
+    let mut harness = Harness::session(json!({}));
+    let params = json!({
+        "sessionId": "s1", "mode": "url", "message": "Log in",
+        "elicitationId": "e1", "url": "https://example.com/login",
+    });
+    harness.line(&request(6, "elicitation/create", params));
+    harness.command(ModelCommand::AnswerQuestion {
+        request: request_id(6),
+        answer: QuestionAnswer::AcceptUrl,
+    });
+    assert_eq!(harness.response(6)["result"], json!({ "action": "accept" }));
+    let mark = harness.events.len();
+    harness.line(&notification(
+        "elicitation/complete",
+        json!({ "elicitationId": "e1" }),
+    ));
+    assert!(matches!(
+        harness.updates_since(mark)[..],
+        [SessionUpdate::QuestionComplete(_)]
+    ));
+    // A second completion changes nothing.
+    let events = harness.events.len();
+    harness.line(&notification(
+        "elicitation/complete",
+        json!({ "elicitationId": "e1" }),
+    ));
+    assert_eq!(harness.events.len(), events);
+}
+
+fn a_choice_list_with_no_entry_takes_the_keys_without_a_crash() {
+    let mut harness = Harness::session(json!({}));
+    let params = json!({
+        "sessionId": "s1", "mode": "form", "message": "Pick",
+        "requestedSchema": { "type": "object", "properties": {
+            "pick": { "type": "string", "enum": [] },
+            "many": { "type": "array", "items": { "type": "string", "enum": [] } },
+        } },
+    });
+    harness.line(&request(9, "elicitation/create", params));
+    assert!(harness.state.permission_layout().is_some());
+    for key in ["space", "down", "space", "up", "space", "tab"] {
+        harness
+            .state
+            .update(Event::Key(lott_core::Key::parse(key).unwrap()));
+    }
+    assert!(harness.state.permission_layout().is_some());
 }
 
 // Unknown notifications
