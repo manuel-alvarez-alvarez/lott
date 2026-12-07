@@ -414,7 +414,7 @@ fn failed_block(block: &ContentBlock, options: RenderOptions) -> Vec<TranscriptR
 }
 
 /// The lines of the output of a display terminal.
-fn output_lines(terminal: &Terminal) -> Vec<String> {
+pub(super) fn output_lines(terminal: &Terminal) -> Vec<String> {
     if terminal.output.is_empty() {
         return Vec::new();
     }

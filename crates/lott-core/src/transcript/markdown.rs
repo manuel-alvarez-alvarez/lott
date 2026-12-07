@@ -499,6 +499,26 @@ fn parse_blocks(text: &str) -> Vec<Block> {
     blocks
 }
 
+/// The code blocks of Markdown `text`, as the display reads them: the label and the code
+/// of each fenced block and each indented block.
+pub(super) fn code_blocks_of(text: &str) -> Vec<(String, String)> {
+    parse_blocks(text)
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Code { label, code } => Some((
+                label
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                code.unwrap_or_default(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 fn leading_indent_cols(line: &str) -> usize {
     let mut cols = 0;
     for c in line.chars() {

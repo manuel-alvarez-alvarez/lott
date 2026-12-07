@@ -215,12 +215,12 @@ fn the_footer_stays_under_the_transcript_viewer() {
     assert_eq!(regions.overlay(), Rect::new(0, 0, 30, 6));
     assert_eq!(regions.footer, Rect::new(0, 9, 30, 1));
     assert_snapshot!(terminal.backend(), @r#"
-    "┌Transcript──────────────────┐"
-    "│                            │"
-    "│                            │"
-    "│                            │"
-    "│                            │"
-    "└────────────────────────────┘"
+    "No items                      "
+    "                              "
+    "                              "
+    "                              "
+    "                              "
+    "Transcript · item 0 of 0      "
     "┌────────────────────────────┐"
     "│Connecting                  │"
     "└────────────────────────────┘"
@@ -292,7 +292,7 @@ fn a_dialog_under_an_overlay_does_not_cover_the_overlay() {
     let rows = rows(terminal.backend().buffer());
     let regions = lott_tui::regions(&state, Rect::new(0, 0, 40, 10));
     let bottom = usize::from(regions.overlay().bottom() - 1);
-    assert!(rows[bottom].starts_with('└'), "{rows:#?}");
+    assert!(rows[bottom].starts_with("Transcript"), "{rows:#?}");
     assert!(rows.iter().all(|row| !row.contains("Quit?")), "{rows:#?}");
 }
 

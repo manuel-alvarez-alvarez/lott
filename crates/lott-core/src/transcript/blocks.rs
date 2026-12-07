@@ -118,14 +118,14 @@ pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
     }
 }
 
-enum Segment<'a> {
+pub(super) enum Segment<'a> {
     Text(String),
     Block(&'a ContentBlock),
 }
 
 /// Join adjacent `ContentBlock::Text` blocks with no separator, keeping each
 /// non-text block at its position between text runs.
-fn group_blocks(blocks: &[ContentBlock]) -> Vec<Segment<'_>> {
+pub(super) fn group_blocks(blocks: &[ContentBlock]) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
     let mut current_text = String::new();
     let mut has_text = false;
@@ -280,12 +280,16 @@ pub(crate) fn render_sticky_prompt(msg: &Message, options: RenderOptions) -> Tra
     )
 }
 
-fn is_file_uri(uri: &str) -> bool {
+pub(super) fn is_file_uri(uri: &str) -> bool {
     uri.len() >= 5 && uri[..5].eq_ignore_ascii_case("file:")
 }
 
 /// Decode a `file:` URI into a display `@<path>` chip without touching the disk.
-fn format_file_chip(uri: &str, session_cwd: Option<&Path>, display: DisplayOptions) -> String {
+pub(super) fn format_file_chip(
+    uri: &str,
+    session_cwd: Option<&Path>,
+    display: DisplayOptions,
+) -> String {
     let after_scheme = &uri[5..];
     let raw_path = if let Some(after_slashes) = after_scheme.strip_prefix("//") {
         if let Some(local) = after_slashes.strip_prefix("localhost/") {

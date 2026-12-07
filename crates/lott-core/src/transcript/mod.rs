@@ -4,10 +4,12 @@
 mod blocks;
 pub(crate) mod diff;
 pub(crate) mod markdown;
+pub(crate) mod source;
 pub(crate) mod style;
 mod syntax;
 mod table;
 mod tool;
+pub(crate) mod viewer;
 pub(crate) mod wrap;
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +23,7 @@ pub use style::{
     RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan, WordBg,
 };
 pub use syntax::Language;
+pub use viewer::{Highlight, ViewerFrame, ViewerList, ViewerRow, ViewerState};
 pub use wrap::effective_text_width;
 
 use blocks::{ItemContext, item_shows_row, render_item, render_sticky_prompt};

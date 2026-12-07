@@ -26,10 +26,20 @@ fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
         return lott_fake_agent::run_from_env();
     }
-    let tests: &[(&str, fn())] = &[(
-        "warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary",
-        warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary,
-    )];
+    let tests: &[(&str, fn())] = &[
+        (
+            "warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary",
+            warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary,
+        ),
+        (
+            "quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen",
+            quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen,
+        ),
+        (
+            "quit_with_the_setting_off_prints_no_export_text",
+            quit_with_the_setting_off_prints_no_export_text,
+        ),
+    ];
     let trials = tests
         .iter()
         .map(|&(name, test)| {
@@ -61,10 +71,25 @@ impl Fixture {
     }
 
     fn lott(&self) -> Terminal {
+        self.lott_with(&[])
+    }
+
+    /// Start `lott` with a configuration file that sets `exit.print_transcript`.
+    fn lott_printing(&self, print: bool) -> Terminal {
+        std::fs::write(
+            self.path("config.toml"),
+            format!("[exit]\nprint_transcript = {print}\n"),
+        )
+        .unwrap();
+        let config = self.path("config.toml");
+        self.lott_with(&["--config".as_ref(), config.as_os_str()])
+    }
+
+    fn lott_with(&self, extra: &[&OsStr]) -> Terminal {
         let agent = self.path("bin/fake-agent");
-        let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
-        command.args(args);
+        command.args(extra);
+        command.args(["--".as_ref(), agent.as_os_str()]);
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
         let terminal = Terminal::start(command);
@@ -206,4 +231,56 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary() {
     assert!(!screen.contains("two"), "replaced chunk leaked: {screen}");
 
     assert_eq!(quit(&mut terminal), 0);
+}
+
+fn one_prompt_session() -> Fixture {
+    Fixture::new(
+        Script::new()
+            .then(Step::Read { save: None })
+            .then(Step::Respond {
+                result: initialize_result(Some("fake"), Some("Fake Agent")),
+            })
+            .new_session("s1", None)
+            .read_prompt(None)
+            .end_turn("end_turn"),
+    )
+}
+
+/// Send the prompt `fix it` and wait until the turn ends.
+fn send_prompt(terminal: &mut Terminal) {
+    terminal.wait_until("the session is ready", |terminal| {
+        let screen = terminal.screen().contents();
+        screen.contains("Fake Agent") && !screen.contains("Starting session")
+    });
+    terminal.press(b"fix it\r");
+    terminal.wait_until("the turn ends", |terminal| {
+        terminal.screen().contents().contains("Done in")
+    });
+}
+
+// Scenario: transcript > Transcript at the exit > Quit with the setting on
+fn quit_with_the_setting_on_prints_the_export_text_on_the_primary_screen() {
+    let fixture = one_prompt_session();
+    let mut terminal = fixture.lott_printing(true);
+    send_prompt(&mut terminal);
+
+    quit(&mut terminal);
+
+    let screen = terminal.screen();
+    assert!(!screen.alternate_screen());
+    let contents = screen.contents();
+    assert!(contents.contains("## You"), "{contents}");
+    assert!(contents.contains("fix it"), "{contents}");
+}
+
+// Scenario: transcript > Transcript at the exit > Quit with the setting off
+fn quit_with_the_setting_off_prints_no_export_text() {
+    let fixture = one_prompt_session();
+    let mut terminal = fixture.lott_printing(false);
+    send_prompt(&mut terminal);
+
+    quit(&mut terminal);
+
+    let contents = terminal.screen().contents();
+    assert!(!contents.contains("## You"), "{contents}");
 }

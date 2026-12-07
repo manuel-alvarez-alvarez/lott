@@ -1,0 +1,676 @@
+//! View tests of the transcript viewer, its search and its copy actions, and
+//! of the group rows in the viewer, on a backend in memory.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use insta::assert_snapshot;
+use lott_core::model::{
+    ContentBlock, Field, MessageKind, Note, NoteKind, SessionEvent, SessionUpdate, ToolCallId,
+    ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
+};
+use lott_core::settings::{Detail, Thoughts};
+use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::style::Color;
+
+fn session_event(event: SessionEvent) -> Event {
+    Event::Agent(AgentEvent::Session(event))
+}
+
+fn update(update: SessionUpdate) -> Event {
+    session_event(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update,
+    })
+}
+
+fn state_with(columns: u16, rows: u16, edit: impl FnOnce(&mut Settings)) -> State {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    edit(&mut settings);
+    let mut state = State::new(settings, Vec::new());
+    state.update(session_event(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+    }));
+    state.update(Event::Resize { columns, rows });
+    state
+}
+
+fn sized(columns: u16, rows: u16) -> State {
+    state_with(columns, rows, |_| {})
+}
+
+fn chunk(kind: MessageKind, id: &str, text: &str) -> Event {
+    update(SessionUpdate::MessageChunk {
+        kind,
+        id: Some(id.into()),
+        block: ContentBlock::Text(text.into()),
+    })
+}
+
+fn agent(state: &mut State, id: &str, text: &str) {
+    state.update(chunk(MessageKind::Agent, id, text));
+}
+
+fn user(state: &mut State, id: &str, text: &str) {
+    state.update(chunk(MessageKind::User, id, text));
+}
+
+fn thought(state: &mut State, id: &str, text: &str) {
+    state.update(chunk(MessageKind::Thought, id, text));
+}
+
+fn tool(state: &mut State, id: &str, title: &str, kind: ToolKind, status: ToolStatus) {
+    state.update(update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(title.into()),
+        kind: Field::Value(kind),
+        status: Field::Value(status),
+        ..ToolCallUpdate::default()
+    }))));
+}
+
+fn tool_text(state: &mut State, id: &str, title: &str, text: &str) {
+    state.update(update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(title.into()),
+        status: Field::Value(ToolStatus::Completed),
+        content: Field::Value(vec![ToolContent::Content(ContentBlock::Text(text.into()))]),
+        ..ToolCallUpdate::default()
+    }))));
+}
+
+fn press(state: &mut State, name: &str) {
+    state.update(Event::Key(Key::parse(name).expect("valid key name")));
+}
+
+fn typed(state: &mut State, text: &str) {
+    for c in text.chars() {
+        let code = if c == ' ' {
+            KeyCode::Space
+        } else {
+            KeyCode::Char(c)
+        };
+        state.update(Event::Key(Key::plain(code)));
+    }
+}
+
+fn draw(state: &State, columns: u16, rows: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    terminal
+}
+
+/// The rows of the screen, with no trailing space.
+fn screen(state: &State, columns: u16, rows: u16) -> Vec<String> {
+    let terminal = draw(state, columns, rows);
+    let buffer = terminal.backend().buffer();
+    (0..rows)
+        .map(|y| {
+            (0..columns)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The status row of the viewer: the last row above the composer.
+fn status(state: &State, columns: u16, rows: u16) -> String {
+    screen(state, columns, rows)[usize::from(rows) - 5].clone()
+}
+
+fn many_agent_messages(state: &mut State, count: usize) {
+    for n in 1..=count {
+        agent(state, &format!("m{n}"), &format!("item {n}"));
+    }
+}
+
+// Scenario: transcript > Transcript viewer > Open the viewer
+#[test]
+fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
+    let mut state = sized(40, 12);
+    many_agent_messages(&mut state, 57);
+    press(&mut state, "f3");
+
+    let rows = screen(&state, 40, 12);
+    assert_eq!(rows[6], "▌item 57");
+    assert_eq!(rows[7], "Transcript · item 57 of 57");
+    assert!(
+        rows[..6].iter().all(|row| !row.starts_with('▌')),
+        "only the rows of the cursor item have the mark"
+    );
+}
+
+// Scenario: transcript > Transcript viewer > Viewer with no item
+#[test]
+fn the_viewer_of_an_empty_timeline_shows_no_items() {
+    let mut state = sized(40, 12);
+    press(&mut state, "f3");
+
+    let rows = screen(&state, 40, 12);
+    assert_eq!(rows[0], "No items");
+}
+
+// Scenario: transcript > Transcript viewer > Close the viewer
+#[test]
+fn q_closes_the_viewer_and_the_main_screen_has_the_place_from_before() {
+    let mut state = sized(40, 12);
+    many_agent_messages(&mut state, 20);
+    press(&mut state, "pageup");
+    let before = screen(&state, 40, 12);
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "q");
+
+    assert_eq!(screen(&state, 40, 12), before);
+}
+
+// Scenario: transcript > Viewer keeps its position > Items arrive while the viewer is open
+#[test]
+fn new_items_do_not_move_the_cursor_or_the_rows_of_the_viewer() {
+    let mut state = sized(40, 12);
+    many_agent_messages(&mut state, 57);
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    for _ in 0..11 {
+        press(&mut state, "j");
+    }
+    let before = screen(&state, 40, 12);
+    assert_eq!(status(&state, 40, 12), "Transcript · item 12 of 57");
+
+    for n in 58..=60 {
+        agent(&mut state, &format!("m{n}"), &format!("item {n}"));
+    }
+
+    let after = screen(&state, 40, 12);
+    assert_eq!(after[..7], before[..7]);
+    assert_eq!(status(&state, 40, 12), "Transcript · item 12 of 60");
+}
+
+// Scenario: transcript > Movement in the viewer > Up at the first item
+#[test]
+fn k_at_the_first_item_keeps_the_cursor() {
+    let mut state = sized(40, 12);
+    many_agent_messages(&mut state, 5);
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "k");
+
+    assert_eq!(status(&state, 40, 12), "Transcript · item 1 of 5");
+}
+
+// Scenario: transcript > Movement in the viewer > Half a page down
+#[test]
+fn ctrl_d_scrolls_half_the_viewer_height_and_the_cursor_has_a_row_in_view() {
+    // 25 rows: the viewer has 20 rows of items and its status row.
+    let mut state = sized(40, 25);
+    many_agent_messages(&mut state, 60);
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    let before = screen(&state, 40, 25);
+    assert_eq!(before[0], "▌item 1");
+
+    press(&mut state, "ctrl+d");
+
+    let after = screen(&state, 40, 25);
+    // The item rows are every second row: item n is at row 2 * (n - 1).
+    assert_eq!(after[0], "▌item 6");
+    let cursor_rows: Vec<&String> = after[..20].iter().filter(|r| r.starts_with('▌')).collect();
+    assert_eq!(cursor_rows.len(), 1, "the cursor item has a row in view");
+}
+
+// Scenario: transcript > Jumps in the viewer > Next tool call
+#[test]
+fn the_next_tool_key_moves_to_the_tool_call_below() {
+    let mut state = sized(40, 20);
+    user(&mut state, "u1", "fix it");
+    agent(&mut state, "a1", "one");
+    agent(&mut state, "a2", "two");
+    tool(
+        &mut state,
+        "t1",
+        "Run check",
+        ToolKind::Execute,
+        ToolStatus::Completed,
+    );
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "]");
+
+    assert_eq!(status(&state, 40, 20), "Transcript · item 4 of 4");
+    let rows = screen(&state, 40, 20);
+    assert!(rows.iter().any(|row| row.starts_with("▌✓ Run check")));
+}
+
+// Scenario: transcript > Jumps in the viewer > No earlier prompt
+#[test]
+fn the_previous_prompt_key_at_the_first_user_message_keeps_the_cursor() {
+    let mut state = sized(40, 20);
+    user(&mut state, "u1", "fix it");
+    agent(&mut state, "a1", "done");
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "{");
+
+    assert_eq!(status(&state, 40, 20), "Transcript · item 1 of 2");
+}
+
+// Scenario: transcript > Open and fold in the viewer > Open one thought
+#[test]
+fn enter_opens_only_the_thought_of_the_cursor() {
+    let mut state = state_with(40, 20, |settings| {
+        settings.transcript.thoughts = Thoughts::Folded;
+    });
+    thought(&mut state, "k1", "first one\nsecond one");
+    thought(&mut state, "k2", "other one\nmore of it");
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "enter");
+
+    let rows = screen(&state, 40, 20).join("\n");
+    assert!(
+        rows.contains("second one"),
+        "the thought shows its full text"
+    );
+    assert!(
+        !rows.contains("more of it"),
+        "each other thought shows one row"
+    );
+}
+
+// Scenario: transcript > Open and fold in the viewer > Open all and fold all
+#[test]
+fn the_all_key_opens_each_item_and_then_folds_each_item() {
+    let mut state = state_with(40, 20, |settings| {
+        settings.transcript.detail = Detail::Compact
+    });
+    tool_text(&mut state, "t1", "One", "out one\nout two");
+    tool_text(&mut state, "t2", "Two", "out three\nout four");
+    press(&mut state, "f3");
+
+    press(&mut state, "a");
+    let open = screen(&state, 40, 20).join("\n");
+    assert!(open.contains("out two") && open.contains("out four"));
+
+    press(&mut state, "a");
+    let folded = screen(&state, 40, 20).join("\n");
+    assert!(!folded.contains("out two") && !folded.contains("out four"));
+}
+
+// Scenario: transcript > Viewer actions with no target > Stop on a message
+#[test]
+fn x_on_a_message_shows_nothing_to_stop_and_sends_nothing() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "hello");
+    press(&mut state, "f3");
+    state.take_commands();
+    press(&mut state, "x");
+
+    assert_eq!(state.footer_message(), Some("Nothing to stop here"));
+    assert!(state.take_commands().is_empty());
+}
+
+// Scenario: transcript > Search input > Run a search
+#[test]
+fn slash_opens_the_input_and_enter_runs_the_search() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "the port is open");
+    press(&mut state, "f3");
+    press(&mut state, "/");
+    assert_eq!(status(&state, 40, 12), "/");
+    typed(&mut state, "port");
+    press(&mut state, "enter");
+
+    assert_eq!(
+        status(&state, 40, 12),
+        "Transcript · item 1 of 1 · /port 1/1"
+    );
+}
+
+// Scenario: transcript > Search input > Leave the input
+#[test]
+fn esc_closes_the_input_and_keeps_the_search_from_before() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "the port is open");
+    press(&mut state, "f3");
+    press(&mut state, "/");
+    typed(&mut state, "port");
+    press(&mut state, "enter");
+    press(&mut state, "/");
+    typed(&mut state, "xyz");
+    press(&mut state, "esc");
+
+    assert!(status(&state, 40, 12).contains("/port"));
+    assert!(!status(&state, 40, 12).contains("xyz"));
+}
+
+fn searched(state: &mut State, text: &str) {
+    press(state, "f3");
+    press(state, "/");
+    typed(state, text);
+    press(state, "enter");
+}
+
+// Scenario: transcript > Search matches > Lower case text
+#[test]
+fn a_lower_case_search_ignores_the_case() {
+    let mut state = sized(60, 12);
+    agent(&mut state, "a1", "Port and port");
+    searched(&mut state, "port");
+
+    assert!(status(&state, 60, 12).ends_with("/port 1/2"));
+}
+
+// Scenario: transcript > Search matches > Text with an upper case letter
+#[test]
+fn a_search_with_an_upper_case_letter_counts_the_case() {
+    let mut state = sized(60, 12);
+    agent(&mut state, "a1", "Port and port");
+    searched(&mut state, "Port");
+
+    assert_eq!(
+        status(&state, 60, 12),
+        "Transcript · item 1 of 1 · /Port 1/1"
+    );
+}
+
+// Scenario: transcript > Search matches > Match in folded detail
+#[test]
+fn the_search_reads_the_output_that_compact_detail_folds() {
+    let mut state = state_with(60, 12, |settings| {
+        settings.transcript.detail = Detail::Compact
+    });
+    tool_text(&mut state, "t1", "Run it", "bind: port in use");
+    searched(&mut state, "bind:");
+
+    assert!(status(&state, 60, 12).ends_with("/bind: 1/1"));
+}
+
+// Scenario: transcript > Current match > Count in the status row
+// Scenario: transcript > Next and previous match > Wrap at the end
+// Scenario: transcript > Next and previous match > Wrap at the start
+#[test]
+fn the_status_row_counts_the_matches_and_n_wraps_at_both_ends() {
+    let mut state = sized(60, 12);
+    for n in 1..=17 {
+        agent(&mut state, &format!("m{n}"), &format!("port {n}"));
+    }
+    searched(&mut state, "port");
+    // The cursor is on the last item, so the first match at or after it is the 17th.
+    assert!(status(&state, 60, 12).ends_with("/port 17/17"));
+
+    press(&mut state, "n");
+    assert!(status(&state, 60, 12).ends_with("/port 1/17"));
+    press(&mut state, "N");
+    assert!(status(&state, 60, 12).ends_with("/port 17/17"));
+    press(&mut state, "N");
+    press(&mut state, "N");
+    assert!(status(&state, 60, 12).ends_with("/port 15/17"));
+}
+
+// Scenario: transcript > Current match > Count in the status row
+#[test]
+fn the_current_match_of_a_new_search_is_the_first_at_or_after_the_cursor() {
+    let mut state = sized(60, 12);
+    for n in 1..=17 {
+        agent(&mut state, &format!("m{n}"), &format!("port {n}"));
+    }
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    press(&mut state, "j");
+    press(&mut state, "j");
+    press(&mut state, "/");
+    typed(&mut state, "port");
+    press(&mut state, "enter");
+
+    assert!(status(&state, 60, 12).ends_with("/port 3/17"));
+}
+
+// Scenario: transcript > Current match > Match opens a folded item
+#[test]
+fn the_current_match_opens_a_folded_tool_call_and_has_the_current_background() {
+    let mut state = state_with(60, 12, |settings| {
+        settings.transcript.detail = Detail::Compact;
+        settings.ui.theme = "dark".into();
+    });
+    tool_text(&mut state, "t1", "Run it", "bind: port and port");
+    searched(&mut state, "port");
+
+    let terminal = draw(&state, 60, 12);
+    let buffer = terminal.backend().buffer();
+    let rows = screen(&state, 60, 12);
+    let y = rows
+        .iter()
+        .position(|row| row.contains("bind: port and port"))
+        .expect("the tool call shows open");
+    let first = rows[y][..rows[y].find("port").unwrap()].chars().count();
+    let second = rows[y][..rows[y].rfind("port").unwrap()].chars().count();
+    let y = u16::try_from(y).unwrap();
+    assert_eq!(
+        buffer[(u16::try_from(first).unwrap(), y)].bg,
+        Color::Rgb(176, 112, 0),
+        "the current match"
+    );
+    assert_eq!(
+        buffer[(u16::try_from(second).unwrap(), y)].bg,
+        Color::Rgb(84, 76, 0),
+        "a match that is not the current one"
+    );
+}
+
+// Scenario: transcript > Search with no match > No match
+#[test]
+fn a_search_with_no_match_says_so_and_keeps_the_cursor() {
+    let mut state = sized(60, 12);
+    agent(&mut state, "a1", "one");
+    agent(&mut state, "a2", "two");
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    let before = screen(&state, 60, 12);
+    press(&mut state, "/");
+    typed(&mut state, "zzzz");
+    press(&mut state, "enter");
+
+    assert_eq!(
+        status(&state, 60, 12),
+        "Transcript · item 1 of 2 · /zzzz No match"
+    );
+    assert_eq!(screen(&state, 60, 12)[..6], before[..6]);
+}
+
+// Scenario: transcript > Find action > Find with text
+#[test]
+fn find_with_text_opens_the_viewer_with_the_search_and_sends_no_prompt() {
+    let mut state = sized(60, 12);
+    agent(&mut state, "a1", "the port race");
+    state.take_commands();
+    typed(&mut state, "/find port race");
+    press(&mut state, "enter");
+
+    assert!(status(&state, 60, 12).ends_with("/port race 1/1"));
+    assert!(state.take_commands().is_empty());
+}
+
+// Scenario: transcript > Find action > Find with no text
+#[test]
+fn find_with_no_text_opens_the_viewer_with_an_empty_search_input() {
+    let mut state = sized(60, 12);
+    agent(&mut state, "a1", "text");
+    typed(&mut state, "/find");
+    press(&mut state, "enter");
+
+    assert_eq!(status(&state, 60, 12), "/");
+}
+
+// Scenario: transcript > Copy an item > Copy an agent message
+#[test]
+fn y_copies_the_source_of_an_agent_message() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "**Done**\nok");
+    press(&mut state, "f3");
+    press(&mut state, "y");
+
+    let copy = state.take_copy().expect("a copy");
+    assert_eq!(copy.text, "**Done**\nok");
+    assert!(copy.label.starts_with("Copied 2 lines"));
+}
+
+// Scenario: transcript > Copy an item > Copy a user message
+#[test]
+fn y_copies_a_user_message_with_no_prompt_mark() {
+    let mut state = sized(40, 12);
+    user(&mut state, "u1", "fix it");
+    press(&mut state, "f3");
+    press(&mut state, "y");
+
+    let copy = state.take_copy().expect("a copy");
+    assert_eq!(copy.text, "fix it");
+    assert!(copy.label.starts_with("Copied 1 line"));
+    assert!(!copy.label.starts_with("Copied 1 lines"));
+}
+
+// Scenario: transcript > Copy a code block > One code block
+#[test]
+fn c_copies_the_one_code_block_with_no_fence() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "Run:\n```sh\na\nb\n```");
+    press(&mut state, "f3");
+    press(&mut state, "c");
+
+    let copy = state.take_copy().expect("a copy");
+    assert_eq!(copy.text, "a\nb");
+    assert!(copy.label.starts_with("Copied 2 lines"));
+}
+
+// Scenario: transcript > Copy a code block > Two code blocks
+#[test]
+fn c_with_two_code_blocks_opens_a_list_of_labels_and_first_lines() {
+    let mut state = sized(40, 14);
+    agent(
+        &mut state,
+        "a1",
+        "```rust\nfn main() {\n}\n```\n```sh\ncargo run\n```",
+    );
+    press(&mut state, "f3");
+    press(&mut state, "c");
+
+    let rows = screen(&state, 40, 14);
+    assert!(rows.contains(&format!("│{:<38}│", "rust  fn main() {")));
+    assert!(rows.contains(&format!("│{:<38}│", "sh  cargo run")));
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    assert_eq!(state.take_copy().expect("a copy").text, "cargo run");
+}
+
+// Scenario: transcript > Copy a code block > No code block
+#[test]
+fn c_on_a_note_shows_no_code_block_here() {
+    let mut state = sized(40, 12);
+    state.update(update(SessionUpdate::Note(Note {
+        kind: NoteKind::Information,
+        text: "a plain note".into(),
+    })));
+    press(&mut state, "f3");
+    assert!(screen(&state, 40, 12)[0].starts_with("▌· a plain note"));
+    press(&mut state, "c");
+
+    assert_eq!(state.footer_message(), Some("No code block here"));
+}
+
+// Scenario: tool-calls > Group in the viewer > Open a group
+#[test]
+fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads() {
+    let mut state = sized(40, 12);
+    tool(
+        &mut state,
+        "a",
+        "Read a",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    tool(
+        &mut state,
+        "b",
+        "Read b",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    press(&mut state, "f3");
+    let terminal = draw(&state, 40, 12);
+    assert_snapshot!(terminal.backend(), @r#"
+    "▌✓ Explored · 2 reads                   "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "Transcript · item 1 of 1                "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "                                        "
+    "#);
+
+    press(&mut state, "enter");
+    let terminal = draw(&state, 40, 12);
+    assert_snapshot!(terminal.backend(), @r#"
+    "▌✓ Read a                               "
+    " ✓ Read b                               "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "Transcript · item 1 of 2                "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "                                        "
+    "#);
+}
+
+// Requirement: transcript > Search matches (the search reads a line before its wrap)
+#[test]
+fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
+    let mut state = state_with(20, 12, |settings| settings.ui.theme = "dark".into());
+    agent(&mut state, "a1", "alpha beta port race gamma");
+    searched(&mut state, "port race");
+
+    let rows = screen(&state, 20, 12);
+    assert_eq!(rows[0], "▌alpha beta port");
+    assert_eq!(rows[1], "▌race gamma");
+    let terminal = draw(&state, 20, 12);
+    let buffer = terminal.backend().buffer();
+    let current = Color::Rgb(176, 112, 0);
+    // The text of a row starts in column 1, after the mark.
+    for x in 12..=15 {
+        assert_eq!(buffer[(x, 0)].bg, current, "port, column {x}");
+    }
+    for x in 1..=4 {
+        assert_eq!(buffer[(x, 1)].bg, current, "race, column {x}");
+    }
+    assert_ne!(buffer[(6, 1)].bg, current, "gamma has no highlight");
+}
+
+// Scenario: transcript > Copy a code block > One code block
+#[test]
+fn c_copies_an_indented_code_block() {
+    let mut state = sized(40, 12);
+    agent(&mut state, "a1", "Run:\n\n    a\n    b\n\ndone");
+    press(&mut state, "f3");
+    press(&mut state, "c");
+
+    let copy = state.take_copy().expect("a copy");
+    assert_eq!(copy.text, "a\nb");
+    assert!(copy.label.starts_with("Copied 2 lines"));
+}

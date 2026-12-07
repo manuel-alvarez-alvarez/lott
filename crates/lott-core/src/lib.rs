@@ -29,6 +29,7 @@ mod status;
 mod subagents;
 pub mod transcript;
 pub mod turn;
+mod viewer;
 mod vim_keys;
 
 pub use action::{Action, Context};
@@ -81,6 +82,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 pub use subagents::{SubagentListView, SubagentRequestView, SubagentRow};
+pub use viewer::ExportRequest;
 pub use vim_keys::Register;
 
 /// A signal that asks `lott` to end.
@@ -248,6 +250,12 @@ pub struct State {
     footer_since: Option<Instant>,
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
+    /// The text in the external editor is the transcript: the editor changes nothing.
+    editor_is_viewer: bool,
+    /// The state of the transcript viewer.
+    viewer: transcript::ViewerState,
+    /// The export text that waits to go to a file.
+    export_request: Option<ExportRequest>,
     protocol_log: ProtocolLog,
     status_context: StatusContext,
     /// The first line of the status view that shows.
@@ -623,6 +631,18 @@ impl State {
                     && self.protocol_log.is_searching() =>
             {
                 self.protocol_log_search_key(key, now);
+            }
+            Event::Key(key)
+                if self.focus() == Focus::Overlay(Overlay::TranscriptViewer)
+                    && self.viewer_input_open() =>
+            {
+                self.viewer_input_key(key, now);
+            }
+            Event::Key(key)
+                if self.focus() == Focus::Overlay(Overlay::TranscriptViewer)
+                    && self.viewer_list_open() =>
+            {
+                self.viewer_list_key(key, now);
             }
             Event::Key(key) if self.install_running() && key == Key::plain(KeyCode::Esc) => {
                 self.cancel_install();
@@ -2385,13 +2405,10 @@ impl State {
             "session.next_waiting" => self.switch_session_next_waiting(),
             "session.list" => self.open_session_list(),
             "subagent.view" => self.open_subagent_list(),
-            "transcript.view" => {
-                if let Some(session) = self.on_screen_mut() {
-                    transcript::viewer_open(session);
-                }
-                self.views.open_overlay(Overlay::TranscriptViewer);
-            }
-            "transcript.copy_last" => self.copy_last_agent_message(),
+            "transcript.view" => self.open_viewer(None),
+            "transcript.find" => self.find(argument),
+            "transcript.copy_last" => self.copy_last(),
+            "transcript.export" => self.export(argument),
             "plan.toggle" => self.toggle_plan(),
             "plan.view" => self.open_plan_view(),
             "diff.review" => self.open_review(),
@@ -2630,7 +2647,10 @@ impl State {
                     }
                 }
             }
-            "prompt.editor" => self.editor_request = Some(self.composer().entry_text()),
+            "prompt.editor" => {
+                self.editor_request = Some(self.composer().entry_text());
+                self.editor_is_viewer = false;
+            }
             "prompt.paste_image" => self.clipboard_image_requested = true,
             _ => {}
         }
@@ -3773,6 +3793,9 @@ impl State {
     }
 
     fn editor_done(&mut self, outcome: EditorOutcome) {
+        if !matches!(outcome, EditorOutcome::Saved(_)) {
+            self.editor_is_viewer = false;
+        }
         let message = match outcome {
             EditorOutcome::NoEditor => "Set VISUAL or EDITOR".to_owned(),
             EditorOutcome::CouldNotStart(error) => {
@@ -3782,6 +3805,7 @@ impl State {
             EditorOutcome::Signal(name) => {
                 format!("Editor stopped by signal {}", safe_text(&name))
             }
+            EditorOutcome::Saved(_) if std::mem::take(&mut self.editor_is_viewer) => return,
             EditorOutcome::Saved(bytes) => {
                 match String::from_utf8(bytes) {
                     Ok(content) => self.edit_composer(|d, _| d.apply_editor_text(&content)),
@@ -5532,35 +5556,6 @@ impl State {
     /// The item of the cursor of the viewer of the visible session.
     pub fn viewer_cursor(&self) -> Option<usize> {
         transcript::viewer_cursor(self.on_screen()?)
-    }
-
-    /// A key of the transcript viewer.
-    fn run_viewer(&mut self, id: &str) {
-        match id {
-            "view.open_subagent" => return self.viewer_open_subagent(),
-            "view.cancel_item" => return self.viewer_cancel_subagent(),
-            _ => {}
-        }
-        let viewport = usize::from(self.transcript_height());
-        let half = (viewport / 2).max(1);
-        let opts = self.transcript_render_options(self.screen.columns);
-        let Some(session) = self.on_screen_mut() else {
-            return;
-        };
-        match id {
-            "view.up" => transcript::viewer_move(session, transcript::CursorMove::Up(1)),
-            "view.down" => transcript::viewer_move(session, transcript::CursorMove::Down(1)),
-            "view.half_up" => transcript::viewer_move(session, transcript::CursorMove::Up(half)),
-            "view.half_down" => {
-                transcript::viewer_move(session, transcript::CursorMove::Down(half));
-            }
-            "view.top" => transcript::viewer_move(session, transcript::CursorMove::Top),
-            "view.bottom" => transcript::viewer_move(session, transcript::CursorMove::Bottom),
-            "view.toggle_item" => transcript::viewer_toggle_item(session),
-            "view.toggle_all" => transcript::viewer_toggle_all(session),
-            _ => return,
-        }
-        transcript::reanchor_on_resize(session, viewport, opts);
     }
 
     fn run_protocol_log(&mut self, id: &str) {

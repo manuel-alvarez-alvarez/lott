@@ -6,11 +6,14 @@ use std::time::Instant;
 use lott_core::State;
 use lott_core::safety::{AnsiColor, TerminalColor};
 use lott_core::settings::{Background, Colors};
-use lott_core::transcript::{RowBg, SpanRole, SpanStyle, TranscriptRow, WordBg};
+use lott_core::transcript::{
+    Highlight, RowBg, SpanRole, SpanStyle, TranscriptRow, ViewerFrame, WordBg,
+};
 use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear};
 
 /// Render the visible session's transcript into `area`.
 pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now: Instant) {
@@ -82,6 +85,161 @@ pub(crate) fn selection_style(settings: &lott_core::Settings) -> Style {
             (Color::Gray, Color::Black),
         ),
         _ => Style::new().add_modifier(Modifier::REVERSED),
+    }
+}
+
+/// Split `line` at the highlights, and style each highlighted run.
+fn highlighted(
+    line: Line<'static>,
+    highlights: &[Highlight],
+    colors_enabled: bool,
+    theme: &ThemePalette,
+) -> Line<'static> {
+    if highlights.is_empty() {
+        return line;
+    }
+    let style_of = |current: bool| {
+        if colors_enabled && theme.match_colors {
+            let bg = match (current, theme.light_bg) {
+                (true, false) => Color::Rgb(176, 112, 0),
+                (false, false) => Color::Rgb(84, 76, 0),
+                (true, true) => Color::Rgb(255, 170, 60),
+                (false, true) => Color::Rgb(255, 235, 150),
+            };
+            Style::new().bg(bg)
+        } else if current {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new().add_modifier(Modifier::UNDERLINED)
+        }
+    };
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut at = 0usize;
+    for span in line.spans {
+        let chars: Vec<char> = span.content.chars().collect();
+        let end = at + chars.len();
+        let mut cut = 0usize;
+        let mut push = |from: usize, to: usize, extra: Option<Style>| {
+            if from < to {
+                let text: String = chars[from..to].iter().collect();
+                let style = extra.map_or(span.style, |extra| span.style.patch(extra));
+                out.push(Span::styled(text, style));
+            }
+        };
+        for light in highlights {
+            let from = light.start.max(at).saturating_sub(at);
+            let to = light.end.min(end).saturating_sub(at);
+            if light.end <= at || light.start >= end || from >= to || from < cut {
+                continue;
+            }
+            push(cut, from, None);
+            push(from, to, Some(style_of(light.current)));
+            cut = to;
+        }
+        push(cut, chars.len(), None);
+        at = end;
+    }
+    Line::from(out)
+}
+
+/// Draw the viewer of the transcript over `area`: the rows with the mark of
+/// the cursor, the status row and the list of code blocks.
+pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let Some(view) = state.viewer_frame(area.width, area.height) else {
+        return;
+    };
+    let ViewerFrame {
+        rows,
+        text_width,
+        status,
+        empty,
+        input,
+        list,
+    } = view;
+    let settings = state.settings();
+    let colors_enabled = settings.ui.colors != Colors::None;
+    let theme = ThemePalette::from_settings(settings);
+    let mark = if settings.ui.ascii { "|" } else { "\u{258c}" };
+    let body = area.height.saturating_sub(1);
+    let fill = u16::try_from(text_width.min(usize::from(area.width.saturating_sub(1))))
+        .unwrap_or(area.width);
+    if empty {
+        frame.render_widget(
+            Line::from("No items").dim(),
+            Rect::new(area.x, area.y, area.width, 1.min(body)),
+        );
+    }
+    for (idx, viewer_row) in rows.into_iter().enumerate() {
+        let Ok(rel_y) = u16::try_from(idx) else {
+            break;
+        };
+        if rel_y >= body {
+            break;
+        }
+        let y = area.y + rel_y;
+        if viewer_row.marked {
+            let mut style = Style::new();
+            if colors_enabled {
+                style = style.fg(Color::Cyan);
+            }
+            frame.render_widget(Span::styled(mark, style), Rect::new(area.x, y, 1, 1));
+        }
+        let row = viewer_row.row;
+        let row_rect = Rect::new(area.x + 1, y, fill, 1);
+        let row_bg = if colors_enabled {
+            theme.row_bg(row.bg)
+        } else {
+            None
+        };
+        if let Some(bg) = row_bg {
+            frame.buffer_mut().set_style(row_rect, Style::new().bg(bg));
+        }
+        let line = to_ratatui_line(row, row_bg, colors_enabled, &theme, " ");
+        let line = highlighted(line, &viewer_row.highlights, colors_enabled, &theme);
+        frame.render_widget(line, row_rect);
+    }
+    if let Some(list) = list {
+        let height = u16::try_from(list.rows.len() + 2)
+            .unwrap_or(u16::MAX)
+            .min(body);
+        let top = area.y + body - height;
+        let rect = Rect::new(area.x, top, area.width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::bordered().title("Code blocks");
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        for (idx, text) in list.rows.iter().enumerate() {
+            let Ok(rel_y) = u16::try_from(idx) else {
+                break;
+            };
+            if rel_y >= inner.height {
+                break;
+            }
+            let line = Line::from(text.clone());
+            let line = if idx == list.selected {
+                line.style(Style::new().add_modifier(Modifier::REVERSED))
+            } else {
+                line
+            };
+            frame.render_widget(line, Rect::new(inner.x, inner.y + rel_y, inner.width, 1));
+        }
+    }
+    let status_rect = Rect::new(area.x, area.y + body, area.width, 1);
+    frame.render_widget(Clear, status_rect);
+    if let Some(input) = input {
+        let text = format!("/{input}");
+        let width = lott_core::safety::display_width(&text);
+        frame.render_widget(Line::from(text), status_rect);
+        let x = area.x
+            + u16::try_from(width)
+                .unwrap_or(0)
+                .min(area.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(x, status_rect.y));
+    } else {
+        frame.render_widget(Line::from(status).bold(), status_rect);
     }
 }
 
@@ -174,6 +332,8 @@ fn span_style(
 
 struct ThemePalette {
     light_bg: bool,
+    /// The theme has colours for the matches of a search.
+    match_colors: bool,
     user_bg: Option<Color>,
     code_bg: Option<Color>,
     diff_added_bg: Option<Color>,
@@ -215,6 +375,7 @@ impl ThemePalette {
         };
         ThemePalette {
             light_bg,
+            match_colors: name != "terminal",
             user_bg,
             code_bg,
             diff_added_bg,

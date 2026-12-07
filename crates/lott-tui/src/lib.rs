@@ -29,7 +29,7 @@ use lott_core::{
     MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome, ResolvedPrompt,
     Settings, ShellEvent, ShellRequest, Signal, State,
 };
-use lott_core::{EditorOutcome, StatusContext};
+use lott_core::{EditorOutcome, ExportRequest, StatusContext};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -124,6 +124,12 @@ pub trait Host: HostPort {
     /// Send `SIGKILL` to the process group of each command that runs.
     fn kill_shells(&self) {}
 
+    /// Write the export text of a transcript to its file. Return the footer
+    /// message. The default host writes nothing.
+    fn write_export(&self, _request: &ExportRequest) -> String {
+        "Cannot write: no file system".to_owned()
+    }
+
     /// Resolve one mention chip on disk at submit time.
     fn resolve_mention(
         &self,
@@ -192,6 +198,16 @@ pub fn run(
                 .ok_or_else(|| io::Error::other("the signal did not end the run"))
         })
     });
+    // The terminal is back. A quit prints the transcript when the setting is on.
+    // A signal and a crash print none.
+    if matches!(result, Ok(Exit::Quit))
+        && state.settings().exit.print_transcript
+        && let Some(text) = state.export_text()
+    {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(text.as_bytes());
+        let _ = out.flush();
+    }
     // Each command that runs ends with the program. This applies to each exit
     // that restored the terminal.
     host.kill_shells();
@@ -392,6 +408,10 @@ fn drive(
                 }
                 CopyOutcome::Error(err) => err,
             };
+            state.set_footer_message(message);
+        }
+        if let Some(request) = state.take_export_request() {
+            let message = host.write_export(&request);
             state.set_footer_message(message);
         }
         if state.take_suspend() {

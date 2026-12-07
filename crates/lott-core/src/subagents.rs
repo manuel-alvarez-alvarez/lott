@@ -432,42 +432,4 @@ impl State {
             _ => {}
         }
     }
-
-    /// `transcript.copy_last`: copy the Markdown source of the last agent
-    /// message of the session on screen.
-    pub(crate) fn copy_last_agent_message(&mut self) {
-        let text = self.on_screen().and_then(|session| {
-            session
-                .timeline
-                .items()
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    Item::Message(message) if message.kind == crate::model::MessageKind::Agent => {
-                        Some(
-                            message
-                                .content
-                                .iter()
-                                .filter_map(|block| match block {
-                                    crate::model::ContentBlock::Text(text) => Some(text.as_str()),
-                                    _ => None,
-                                })
-                                .collect::<String>(),
-                        )
-                    }
-                    _ => None,
-                })
-        });
-        match text {
-            Some(text) => {
-                let lines = text.lines().count().max(1);
-                let noun = if lines == 1 { "line" } else { "lines" };
-                self.pending_copy = Some(crate::CopyRequest {
-                    text,
-                    label: format!("Copied {lines} {noun}"),
-                });
-            }
-            None => self.say("No agent message to copy".to_owned()),
-        }
-    }
 }

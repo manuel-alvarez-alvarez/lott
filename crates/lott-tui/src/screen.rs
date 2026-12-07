@@ -118,6 +118,8 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
         frame.render_widget(Clear, area);
         if overlay == Overlay::ProtocolLog {
             draw_protocol_log(state, area, frame);
+        } else if overlay == Overlay::TranscriptViewer {
+            crate::transcript::draw_viewer(state, area, frame);
         } else if overlay == Overlay::PlanView {
             // The plan view takes the whole area, so that a small screen shows more rows.
             draw_plan_view(state, area, frame);

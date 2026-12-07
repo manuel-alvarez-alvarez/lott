@@ -40,6 +40,11 @@ impl Timeline {
         self.revisions.get(place).copied().unwrap_or(0)
     }
 
+    /// A number that changes with each change of the timeline.
+    pub(crate) fn version(&self) -> u64 {
+        self.next_revision
+    }
+
     fn bump(&mut self) -> u64 {
         self.next_revision += 1;
         self.next_revision

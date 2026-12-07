@@ -11,9 +11,10 @@ use lott_core::catalog::{SelectedAgent, named_agent_command};
 use lott_core::safe_text;
 use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
-    CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, HistoryEntry, HostPort, IndexEvent,
-    IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome, RegistryStatus,
-    SessionEntry, Settings, ShellEvent, StartSession, State, StatusContext, WireTap,
+    CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, ExportRequest, HistoryEntry,
+    HostPort, IndexEvent, IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome,
+    RegistryStatus, SessionEntry, Settings, ShellEvent, StartSession, State, StatusContext,
+    WireTap,
 };
 use lott_host::{
     Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, ShellRunner, build_file_index,
@@ -111,6 +112,10 @@ impl lott_tui::Host for ProcessHost {
 
     fn kill_shells(&self) {
         self.shell.kill_all();
+    }
+
+    fn write_export(&self, request: &ExportRequest) -> String {
+        lott_host::write_export(request)
     }
 
     fn request_index(&self, request: IndexRequest, emit: Box<dyn Fn(IndexEvent) + Send>) {

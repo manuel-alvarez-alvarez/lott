@@ -1,0 +1,736 @@
+//! The layout, the scroll, the search and the frame of the transcript viewer.
+
+use std::sync::{Arc, Mutex};
+
+use crate::model::{Activity, Item, MessageKind, Session, SessionId};
+use crate::settings::{Detail, Settings, Thoughts};
+
+use super::blocks::{ItemContext, render_item};
+use super::source::{CodeBlock, search_lines};
+use super::style::RenderOptions;
+use super::{
+    GroupRole, LayoutCache, RowAnchor, TranscriptRow, all_roles, effective_text_width,
+    layout_context, role_at, viewer_cursor, viewer_stops,
+};
+
+/// A place where a line of an item contains the search text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Match {
+    pub item: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// The search of the viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Search {
+    pub text: String,
+    pub current: Option<Match>,
+}
+
+/// The list of the code blocks of an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeList {
+    pub blocks: Vec<CodeBlock>,
+    pub selected: usize,
+}
+
+type FoundKey = (String, usize, u64, Thoughts, String);
+
+/// The state of the viewer that is not in the transcript view of a session.
+#[derive(Debug, Default)]
+pub struct ViewerState {
+    /// The first row of the view.
+    top: Option<RowAnchor>,
+    /// The text of the search input, while it is open.
+    pub(crate) input: Option<String>,
+    pub(crate) search: Option<Search>,
+    pub(crate) list: Option<CodeList>,
+    cache: Mutex<LayoutCache>,
+    found: Mutex<Option<(FoundKey, Arc<Vec<Match>>)>>,
+}
+
+/// The range of the matches of `needle` in `line`, as character offsets.
+pub(crate) fn find_all(line: &str, needle: &str, ignore_case: bool) -> Vec<(usize, usize)> {
+    let fold = |c: char| {
+        if ignore_case {
+            c.to_lowercase().next().unwrap_or(c)
+        } else {
+            c
+        }
+    };
+    let hay: Vec<char> = line.chars().map(fold).collect();
+    let pat: Vec<char> = needle.chars().map(fold).collect();
+    let mut found = Vec::new();
+    if pat.is_empty() || pat.len() > hay.len() {
+        return found;
+    }
+    let mut at = 0;
+    while at + pat.len() <= hay.len() {
+        if hay[at..at + pat.len()] == pat[..] {
+            found.push((at, at + pat.len()));
+            at += pat.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+/// Whether the search ignores the case: the text has no upper case letter.
+pub(crate) fn ignores_case(text: &str) -> bool {
+    !text.chars().any(char::is_uppercase)
+}
+
+/// The options of a render of the viewer: it keeps one column for the mark.
+pub(crate) fn render_options(settings: &Settings, width: u16) -> RenderOptions {
+    RenderOptions {
+        width: effective_text_width(width.saturating_sub(1), settings.ui.max_width),
+        ascii: settings.ui.ascii,
+        syntax_highlight: settings.transcript.syntax_highlight,
+        diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
+        tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
+        spinner: None,
+    }
+}
+
+impl ViewerState {
+    /// Make the layout of the timeline current and read it.
+    fn layout<R>(
+        &self,
+        session: &Session,
+        settings: &Settings,
+        width: u16,
+        read: impl FnOnce(&LayoutCache) -> R,
+    ) -> R {
+        let options = render_options(settings, width);
+        let ctx = layout_context(session, options);
+        let mut cache = self.cache.lock().unwrap();
+        cache.refresh(session, &session.transcript, &ctx, options);
+        read(&cache)
+    }
+
+    /// The matches of the search text in the timeline.
+    pub(crate) fn matches(&self, session: &Session, text: &str) -> Arc<Vec<Match>> {
+        let thoughts = session.transcript.thoughts;
+        let key: FoundKey = (
+            session.id.0.clone(),
+            session.timeline.items().len(),
+            session.timeline.version(),
+            thoughts,
+            text.to_owned(),
+        );
+        let mut found = self.found.lock().unwrap();
+        if let Some((cached, matches)) = found.as_ref()
+            && *cached == key
+        {
+            return Arc::clone(matches);
+        }
+        let ignore = ignores_case(text);
+        let mut matches = Vec::new();
+        for (item, content) in session.timeline.items().iter().enumerate() {
+            for (line, text_line) in search_lines(content, session, thoughts).iter().enumerate() {
+                for (col, _) in find_all(text_line, text, ignore) {
+                    matches.push(Match { item, line, col });
+                }
+            }
+        }
+        let matches = Arc::new(matches);
+        *found = Some((key, Arc::clone(&matches)));
+        matches
+    }
+}
+
+/// The first row of the view, kept in range.
+fn top_row(top: Option<RowAnchor>, cache: &LayoutCache, rows: usize) -> usize {
+    let max_top = cache.total_rows.saturating_sub(rows);
+    top.map_or(max_top, |anchor| cache.row_for_anchor(anchor).min(max_top))
+}
+
+fn anchor_for(cache: &LayoutCache, row: usize, rows: usize) -> RowAnchor {
+    cache.anchor_at(row.min(cache.total_rows.saturating_sub(rows)))
+}
+
+impl ViewerState {
+    /// Put the view at the end of the timeline.
+    pub(crate) fn go_to_end(
+        &mut self,
+        session: &Session,
+        settings: &Settings,
+        width: u16,
+        rows: usize,
+    ) {
+        let anchor = self.layout(session, settings, width, |cache| {
+            anchor_for(cache, cache.total_rows, rows)
+        });
+        self.top = Some(anchor);
+    }
+
+    /// Scroll so that `row` is in view.
+    pub(crate) fn reveal_row(
+        &mut self,
+        session: &Session,
+        settings: &Settings,
+        width: u16,
+        rows: usize,
+        row: usize,
+    ) {
+        let top = self.top;
+        let next = self.layout(session, settings, width, |cache| {
+            let current = top_row(top, cache, rows);
+            if row < current {
+                Some(anchor_for(cache, row, rows))
+            } else if row >= current + rows {
+                Some(anchor_for(cache, row + 1 - rows, rows))
+            } else {
+                None
+            }
+        });
+        if next.is_some() {
+            self.top = next;
+        }
+    }
+
+    /// Scroll so that the first row of `item` is in view, and its last row too when it fits.
+    pub(crate) fn reveal_item(
+        &mut self,
+        session: &Session,
+        settings: &Settings,
+        width: u16,
+        rows: usize,
+        item: usize,
+    ) {
+        let top = self.top;
+        let next = self.layout(session, settings, width, |cache| {
+            let start = *cache.item_starts.get(item)?;
+            let count = cache.items.get(item)?.row_offsets.len();
+            let current = top_row(top, cache, rows);
+            if start < current {
+                Some(anchor_for(cache, start, rows))
+            } else if start + count > current + rows {
+                let row = if count >= rows {
+                    start
+                } else {
+                    start + count - rows
+                };
+                Some(anchor_for(cache, row, rows))
+            } else {
+                None
+            }
+        });
+        if next.is_some() {
+            self.top = next;
+        }
+    }
+
+    /// Scroll by `rows_down` rows (negative: up). Then put the cursor on an item that has a row in view.
+    pub(crate) fn scroll(
+        &mut self,
+        session: &mut Session,
+        settings: &Settings,
+        width: u16,
+        rows: usize,
+        by: isize,
+    ) {
+        let top = self.top;
+        let (anchor, in_view) = self.layout(session, settings, width, |cache| {
+            let current = top_row(top, cache, rows);
+            let max_top = cache.total_rows.saturating_sub(rows);
+            let next = if by >= 0 {
+                (current + by.unsigned_abs()).min(max_top)
+            } else {
+                current.saturating_sub(by.unsigned_abs())
+            };
+            let spans: Vec<(usize, usize, usize)> = (0..cache.items.len())
+                .filter(|&idx| !cache.items[idx].row_offsets.is_empty())
+                .map(|idx| {
+                    (
+                        idx,
+                        cache.item_starts[idx],
+                        cache.items[idx].row_offsets.len(),
+                    )
+                })
+                .collect();
+            (
+                anchor_for(cache, next, rows),
+                spans
+                    .into_iter()
+                    .filter(|&(_, start, count)| start < next + rows && start + count > next)
+                    .map(|(idx, _, _)| idx)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        self.top = Some(anchor);
+        let stops = viewer_stops(session);
+        let visible: Vec<usize> = stops
+            .into_iter()
+            .filter(|idx| in_view.contains(idx))
+            .collect();
+        let Some(cursor) = viewer_cursor(session) else {
+            return;
+        };
+        if visible.contains(&cursor) {
+            return;
+        }
+        let pick = if by >= 0 {
+            visible.first()
+        } else {
+            visible.last()
+        };
+        if let Some(&idx) = pick {
+            session.transcript.viewer_cursor = idx;
+        }
+    }
+}
+
+/// A highlighted run of a row, as character offsets of the text of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    pub start: usize,
+    pub end: usize,
+    /// The run is the current match.
+    pub current: bool,
+}
+
+/// One row of the viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerRow {
+    pub row: TranscriptRow,
+    /// The row belongs to the item of the cursor: it has the mark.
+    pub marked: bool,
+    pub highlights: Vec<Highlight>,
+}
+
+/// The list of code blocks that the viewer shows over its rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerList {
+    pub rows: Vec<String>,
+    pub selected: usize,
+}
+
+/// The frame of the viewer: its rows, its status row and its list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewerFrame {
+    pub rows: Vec<ViewerRow>,
+    /// The width that an item may use, with one column kept for the mark.
+    pub text_width: usize,
+    /// The text of the status row.
+    pub status: String,
+    /// The timeline has no item to show.
+    pub empty: bool,
+    /// The search input is open: the status row shows it.
+    pub input: Option<String>,
+    pub list: Option<ViewerList>,
+}
+
+/// The status row of the viewer, without the search input.
+pub(crate) fn status_line(session: &Session, search: Option<&Search>, matches: &[Match]) -> String {
+    let stops = viewer_stops(session);
+    let place = viewer_cursor(session)
+        .and_then(|cursor| stops.iter().position(|&idx| idx == cursor))
+        .map_or(0, |at| at + 1);
+    let mut text = format!("Transcript · item {place} of {}", stops.len());
+    if let Some(search) = search {
+        text.push_str(&format!(" · /{}", search.text));
+        match (&search.current, matches.is_empty()) {
+            (_, true) => text.push_str(" No match"),
+            (Some(current), false) => {
+                let at = matches
+                    .iter()
+                    .position(|found| found >= current)
+                    .unwrap_or(matches.len() - 1)
+                    + 1;
+                text.push_str(&format!(" {at}/{}", matches.len()));
+            }
+            (None, false) => text.push_str(&format!(" {}", matches.len())),
+        }
+    }
+    text
+}
+
+/// Render the frame of the viewer.
+pub(crate) fn frame(
+    viewer: &ViewerState,
+    session: &Session,
+    settings: &Settings,
+    child_title: &dyn Fn(&SessionId) -> Option<String>,
+    spinner_step: usize,
+    width: u16,
+    height: u16,
+) -> ViewerFrame {
+    let rows_room = usize::from(height).saturating_sub(1);
+    let options = render_options(settings, width);
+    let search = viewer.search.as_ref();
+    let matches = search
+        .filter(|s| !s.text.is_empty())
+        .map(|s| viewer.matches(session, &s.text))
+        .unwrap_or_default();
+    let mut out = ViewerFrame {
+        text_width: options.width,
+        status: status_line(session, search, &matches),
+        input: viewer.input.clone(),
+        list: viewer.list.as_ref().map(|list| ViewerList {
+            rows: list
+                .blocks
+                .iter()
+                .map(|block| {
+                    format!(
+                        "{}  {}",
+                        block.label,
+                        block.code.lines().next().unwrap_or_default()
+                    )
+                })
+                .collect(),
+            selected: list.selected,
+        }),
+        ..ViewerFrame::default()
+    };
+    let view = &session.transcript;
+    let items = session.timeline.items();
+    let stops = viewer_stops(session);
+    if stops.is_empty() || options.width == 0 {
+        out.empty = true;
+        return out;
+    }
+    let cursor = viewer_cursor(session);
+    let running = session.activity() == Activity::Running;
+    let newest = session.newest_item();
+    let ctx = ItemContext {
+        child_title,
+        spinner_step,
+        ..layout_context(session, options)
+    };
+    let needle = search
+        .filter(|s| !s.text.is_empty())
+        .map(|s| s.text.as_str());
+    let current = search.and_then(|s| s.current);
+
+    let mut cache = viewer.cache.lock().unwrap();
+    cache.refresh(session, view, &ctx, options);
+    let top = top_row(viewer.top, &cache, rows_room);
+    let bottom = top + rows_room;
+    let roles = all_roles(items, view);
+    for (idx, item) in items.iter().enumerate() {
+        let count = cache.items[idx].row_offsets.len();
+        if count == 0 {
+            continue;
+        }
+        let start = cache.item_starts[idx];
+        let sep = cache.has_sep_before[idx];
+        let block_start = if sep { start - 1 } else { start };
+        if block_start >= bottom {
+            break;
+        }
+        if start + count <= top {
+            continue;
+        }
+        if sep && start > top && out.rows.len() < rows_room {
+            out.rows.push(ViewerRow {
+                row: TranscriptRow::empty(),
+                marked: false,
+                highlights: Vec::new(),
+            });
+        }
+        let streaming = running
+            && newest == Some(idx)
+            && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
+        let item_ctx = ItemContext {
+            thoughts: view.thoughts,
+            detail: view.item_detail.get(&idx).copied().unwrap_or(view.detail),
+            role: roles[idx],
+            thought_streams: streaming,
+            dimmed: session.is_dimmed(idx),
+            ..ctx
+        };
+        let rendered = render_item(item, item_ctx);
+        let lights = match needle {
+            Some(needle) => {
+                let item_matches: Vec<Match> =
+                    matches.iter().filter(|m| m.item == idx).copied().collect();
+                row_highlights(
+                    &search_lines(item, session, view.thoughts),
+                    &rendered
+                        .iter()
+                        .map(TranscriptRow::plain_text)
+                        .collect::<Vec<_>>(),
+                    &item_matches,
+                    needle,
+                    current,
+                )
+            }
+            None => vec![Vec::new(); rendered.len()],
+        };
+        for (r, (row, highlights)) in rendered.into_iter().zip(lights).enumerate() {
+            let at = start + r;
+            if at < top || at >= bottom {
+                continue;
+            }
+            out.rows.push(ViewerRow {
+                row,
+                marked: cursor == Some(idx),
+                highlights,
+            });
+        }
+        if out.rows.len() >= rows_room {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether the line of a match shows in the rows of the compact detail of `item`.
+pub(crate) fn shows_when_folded(
+    item: &Item,
+    session: &Session,
+    line_text: &str,
+    options: RenderOptions,
+    ctx_thoughts: Thoughts,
+) -> bool {
+    let ctx = ItemContext {
+        session_cwd: session.cwd.as_deref(),
+        terminals: &session.terminals,
+        child_title: &|_| None,
+        children: &session.child_summaries,
+        message_label: &|_| "Session message".to_owned(),
+        thoughts: ctx_thoughts,
+        detail: Detail::Compact,
+        role: GroupRole::Single,
+        thought_streams: false,
+        dimmed: false,
+        spinner_step: 0,
+        options: RenderOptions {
+            width: 4096,
+            ..options
+        },
+    };
+    render_item(item, ctx)
+        .iter()
+        .any(|row| row.plain_text().contains(line_text))
+}
+
+/// Which items a jump looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Jump {
+    Prompt,
+    Tool,
+}
+
+/// Move the cursor to the nearest item of the kind before or after it. A group counts as one tool call.
+pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
+    let stops = viewer_stops(session);
+    let Some(cursor) = viewer_cursor(session) else {
+        return;
+    };
+    let Some(place) = stops.iter().position(|&idx| idx == cursor) else {
+        return;
+    };
+    let items = session.timeline.items();
+    let wanted = |idx: usize| match (&items[idx], kind) {
+        (Item::Message(message), Jump::Prompt) => message.kind == MessageKind::User,
+        (Item::ToolCall(_), Jump::Tool) => true,
+        _ => false,
+    };
+    let found = if forward {
+        stops[place + 1..].iter().copied().find(|&idx| wanted(idx))
+    } else {
+        stops[..place]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| wanted(idx))
+    };
+    if let Some(idx) = found {
+        session.transcript.viewer_cursor = idx;
+    }
+}
+
+/// Make the item of a match show the match: in its own row, and open when the match is in folded detail.
+pub(crate) fn open_for_match(session: &mut Session, found: Match) {
+    let thoughts = session.transcript.thoughts;
+    let items = session.timeline.items();
+    let Some(item) = items.get(found.item) else {
+        return;
+    };
+    let member = role_at(items, found.item, &session.transcript) == GroupRole::Member;
+    let line = search_lines(item, session, thoughts)
+        .get(found.line)
+        .cloned()
+        .unwrap_or_default();
+    let options = RenderOptions {
+        width: 4096,
+        ascii: false,
+        syntax_highlight: false,
+        diff_lines: 40,
+        tool_output_lines: 5,
+        spinner: None,
+    };
+    let folded = !shows_when_folded(item, session, &line, options, thoughts);
+    let view = &mut session.transcript;
+    let current = view
+        .item_detail
+        .get(&found.item)
+        .copied()
+        .unwrap_or(view.detail);
+    if member {
+        view.ungrouped.insert(found.item);
+    }
+    if folded && current == Detail::Compact {
+        view.item_detail.insert(found.item, Detail::Full);
+    }
+}
+
+/// The row of the layout where the match shows, when the item shows it.
+pub(crate) fn match_row(
+    viewer: &ViewerState,
+    session: &Session,
+    settings: &Settings,
+    width: u16,
+    found: Match,
+    matches: &[Match],
+    text: &str,
+) -> Option<usize> {
+    let options = render_options(settings, width);
+    let view = &session.transcript;
+    let items = session.timeline.items();
+    let item = items.get(found.item)?;
+    let start = viewer.layout(session, settings, width, |cache| {
+        cache.item_starts.get(found.item).copied()
+    })?;
+    let roles = all_roles(items, view);
+    let ctx = ItemContext {
+        thoughts: view.thoughts,
+        detail: view
+            .item_detail
+            .get(&found.item)
+            .copied()
+            .unwrap_or(view.detail),
+        role: roles[found.item],
+        ..layout_context(session, options)
+    };
+    let rows = render_item(item, ctx);
+    let item_matches: Vec<Match> = matches
+        .iter()
+        .filter(|m| m.item == found.item)
+        .copied()
+        .collect();
+    let lights = row_highlights(
+        &search_lines(item, session, view.thoughts),
+        &rows
+            .iter()
+            .map(TranscriptRow::plain_text)
+            .collect::<Vec<_>>(),
+        &item_matches,
+        text,
+        Some(found),
+    );
+    if let Some(r) = lights
+        .iter()
+        .position(|row| row.iter().any(|light| light.current))
+    {
+        return Some(start + r);
+    }
+    Some(start)
+}
+
+/// Where a displayed row is in the unwrapped lines: the line, the offset of the
+/// text of the row in the line and its length, and the offset of the text in the row.
+#[derive(Clone, Copy)]
+struct Placed {
+    line: usize,
+    start: usize,
+    len: usize,
+    lead: usize,
+}
+
+fn find_sub(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    (from..=hay.len() - needle.len()).find(|&at| hay[at..at + needle.len()] == *needle)
+}
+
+/// Put each displayed row in the unwrapped `lines` of its item. A wrapped line
+/// shows as several rows, and the rows follow the line in order.
+fn place_rows(lines: &[Vec<char>], rows: &[Vec<char>]) -> Vec<Option<Placed>> {
+    let (mut line, mut pos) = (0usize, 0usize);
+    let mut placed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let lead = row.iter().take_while(|c| c.is_whitespace()).count();
+        let end = row
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map_or(0, |at| at + 1);
+        if end <= lead {
+            placed.push(None);
+            continue;
+        }
+        let body = &row[lead..end];
+        let (mut at_line, mut from) = (line, pos);
+        let mut found = None;
+        while at_line < lines.len() {
+            if let Some(at) = find_sub(&lines[at_line], body, from) {
+                found = Some((at_line, at));
+                break;
+            }
+            at_line += 1;
+            from = 0;
+        }
+        match found {
+            Some((at_line, at)) => {
+                line = at_line;
+                pos = at + body.len();
+                placed.push(Some(Placed {
+                    line: at_line,
+                    start: at,
+                    len: body.len(),
+                    lead,
+                }));
+            }
+            None => placed.push(None),
+        }
+    }
+    placed
+}
+
+/// The highlights of each displayed row of an item. A match is in the unwrapped
+/// lines of the item, so a match that crosses a wrapped row has a part in each row.
+fn row_highlights(
+    lines: &[String],
+    rows: &[String],
+    matches: &[Match],
+    needle: &str,
+    current: Option<Match>,
+) -> Vec<Vec<Highlight>> {
+    let length = needle.chars().count();
+    let ignore = ignores_case(needle);
+    let line_chars: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
+    let row_chars: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
+    place_rows(&line_chars, &row_chars)
+        .into_iter()
+        .zip(rows)
+        .map(|(placed, row)| match placed {
+            Some(place) => matches
+                .iter()
+                .filter(|m| m.line == place.line)
+                .filter_map(|m| {
+                    let from = m.col.max(place.start);
+                    let to = (m.col + length).min(place.start + place.len);
+                    (from < to).then(|| Highlight {
+                        start: place.lead + from - place.start,
+                        end: place.lead + to - place.start,
+                        current: Some(*m) == current,
+                    })
+                })
+                .collect(),
+            // A row that is not in the lines, such as a cut row: search the row itself.
+            None => find_all(row, needle, ignore)
+                .into_iter()
+                .map(|(start, end)| Highlight {
+                    start,
+                    end,
+                    current: false,
+                })
+                .collect(),
+        })
+        .collect()
+}

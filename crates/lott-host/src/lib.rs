@@ -8,6 +8,7 @@ mod clipboard;
 mod config;
 mod editor;
 mod environment;
+mod export;
 mod files;
 mod history;
 mod http;
@@ -28,6 +29,7 @@ pub use clipboard::{
 pub use config::{Config, ConfigError, ConfigFile, FAULT_STATUS, Loaded};
 pub use editor::ProcessEditor;
 pub use environment::Environment;
+pub use export::{write_export, write_export_at};
 pub use files::{Dirs, LottFile, Place};
 pub use history::{read_history, write_history};
 pub use http::{
