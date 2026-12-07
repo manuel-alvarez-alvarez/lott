@@ -3026,7 +3026,7 @@ fn a_v2_error_marks_the_message_not_sent_and_writes_the_note() {
     let rows = transcript_text(&run);
     let message = rows
         .iter()
-        .position(|row| row.starts_with("> fix it"))
+        .position(|row| row.trim() == "fix it")
         .unwrap_or_else(|| panic!("the transcript shows the user message: {rows:#?}"));
     assert!(
         rows[message + 1].contains("not sent"),

@@ -691,6 +691,7 @@ impl Session {
                             id: prompt,
                             echoed: false,
                         }),
+                        sent_at: time,
                         ..Message::new(MessageKind::User, None)
                     }));
                     self.newest_item = Some(place);

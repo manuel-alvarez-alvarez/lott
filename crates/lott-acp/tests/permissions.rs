@@ -133,7 +133,13 @@ impl Loop {
             .transcript_frame(80, 100)
             .rows
             .iter()
-            .map(|row| row.plain_text().trim().to_owned())
+            .map(|row| {
+                let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+                match fact.is_empty() {
+                    true => row.plain_text().trim().to_owned(),
+                    false => format!("{}  [{fact}]", row.plain_text().trim()),
+                }
+            })
             .collect()
     }
 
@@ -165,7 +171,7 @@ fn a_request_for_an_unknown_tool_call_makes_the_tool_call(version: Version) {
     );
     assert_eq!(run.tool_calls(), 1);
     assert!(
-        run.rows().contains(&"○ Write a.txt".to_owned()),
+        run.rows().contains(&"✎ Write a.txt  [○]".to_owned()),
         "{:?}",
         run.rows()
     );
@@ -176,10 +182,10 @@ fn a_request_for_an_unknown_tool_call_makes_the_tool_call(version: Version) {
 fn a_request_changes_the_title_of_the_tool_call(version: Version) {
     let mut run = Loop::new(version);
     run.line(&tool_call_message("s1", "t1", "Terminal", "pending"));
-    assert!(run.rows().contains(&"○ Terminal".to_owned()));
+    assert!(run.rows().contains(&"• Terminal  [○]".to_owned()));
     run.ask(3, json!({ "toolCallId": "t1", "title": "rm -rf build" }));
     assert!(
-        run.rows().contains(&"○ rm -rf build".to_owned()),
+        run.rows().contains(&"• rm -rf build  [○]".to_owned()),
         "{:?}",
         run.rows()
     );
@@ -245,7 +251,7 @@ fn a_request_with_a_diff_makes_the_tool_call_and_shows_the_diff() {
         }),
     );
     assert_eq!(run.tool_calls(), 1);
-    assert!(run.dialog().join("\n").contains("+new"));
+    assert!(run.dialog().join("\n").contains("+ new"));
 }
 
 in_both_versions!(

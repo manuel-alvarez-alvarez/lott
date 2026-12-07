@@ -2,7 +2,7 @@
 //! blocks, thoughts, detail, width, follow, scroll, resize and loading.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use lott_core::action;
 use lott_core::model::{
@@ -11,7 +11,7 @@ use lott_core::model::{
     Severity, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
 };
 use lott_core::settings::{Detail, Thoughts};
-use lott_core::transcript::RowBg;
+use lott_core::transcript::{RowBg, SpanRole};
 use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
 
 fn session_event(event: SessionEvent) -> Event {
@@ -114,11 +114,11 @@ fn submitting_a_prompt_puts_the_user_message_in_the_timeline_before_the_answer()
     state.update(key("enter"));
 
     let before_answer = lines(&state, 80, 20);
-    assert_eq!(before_answer, ["> fix the test"]);
+    assert_eq!(before_answer, ["fix the test"]);
 
     state.update(update("s1", agent_chunk(None, "ok")));
     let after_answer = lines(&state, 80, 20);
-    assert_eq!(after_answer, ["> fix the test", "", "ok"]);
+    assert_eq!(after_answer, ["fix the test", "", "ok"]);
 }
 
 // Scenario: transcript > Echo of the prompt in v1 > Echo with the same text
@@ -139,7 +139,7 @@ fn a_v1_echo_after_submit_replaces_without_duplicating_the_prompt() {
     state.update(update("s1", user_chunk(None, "fix the test")));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["> fix the test"]);
+    assert_eq!(lines(&state, 80, 20), ["fix the test"]);
 }
 
 // Scenario: transcript > Echo of the prompt in v1 > Echo in two chunks with other text
@@ -153,7 +153,7 @@ fn a_two_chunk_echo_replaces_first_and_appends_second() {
     state.update(update("s1", user_chunk(None, "[1 file]")));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["> fix it [1 file]"]);
+    assert_eq!(lines(&state, 80, 20), ["fix it [1 file]"]);
 }
 
 // Scenario: transcript > Prompt with a message ID > Response before the user message
@@ -180,7 +180,7 @@ fn prompt_accepted_before_user_message_updates_the_prompt_in_place() {
     ));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["> fix (2 files)"]);
+    assert_eq!(lines(&state, 80, 20), ["fix (2 files)"]);
 }
 
 // Scenario: transcript > Prompt with a message ID > User message before the response
@@ -207,7 +207,7 @@ fn user_message_before_prompt_accepted_merges_into_the_prompt_place() {
     ));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["> fix"]);
+    assert_eq!(lines(&state, 80, 20), ["fix"]);
 }
 
 // Scenario: transcript > Thoughts toggle > Show the thoughts
@@ -217,7 +217,7 @@ fn alt_t_toggles_thoughts_mode_and_sets_footer_message() {
     state.update(opened("s1"));
     state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
 
-    assert_eq!(lines(&state, 80, 20), ["▸ Thought: one"]);
+    assert_eq!(lines(&state, 80, 20), ["Thought · one"]);
 
     state.update(key("alt+t"));
     assert_eq!(state.footer_message(), Some("Thoughts shown"));
@@ -225,7 +225,7 @@ fn alt_t_toggles_thoughts_mode_and_sets_footer_message() {
 
     state.update(key("alt+t"));
     assert_eq!(state.footer_message(), Some("Thoughts folded"));
-    assert_eq!(lines(&state, 80, 20), ["▸ Thought: one"]);
+    assert_eq!(lines(&state, 80, 20), ["Thought · one"]);
 }
 
 // Scenario: transcript > Thoughts toggle > Other session keeps its mode
@@ -258,7 +258,7 @@ fn toggling_thoughts_in_session_a_leaves_session_b_folded() {
     // Make session B visible by closing session A.
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
     assert_eq!(state.visible().unwrap().id.0, "b");
-    assert_eq!(lines(&state, 80, 20), ["▸ Thought: plan B"]);
+    assert_eq!(lines(&state, 80, 20), ["Thought · plan B"]);
 }
 
 // Scenario: transcript > Detail of a session view > Full detail shows a folded thought
@@ -290,7 +290,7 @@ fn ctrl_o_toggles_detail_between_compact_and_full() {
     state.update(key("ctrl+o"));
     assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
     assert_eq!(state.footer_message(), Some("Compact detail"));
-    assert_eq!(lines(&state, 80, 20), ["▸ Thought: one"]);
+    assert_eq!(lines(&state, 80, 20), ["Thought · one"]);
 }
 
 // Scenario: transcript > Detail toggle > Other session keeps its detail
@@ -320,7 +320,7 @@ fn toggling_detail_in_session_a_leaves_session_b_compact() {
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
     assert_eq!(state.visible().unwrap().id.0, "b");
     assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
-    assert_eq!(lines(&state, 80, 20), ["▸ Thought: first"]);
+    assert_eq!(lines(&state, 80, 20), ["Thought · first"]);
 }
 
 // Scenario: transcript > Scroll actions > Half a page
@@ -344,14 +344,14 @@ fn page_up_scrolls_up_by_half_the_transcript_height() {
     }
     // At the end, transcript (20 rows) shows rows 181..=200.
     let before = lines(&state, 80, 20);
-    assert_eq!(before.first().unwrap(), "· row 181");
-    assert_eq!(before.last().unwrap(), "· row 200");
+    assert_eq!(before.first().unwrap(), "row 181");
+    assert_eq!(before.last().unwrap(), "row 200");
 
     state.update(key("pageup"));
 
     let after = lines(&state, 80, 20);
-    assert_eq!(after.first().unwrap(), "· row 171");
-    assert_eq!(after.last().unwrap(), "· row 190");
+    assert_eq!(after.first().unwrap(), "row 171");
+    assert_eq!(after.last().unwrap(), "row 190");
 }
 
 // Scenario: transcript > Scroll actions > Scroll while a permission dialog is open
@@ -386,12 +386,12 @@ fn page_up_scrolls_while_a_permission_dialog_waits_without_answering_it() {
     ));
     state.take_commands();
     let before_last = lines(&state, 80, 19).last().cloned().unwrap();
-    assert_eq!(before_last, "· row 60");
+    assert_eq!(before_last, "row 60");
 
     state.update(key("pageup"));
 
     let after_last = lines(&state, 80, 19).last().cloned().unwrap();
-    assert_ne!(after_last, "· row 60");
+    assert_ne!(after_last, "row 60");
     assert_eq!(state.visible().unwrap().requests.len(), 1);
     assert!(state.take_commands().is_empty());
 }
@@ -485,7 +485,7 @@ fn new_items_while_scrolled_up_show_count_until_ctrl_end() {
 
     state.update(key("ctrl+end"));
     let at_end = lines(&state, 80, 20);
-    assert_eq!(at_end.last().unwrap(), "✓ Read b.rs");
+    assert_eq!(at_end.last().unwrap(), "• Read b.rs");
     assert!(at_end.iter().all(|row| !row.contains("↓ 3 new")));
 }
 
@@ -581,7 +581,7 @@ fn resize_while_following_keeps_the_last_row_in_view() {
     });
 
     // On 80x20 (idle, empty draft), transcript has 16 rows.
-    assert_eq!(lines(&state, 80, 16).last().unwrap(), "· item 50");
+    assert_eq!(lines(&state, 80, 16).last().unwrap(), "item 50");
 }
 
 // Scenario: transcript > Session that loads > End of a load
@@ -639,7 +639,7 @@ fn warning_notice_shows_bold_title_description_and_opens_no_dialog() {
 
     let frame = state.transcript_frame(80, 20);
     let rows: Vec<String> = frame.rows.iter().map(|r| r.plain_text()).collect();
-    assert_eq!(rows, ["! Rate limit near", "  80% of the hour is used"]);
+    assert_eq!(rows, ["Rate limit near", "80% of the hour is used"]);
     assert!(
         frame.rows[0]
             .spans
@@ -665,7 +665,7 @@ fn notice_with_unknown_severity_shows_info_mark_and_plain_text_title() {
         }),
     ));
 
-    assert_eq!(lines(&state, 80, 20), ["· **x**"]);
+    assert_eq!(lines(&state, 80, 20), ["**x**"]);
 }
 
 // Scenario: transcript > Notices from the agent > Error notice during a turn
@@ -685,7 +685,7 @@ fn error_notice_during_a_running_turn_keeps_activity_running() {
 
     assert_eq!(state.visible().unwrap().activity(), Activity::Running);
     assert!(state.views().dialog().is_none());
-    assert_eq!(lines(&state, 80, 20), ["✗ Quota exceeded"]);
+    assert_eq!(lines(&state, 80, 20), ["Quota exceeded"]);
 }
 
 // Scenario: transcript > Notices are not history > Session opened again
@@ -701,7 +701,7 @@ fn reloading_a_session_without_notice_in_replay_removes_prior_notice() {
             description: None,
         }),
     ));
-    assert_eq!(lines(&state, 80, 20), ["! Rate limit near"]);
+    assert_eq!(lines(&state, 80, 20), ["Rate limit near"]);
 
     // Agent restarts and loads `s1` again with a replay that has no notice.
     state.update(opened("s1"));
@@ -862,7 +862,7 @@ fn completed_compaction_keeps_all_ten_earlier_items_and_appends_after_them() {
     assert_eq!(state.visible().unwrap().timeline.items().len(), 11);
     let shown = lines(&state, 80, 20);
     for i in 1..=10 {
-        assert_eq!(shown[i - 1], format!("· item {i}"));
+        assert_eq!(shown[i - 1], format!("item {i}"));
     }
     assert_eq!(shown[10], "");
     assert_eq!(shown[11], "Context compacted");
@@ -873,4 +873,338 @@ fn folded_thoughts() -> State {
     let mut settings = Settings::default();
     settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
     State::new(settings, Vec::new())
+}
+
+// ---- The identity of the transcript: the gutter, the text column, the time. ----
+
+/// A state with one open session, built from the default settings.
+fn state_with(edit: impl FnOnce(&mut Settings)) -> State {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    edit(&mut settings);
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state
+}
+
+/// The rows of the transcript, as rows of the model.
+fn rows(state: &State, width: u16, height: u16) -> Vec<lott_core::transcript::TranscriptRow> {
+    state.transcript_frame(width, height).rows
+}
+
+/// The icon in column 1 of a row, with its role.
+fn gutter(row: &lott_core::transcript::TranscriptRow) -> Option<(String, SpanRole)> {
+    row.gutter
+        .as_ref()
+        .map(|icon| (icon.text.clone(), icon.style.role))
+}
+
+/// The row that has `text` as its text.
+fn row_of<'a>(
+    rows: &'a [lott_core::transcript::TranscriptRow],
+    text: &str,
+) -> &'a lott_core::transcript::TranscriptRow {
+    rows.iter()
+        .find(|row| row.plain_text() == text)
+        .unwrap_or_else(|| panic!("no row {text:?}"))
+}
+
+fn note(kind: NoteKind, text: &str) -> SessionUpdate {
+    SessionUpdate::Note(Note {
+        kind,
+        text: text.into(),
+    })
+}
+
+fn read(id: &str) -> SessionUpdate {
+    SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(format!("Read {id}")),
+        kind: Field::Value(lott_core::model::ToolKind::Read),
+        status: Field::Value(ToolStatus::Completed),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+// Scenario: transcript > Gutter of each item > Gutter table
+#[test]
+fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row() {
+    let mut state = state_with(|_| {});
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+    state.update(update("s1", thought_chunk(None, "plan")));
+    state.update(update("s1", agent_chunk(None, "answer")));
+    state.update(update("s1", note(NoteKind::Information, "information")));
+    state.update(update("s1", note(NoteKind::Warning, "warning")));
+    state.update(update("s1", note(NoteKind::Error, "error")));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Warning,
+            title: "careful".into(),
+            description: Some("second row".into()),
+        }),
+    ));
+    state.update(update("s1", read("a")));
+    state.update(update("s1", read("b")));
+
+    let shown = rows(&state, 80, 40);
+    let icon = |text: &str| gutter(row_of(&shown, text));
+    assert_eq!(icon("hi"), Some(("»".into(), SpanRole::User)));
+    assert_eq!(icon("plan"), Some(("∴".into(), SpanRole::Thought)));
+    assert_eq!(icon("answer"), Some(("◇".into(), SpanRole::Avatar)));
+    assert_eq!(icon("information"), Some(("·".into(), SpanRole::Info)));
+    assert_eq!(icon("warning"), Some(("!".into(), SpanRole::Warning)));
+    assert_eq!(icon("error"), Some(("✗".into(), SpanRole::Error)));
+    assert_eq!(icon("careful"), Some(("!".into(), SpanRole::Warning)));
+    assert_eq!(
+        icon("Explored · 2 reads"),
+        Some(("⊞".into(), SpanRole::Gutter)),
+        "the folded run"
+    );
+    // The icon shows only on the first row of an item.
+    assert_eq!(icon("second row"), None);
+}
+
+// Scenario: transcript > Gutter of each item > Shell command item
+#[test]
+fn the_row_of_a_shell_command_has_an_empty_gutter_and_starts_with_the_command() {
+    let mut state = state_with(|_| {});
+    typed(&mut state, "!sleep 60");
+    state.update(key("enter"));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(gutter(&shown[0]), None);
+    assert!(shown[0].plain_text().starts_with("$ sleep 60"));
+}
+
+// Scenario: transcript > Look of an agent message > Agent message rows
+#[test]
+fn an_agent_message_has_its_icon_on_the_first_row_only_and_the_role_agent_in_its_text() {
+    let mut state = state_with(|_| {});
+    let text = "word ".repeat(24);
+    state.update(update("s1", agent_chunk(None, text.trim_end())));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown.len(), 2, "120 characters wrap at 75 columns");
+    assert_eq!(gutter(&shown[0]), Some(("◇".into(), SpanRole::Avatar)));
+    assert_eq!(gutter(&shown[1]), None);
+    for row in &shown {
+        assert_eq!(row.bg, RowBg::None, "an agent message has no plane");
+        assert!(
+            row.spans
+                .iter()
+                .all(|span| span.style.role == SpanRole::Agent)
+        );
+    }
+}
+
+// Requirement: transcript > Look of an agent message: each message shows the agent icon.
+#[test]
+fn two_agent_messages_in_a_row_each_show_the_agent_icon() {
+    let mut state = state_with(|_| {});
+    state.update(update("s1", agent_chunk(Some("m1"), "one")));
+    state.update(update("s1", agent_chunk(Some("m2"), "two")));
+
+    let shown = rows(&state, 80, 10);
+    let icon = |text: &str| gutter(row_of(&shown, text));
+    assert_eq!(icon("one"), Some(("◇".into(), SpanRole::Avatar)));
+    assert_eq!(icon("two"), Some(("◇".into(), SpanRole::Avatar)));
+}
+
+/// Send the prompt `fix` at the wall time `hours:minutes` UTC.
+fn sent_at(state: &mut State, hours: u64, minutes: u64) {
+    state.set_wall_time(SystemTime::UNIX_EPOCH + Duration::from_secs(hours * 3600 + minutes * 60));
+    typed(state, "fix");
+    state.update(key("enter"));
+}
+
+fn fact(row: &lott_core::transcript::TranscriptRow) -> String {
+    row.fact.iter().map(|span| span.text.as_str()).collect()
+}
+
+// Scenario: transcript > Time of a user message > Time on a wide screen
+#[test]
+fn a_user_message_shows_the_time_of_its_send_at_the_right_edge_on_a_wide_screen() {
+    let mut state = state_with(|_| {});
+    sent_at(&mut state, 14, 2);
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(fact(&shown[0]), "14:02");
+    assert_eq!(shown[0].fact[0].style.role, SpanRole::TextDim);
+}
+
+// Scenario: transcript > Time of a user message > Time on a wide screen
+#[test]
+fn the_time_of_a_user_message_is_the_local_time() {
+    let mut state = state_with(|_| {});
+    state.set_utc_offset(-5 * 3600);
+    sent_at(&mut state, 3, 30);
+
+    // 03:30 UTC is 22:30 of the day before, five hours west of UTC.
+    assert_eq!(fact(&rows(&state, 80, 10)[0]), "22:30");
+}
+
+// Scenario: transcript > Time of a user message > No time on a narrow screen
+#[test]
+fn a_user_message_shows_no_time_on_a_screen_of_less_than_60_columns() {
+    let mut state = state_with(|_| {});
+    sent_at(&mut state, 14, 2);
+
+    assert_eq!(fact(&rows(&state, 59, 10)[0]), "");
+    assert_eq!(fact(&rows(&state, 40, 10)[0]), "");
+    assert_eq!(fact(&rows(&state, 60, 10)[0]), "14:02");
+}
+
+// Scenario: transcript > Time of a user message > Replayed user message
+#[test]
+fn a_user_message_of_a_replay_shows_no_time() {
+    let mut state = state_with(|_| {});
+    state.update(replayed("s1", user_chunk(None, "from the past")));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown[0].plain_text(), "from the past");
+    assert_eq!(fact(&shown[0]), "");
+}
+
+// Scenario: transcript > Shown and hidden thoughts > Thoughts show by default
+#[test]
+fn the_thoughts_show_on_the_card_when_the_configuration_does_not_set_the_mode() {
+    let mut state = state_with(|_| {});
+    state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown[0].plain_text(), "one");
+    assert_eq!(shown[2].plain_text(), "two");
+    assert_eq!(gutter(&shown[0]), Some(("∴".into(), SpanRole::Thought)));
+    for row in [&shown[0], &shown[2]] {
+        assert_eq!(row.bg, RowBg::Thought);
+        assert!(
+            row.spans
+                .iter()
+                .all(|span| span.style.role == SpanRole::Thought)
+        );
+    }
+}
+
+// Scenario: transcript > Shown and hidden thoughts > Shown thought
+#[test]
+fn the_card_of_a_thought_is_as_wide_as_its_widest_row() {
+    let mut state = state_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
+    state.update(update("s1", thought_chunk(None, "one\n\nthree words")));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown[0].plane_width, "three words".len());
+    assert_eq!(shown[2].plane_width, "three words".len());
+}
+
+// Requirement: transcript > Gutter of each item: each icon has its ASCII form.
+#[test]
+fn the_icons_of_the_gutter_have_an_ascii_form() {
+    let mut state = state_with(|settings| settings.ui.ascii = true);
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+    state.update(update("s1", thought_chunk(None, "plan")));
+    state.update(update("s1", agent_chunk(None, "answer")));
+    state.update(update("s1", note(NoteKind::Information, "information")));
+    state.update(update("s1", note(NoteKind::Warning, "warning")));
+    state.update(update("s1", note(NoteKind::Error, "error")));
+    state.update(update("s1", read("a")));
+    state.update(update("s1", read("b")));
+
+    let shown = rows(&state, 80, 40);
+    let icon = |text: &str| gutter(row_of(&shown, text)).map(|(glyph, _)| glyph);
+    assert_eq!(icon("hi").as_deref(), Some(">"));
+    assert_eq!(icon("plan").as_deref(), Some(":"));
+    assert_eq!(icon("answer").as_deref(), Some("~"));
+    assert_eq!(icon("information").as_deref(), Some("-"));
+    assert_eq!(icon("warning").as_deref(), Some("!"));
+    assert_eq!(icon("error").as_deref(), Some("x"));
+    assert_eq!(icon("Explored - 2 reads").as_deref(), Some("#"));
+    // No glyph of the transcript is outside ASCII.
+    for row in &shown {
+        assert!(row.plain_text().is_ascii(), "{:?}", row.plain_text());
+        assert!(fact(row).is_ascii(), "{:?}", fact(row));
+    }
+}
+
+// Requirement: transcript > Look of a user message: the text has the role `user`.
+#[test]
+fn the_text_of_a_user_message_has_the_role_user_and_the_plane_user_background() {
+    let mut state = state_with(|_| {});
+    typed(&mut state, "first");
+    state.update(key("ctrl+j"));
+    typed(&mut state, "second");
+    state.update(key("enter"));
+
+    let shown = rows(&state, 80, 10);
+    for row in &shown[..2] {
+        assert_eq!(row.bg, RowBg::User);
+        assert!(
+            row.spans
+                .iter()
+                .all(|span| span.style.role == SpanRole::User
+                    && !span.style.bold
+                    && !span.style.dim)
+        );
+    }
+    // Only the first row has the icon.
+    assert!(shown[0].gutter.is_some());
+    assert!(shown[1].gutter.is_none());
+}
+
+// Scenario: transcript > Text width > Limit larger than the screen
+#[test]
+fn the_text_column_of_a_screen_of_60_columns_is_55_columns_wide() {
+    let mut state = state_with(|settings| settings.ui.max_width = 80);
+    state.update(update("s1", agent_chunk(None, &"a".repeat(120))));
+
+    let frame = state.transcript_frame(60, 10);
+    assert_eq!(frame.text_width, 55);
+    assert_eq!(frame.rows[0].plain_text().chars().count(), 55);
+}
+
+// Scenario: transcript > Text width > Wide screen with a limit
+#[test]
+fn ui_max_width_limits_the_text_column_from_column_4() {
+    let mut state = state_with(|settings| settings.ui.max_width = 80);
+    state.update(update("s1", agent_chunk(None, &"a".repeat(300))));
+
+    let frame = state.transcript_frame(120, 10);
+    assert_eq!(frame.text_width, 80, "columns 4 to 83");
+    for row in &frame.rows {
+        assert!(row.plain_text().chars().count() <= 80);
+    }
+}
+
+// Scenario: transcript > Folded thoughts > Long first line
+#[test]
+fn a_long_first_line_of_a_folded_thought_ends_with_an_ellipsis_in_column_38() {
+    let mut state = state_with(|settings| settings.transcript.thoughts = Thoughts::Folded);
+    state.update(update("s1", thought_chunk(None, &"x".repeat(100))));
+
+    let shown = rows(&state, 40, 10);
+    let text = shown[0].plain_text();
+    assert!(text.starts_with("Thought · x"));
+    assert!(text.ends_with('…'));
+    // The text starts in column 4: its last cell is column 4 + 35 - 1 = 38.
+    assert_eq!(4 + text.chars().count() - 1, 38);
+}
+
+// Scenario: transcript > Time of a user message > Time on a wide screen
+#[test]
+fn a_long_first_line_leaves_room_for_the_time_and_loses_no_text() {
+    let mut state = state_with(|_| {});
+    state.set_wall_time(SystemTime::UNIX_EPOCH + Duration::from_secs(14 * 3600 + 2 * 60));
+    let prompt = "word ".repeat(20).trim_end().to_owned();
+    typed(&mut state, &prompt);
+    state.update(key("enter"));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(fact(&shown[0]), "14:02");
+    // The text and the gap of 2 columns leave room for the 5 columns of the time.
+    assert!(shown[0].plain_text().chars().count() <= 75 - 7);
+    let text: Vec<String> = shown.iter().map(|row| row.plain_text()).collect();
+    assert!(text.iter().all(|row| !row.contains('…')), "{text:?}");
+    assert_eq!(text.join(" "), prompt);
 }

@@ -71,3 +71,10 @@ pub fn write_export(request: &ExportRequest) -> String {
             .datetime(),
     )
 }
+
+/// The offset of the local time from UTC now, in seconds.
+pub fn local_utc_offset() -> i32 {
+    jiff::tz::TimeZone::system()
+        .to_offset(jiff::Timestamp::now())
+        .seconds()
+}

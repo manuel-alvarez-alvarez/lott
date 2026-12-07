@@ -594,7 +594,7 @@ fn the_resume_line_comes_after_the_terminal_restore(version: Version) {
     wait_for_text(&terminal, "Type a prompt");
 
     terminal.press(b"hi\r");
-    wait_for_text(&terminal, "> hi");
+    wait_for_text(&terminal, "»  hi");
     wait_for_text_gone(&terminal, "Working");
     quit(&mut terminal);
 

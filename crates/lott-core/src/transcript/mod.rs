@@ -15,6 +15,7 @@ pub(crate) mod wrap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use crate::icons::IconForm;
 use crate::model::{Activity, Item, MessageKind, Session, SessionId, ToolKind, ToolStatus};
 use crate::settings::{Detail, Settings, Thoughts};
 
@@ -24,11 +25,25 @@ pub use style::{
 };
 pub use syntax::Language;
 pub use viewer::{Highlight, ViewerFrame, ViewerList, ViewerRow, ViewerState};
-pub use wrap::effective_text_width;
+pub use wrap::{TEXT_COLUMN, effective_text_width};
 
 use blocks::{ItemContext, item_shows_row, render_item, render_sticky_prompt};
 use style::RenderOptions;
 use tool::{GroupRole, can_group};
+
+/// The fewest screen columns at which a user message shows its time.
+pub const TIME_COLUMNS: u16 = 60;
+
+/// What the user's screen decides about the look of the rows: the form of the
+/// icons, the local time and the step of the spinner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Face {
+    pub icons: IconForm,
+    /// The offset of the local time from UTC, in seconds.
+    pub utc_offset: i32,
+    /// The step of the one spinner clock. `None`: no motion.
+    pub spinner_step: Option<usize>,
+}
 
 /// Hint shown in the transcript while the visible session has no items.
 pub const EMPTY_SESSION_HINT: &str = "Type a prompt. ? for help.";
@@ -177,8 +192,12 @@ impl LayoutCache {
         options: RenderOptions,
     ) {
         let params = CacheParams {
+            // The step, the icons and the offset of the time change no row count.
+            // `show_time` does: the first row of a user message leaves room for it.
             options: RenderOptions {
                 spinner: None,
+                icons: IconForm::default(),
+                utc_offset: 0,
                 ..options
             },
             thoughts: view.thoughts,
@@ -501,8 +520,9 @@ pub(crate) fn render_session_frame(
     message_label: &dyn Fn(&crate::model::SessionMessage) -> String,
     width: u16,
     height: u16,
-    spinner_step: Option<usize>,
+    face: Face,
 ) -> TranscriptFrame {
+    let spinner_step = face.spinner_step;
     let text_width = effective_text_width(width, settings.ui.max_width);
     let viewport = usize::from(height);
     if viewport == 0 || text_width == 0 {
@@ -515,6 +535,9 @@ pub(crate) fn render_session_frame(
     let options = RenderOptions {
         width: text_width,
         ascii: settings.ui.ascii,
+        icons: face.icons,
+        show_time: width >= TIME_COLUMNS,
+        utc_offset: face.utc_offset,
         syntax_highlight: settings.transcript.syntax_highlight,
         diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
@@ -540,15 +563,17 @@ pub(crate) fn render_session_frame(
     if items.is_empty() {
         let cut = crate::safety::truncate_to_width_ellipsis(
             EMPTY_SESSION_HINT,
-            text_width,
+            usize::from(width),
             options.display(),
         );
+        let mut row = TranscriptRow::from_spans(
+            vec![TranscriptSpan::new(cut, SpanStyle::dim())],
+            RowBg::None,
+            0,
+        );
+        row.bare = true;
         return TranscriptFrame {
-            rows: vec![TranscriptRow::from_spans(
-                vec![TranscriptSpan::new(cut, SpanStyle::dim())],
-                RowBg::None,
-                0,
-            )],
+            rows: vec![row],
             text_width,
         };
     }

@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 
 use crate::palette::Palette;
+use crate::screen::{GutterRow, TEXT_COLUMN, gutter_line};
 
 /// Render the visible session's transcript into `area`.
 pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now: Instant) {
@@ -23,9 +24,9 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
     }
     let tf = state.transcript_frame_at(area.width, area.height, now);
     let theme = Palette::of(state);
-    let fill_width =
-        u16::try_from(tf.text_width.min(usize::from(area.width))).unwrap_or(area.width);
+    let text_width = tf.text_width;
     let hyperlinks = state.hyperlinks_on();
+    let spinner = spinner_frame(state, now);
 
     for (idx, row) in tf.rows.into_iter().enumerate() {
         let Ok(rel_y) = u16::try_from(idx) else {
@@ -34,31 +35,153 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
         if rel_y >= area.height {
             break;
         }
-        let row_rect = Rect::new(area.x, area.y + rel_y, fill_width, 1);
-        let row_bg = row_background(row.bg);
-        if let Some(role) = row_bg {
-            let mut bg_style = theme.fill(role);
-            if row.dimmed {
-                bg_style = bg_style.add_modifier(Modifier::DIM);
-            }
-            frame.buffer_mut().set_style(row_rect, bg_style);
-        }
+        let row_rect = Rect::new(area.x, area.y + rel_y, area.width, 1);
         if hyperlinks {
-            let mut x = area.x;
-            let end = area.x.saturating_add(fill_width);
-            for span in &row.spans {
-                let width =
-                    u16::try_from(lott_core::safety::display_width(&span.text)).unwrap_or(u16::MAX);
-                if let Some(link) = span.style.link {
-                    crate::links::record(row_rect.y, x, x.saturating_add(width).min(end), link);
-                }
-                x = x.saturating_add(width);
-            }
+            record_links(&row, row_rect, text_width);
         }
-        let line = to_ratatui_line(row, row_bg, &theme, spinner_frame(state, now));
-        frame.render_widget(line, row_rect);
+        draw_row(
+            state,
+            frame,
+            row,
+            row_rect,
+            RowParts {
+                bar: None,
+                highlights: &[],
+                text_width,
+                spinner,
+            },
+            &theme,
+        );
     }
-    show_selection(state, SelectView::Transcript, area, fill_width, frame);
+    show_selection(
+        state,
+        SelectView::Transcript,
+        area,
+        area.width.saturating_sub(1),
+        frame,
+    );
+}
+
+/// Record the hyperlinks of the spans of `row`, which is drawn in `rect`.
+fn record_links(row: &TranscriptRow, rect: Rect, text_width: usize) {
+    let end = rect.x.saturating_add(rect.width.saturating_sub(1));
+    let mut x = rect.x.saturating_add(TEXT_COLUMN);
+    let limit = x.saturating_add(u16::try_from(text_width).unwrap_or(u16::MAX));
+    for span in &row.spans {
+        let width = u16::try_from(lott_core::safety::display_width(&span.text)).unwrap_or(u16::MAX);
+        if let Some(link) = span.style.link {
+            crate::links::record(rect.y, x, x.saturating_add(width).min(end).min(limit), link);
+        }
+        x = x.saturating_add(width);
+    }
+}
+
+/// What a row has besides its text.
+struct RowParts<'a> {
+    /// The bar in column 0: the cursor of the viewer.
+    bar: Option<Span<'static>>,
+    highlights: &'a [Highlight],
+    /// The width of the text column.
+    text_width: usize,
+    spinner: &'a str,
+}
+
+/// Draw `row` in `rect`: the plane of its background, the icon of the
+/// gutter, the text from column 4 and the fact at the right edge.
+fn draw_row(
+    state: &State,
+    frame: &mut Frame,
+    row: TranscriptRow,
+    rect: Rect,
+    parts: RowParts<'_>,
+    theme: &Palette,
+) {
+    let row_bg = row_background(row.bg);
+    let text_cells: usize = row
+        .spans
+        .iter()
+        .map(|span| lott_core::safety::display_width(&span.text))
+        .sum();
+    let fact: Vec<Span<'static>> = row
+        .fact
+        .iter()
+        .map(|span| {
+            Span::styled(
+                span.text.clone(),
+                span_style(span.style, false, None, theme),
+            )
+        })
+        .collect();
+    let fact_width: usize = fact.iter().map(Span::width).sum();
+    if let Some(role) = row_bg {
+        let plane = plane(row.bg, text_cells.max(row.plane_width), parts.text_width);
+        let from = rect.x.saturating_add(plane.0);
+        let limit = rect.x.saturating_add(rect.width.saturating_sub(1));
+        let mut to = rect.x.saturating_add(plane.1).min(limit);
+        // The plane never reaches the gap before the fact, nor the fact.
+        if fact_width > 0 {
+            let fact_at = limit.saturating_sub(u16::try_from(fact_width).unwrap_or(0));
+            to = to.min(fact_at.saturating_sub(1));
+        }
+        if from < to {
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(from, rect.y, to - from, 1), theme.fill(role));
+        }
+    }
+    let gutter = row.gutter.as_ref().map(|span| {
+        Span::styled(
+            span.text.clone(),
+            span_style(span.style, false, None, theme),
+        )
+    });
+    let bare = row.bare;
+    let line = to_ratatui_line(row, row_bg, theme, parts.spinner);
+    let line = highlighted(line, parts.highlights, theme);
+    if bare {
+        frame.render_widget(line, rect);
+        return;
+    }
+    let placeholder = (fact_width > 0).then(|| Span::raw(" ".repeat(fact_width)));
+    let drawn = gutter_line(
+        state,
+        GutterRow {
+            bar: parts.bar,
+            icon: gutter,
+            text: line.spans,
+            fact: placeholder,
+            fill: Style::new(),
+        },
+        rect.width,
+    );
+    frame.render_widget(drawn, rect);
+    // The room of the fact is the width that the row has after its text column.
+    let room = usize::from(rect.width).saturating_sub(usize::from(TEXT_COLUMN) + 1);
+    if fact_width > 0 && fact_width <= room {
+        let x = rect
+            .x
+            .saturating_add(rect.width.saturating_sub(1))
+            .saturating_sub(u16::try_from(fact_width).unwrap_or(0));
+        frame.render_widget(
+            Line::from(fact),
+            Rect::new(x, rect.y, u16::try_from(fact_width).unwrap_or(0), 1),
+        );
+    }
+}
+
+/// The columns of the plane of a row, from the start of the row: a user
+/// message and a thought cover the text and one cell before and after it. A
+/// code block and a diff cover the text column.
+fn plane(bg: RowBg, text_cells: usize, text_width: usize) -> (u16, u16) {
+    let column = usize::from(TEXT_COLUMN);
+    let (from, to) = match bg {
+        RowBg::User | RowBg::Thought => (column - 1, column + text_cells + 1),
+        _ => (column, column + text_width),
+    };
+    (
+        u16::try_from(from).unwrap_or(u16::MAX),
+        u16::try_from(to).unwrap_or(u16::MAX),
+    )
 }
 
 /// The role of the background of a row.
@@ -66,6 +189,7 @@ fn row_background(bg: RowBg) -> Option<Role> {
     match bg {
         RowBg::None => None,
         RowBg::User => Some(Role::UserBackground),
+        RowBg::Thought => Some(Role::ThoughtBackground),
         RowBg::Code => Some(Role::CodeBackground),
         RowBg::DiffAdded => Some(Role::DiffAddedBackground),
         RowBg::DiffRemoved => Some(Role::DiffRemovedBackground),
@@ -157,8 +281,6 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
     let theme = Palette::of(state);
     let mark = if settings.ui.ascii { "|" } else { "\u{258c}" };
     let body = area.height.saturating_sub(1);
-    let fill = u16::try_from(text_width.min(usize::from(area.width.saturating_sub(1))))
-        .unwrap_or(area.width);
     if empty {
         frame.render_widget(
             Line::from("No items").style(theme.dim()),
@@ -173,29 +295,37 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
             break;
         }
         let y = area.y + rel_y;
-        if viewer_row.marked {
-            frame.render_widget(
-                Span::styled(mark, theme.text(Role::Accent)),
-                Rect::new(area.x, y, 1, 1),
-            );
-        }
-        let row = viewer_row.row;
-        let row_rect = Rect::new(area.x + 1, y, fill, 1);
-        let row_bg = row_background(row.bg);
-        if let Some(role) = row_bg {
-            frame.buffer_mut().set_style(row_rect, theme.fill(role));
-        }
-        let line = to_ratatui_line(row, row_bg, &theme, " ");
-        let line = highlighted(line, &viewer_row.highlights, &theme);
-        frame.render_widget(line, row_rect);
+        let bar = viewer_row
+            .marked
+            .then(|| Span::styled(mark, theme.text(Role::Accent)));
+        let row_rect = Rect::new(area.x, y, area.width, 1);
+        draw_row(
+            state,
+            frame,
+            viewer_row.row,
+            row_rect,
+            RowParts {
+                bar,
+                highlights: &viewer_row.highlights,
+                text_width,
+                spinner: " ",
+            },
+            &theme,
+        );
     }
-    let rows_area = Rect::new(area.x + 1, area.y, fill, body);
+    let rows_area = Rect::new(area.x, area.y, area.width, body);
     crate::hits::set_viewer(crate::hits::ViewerHit {
         rows: rows_area,
         width: area.width,
         height: area.height,
     });
-    show_selection(state, SelectView::Viewer, rows_area, fill, frame);
+    show_selection(
+        state,
+        SelectView::Viewer,
+        rows_area,
+        area.width.saturating_sub(1),
+        frame,
+    );
     if let Some(list) = list {
         let height = u16::try_from(list.rows.len() + 2)
             .unwrap_or(u16::MAX)
@@ -292,6 +422,9 @@ fn role_of(role: SpanRole) -> Role {
         SpanRole::Info => Role::Info,
         SpanRole::Border => Role::Border,
         SpanRole::Link => Role::Link,
+        SpanRole::Avatar => Role::Avatar,
+        SpanRole::Gutter => Role::Gutter,
+        SpanRole::ToolText => Role::ToolText,
         SpanRole::SyntaxKeyword => Role::SyntaxKeyword,
         SpanRole::SyntaxString => Role::SyntaxString,
         SpanRole::SyntaxComment => Role::SyntaxComment,
@@ -317,7 +450,13 @@ fn span_style(s: SpanStyle, row_dimmed: bool, row_bg: Option<Role>, theme: &Pale
     let bg_role = word_bg
         .or(s.code_bg.then_some(Role::CodeBackground))
         .or(row_bg);
-    let role = role_of(s.role);
+    // Text of less weight and the rows that the agent dropped take the role
+    // `text_dim`. The style of a role comes from the theme.
+    let role = if s.dim || row_dimmed {
+        Role::TextDim
+    } else {
+        role_of(s.role)
+    };
     // The colour sequences of command output come before the role.
     let mut style = match bg_role {
         Some(bg) => theme.on(role, bg),
@@ -329,12 +468,10 @@ fn span_style(s: SpanStyle, row_dimmed: bool, row_bg: Option<Role>, theme: &Pale
     if let Some(bg) = s.bg.and_then(|colour| theme.output(colour)) {
         style = style.bg(bg);
     }
+    // The marks of the content: emphasis, a link and a strike. They add no colour.
     let mut mods = Modifier::empty();
     if s.bold {
         mods |= Modifier::BOLD;
-    }
-    if s.dim || row_dimmed {
-        mods |= Modifier::DIM;
     }
     if s.italic {
         mods |= Modifier::ITALIC;

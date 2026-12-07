@@ -57,7 +57,6 @@ pub(crate) fn render_markdown(
                 let line = ch.repeat(options.width);
                 let mut rule_style = base_style;
                 rule_style.role = SpanRole::Border;
-                rule_style.dim = true;
                 out.push(TranscriptRow::from_spans(
                     vec![TranscriptSpan::new(line, rule_style)],
                     RowBg::None,

@@ -26,9 +26,9 @@ Requirements:
 
 ## 2. Transcript
 
-- [ ] 2.1 Draw each item with its gutter icon: user plane and time, agent icon, thought card, notes, notices and compaction.
-- [ ] 2.2 Wrap the text in the text column, and draw the sticky prompt with the user icon.
-- [ ] 2.3 Draw the tool row with its kind icon, its facts, its status icon at the right edge, and the diff with old and new numbers.
+- [x] 2.1 Draw each item with its gutter icon: user plane and time, agent icon, thought card, notes, notices and compaction.
+- [x] 2.2 Wrap the text in the text column, and draw the sticky prompt with the user icon.
+- [x] 2.3 Draw the tool row with its kind icon, its facts, its status icon at the right edge, and the diff with old and new numbers.
 
 Requirements:
 

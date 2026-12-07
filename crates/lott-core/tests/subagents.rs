@@ -206,9 +206,7 @@ fn full_detail_shows_the_last_line_of_the_newest_agent_message_as_dim_text() {
         .find(|row| row.plain_text().contains("Found 3 files"))
         .expect("the preview shows");
     assert!(row.spans.iter().any(|span| {
-        span.text.contains("Found 3 files")
-            && span.style.dim
-            && span.style.role == SpanRole::TextDim
+        span.text.contains("Found 3 files") && span.style.role == SpanRole::TextDim
     }));
 }
 
@@ -832,7 +830,7 @@ fn the_agent_confirms_the_stop_with_idle_and_cancelled() {
 
     assert_eq!(trimmed(&state), ["○ Explore"]);
     press(&mut state, "enter");
-    assert_eq!(trimmed(&state), ["· Interrupted"]);
+    assert_eq!(trimmed(&state), ["Interrupted"]);
 }
 
 // Scenario: subagents > Child session that stops > Second stop

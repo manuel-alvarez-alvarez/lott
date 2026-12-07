@@ -196,6 +196,8 @@ pub struct Message {
     pub prompt: Option<SentPrompt>,
     /// The agent did not take the prompt (v2), with the cause for the user.
     pub not_sent: Option<String>,
+    /// The time at which the user sent the prompt. A replay has none.
+    pub sent_at: Option<std::time::SystemTime>,
 }
 
 impl Message {
@@ -206,6 +208,7 @@ impl Message {
             content: Vec::new(),
             prompt: None,
             not_sent: None,
+            sent_at: None,
         }
     }
 }

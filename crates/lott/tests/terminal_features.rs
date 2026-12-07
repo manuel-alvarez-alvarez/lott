@@ -1803,10 +1803,10 @@ fn the_click_table_has_its_effects(version: Version) {
         config: "[transcript]\nthoughts = \"folded\"\n",
         ..Start::default()
     });
-    wait_for_text(&terminal, "Thought:");
+    wait_for_text(&terminal, "Thought ·");
     assert!(!flowing_text(&terminal.screen()).contains("second thought"));
     let folded = rows(&terminal);
-    let row = row_of(&terminal, "Thought:");
+    let row = row_of(&terminal, "Thought ·");
     click(&mut terminal, 4, row);
     wait_for_text(&terminal, "second thought");
     // The open thought has no mark row: click its first row.
@@ -2025,7 +2025,9 @@ fn a_drag_copies_the_selected_rows(version: Version) {
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "beta two");
     let first = row_of(&terminal, "alpha one");
-    drag(&mut terminal, (0, first), (8, first));
+    // The text starts after the gutter: the copy leaves the gutter out.
+    let column = column_of(&terminal, first, "alpha one");
+    drag(&mut terminal, (column, first), (column + 8, first));
     wait_for_text(&terminal, "Copied 1 line (pbcopy)");
     wait_for_file(&terminal, &pbcopy, "alpha one");
 }

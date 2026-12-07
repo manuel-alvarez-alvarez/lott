@@ -103,10 +103,6 @@ pub(crate) fn highlight_code(
 fn with_role(base: SpanStyle, role: SpanRole) -> SpanStyle {
     let mut s = base;
     s.role = role;
-    if role == SpanRole::SyntaxComment {
-        s.dim = true;
-        s.italic = true;
-    }
     s
 }
 

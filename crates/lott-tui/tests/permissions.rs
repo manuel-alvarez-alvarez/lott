@@ -96,8 +96,8 @@ fn the_dialog_replaces_the_composer_rows() {
     let rows = screen_rows(&state, 60, 16);
     let text = rows.join("\n");
     assert!(text.contains("Permission · Edit a.rs"), "{text}");
-    assert!(text.contains("-old"), "{text}");
-    assert!(text.contains("+new"), "{text}");
+    assert!(text.contains("- old"), "{text}");
+    assert!(text.contains("+ new"), "{text}");
     assert!(text.contains("❯ 1. [y] Yes"), "{text}");
     assert!(
         text.contains("Esc: interrupt · Ctrl+F: full view"),

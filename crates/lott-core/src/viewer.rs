@@ -198,7 +198,7 @@ impl State {
             session,
             &self.settings,
             &child_title,
-            step,
+            self.face(step),
             width,
             height,
         ))

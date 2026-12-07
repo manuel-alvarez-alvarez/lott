@@ -112,6 +112,11 @@ pub trait Host: HostPort {
         None
     }
 
+    /// The offset of the local time from UTC, in seconds.
+    fn utc_offset(&self) -> i32 {
+        0
+    }
+
     /// Read the files `themes/<name>.toml` beside the configuration file.
     fn theme_files(&self) -> Vec<ThemeFile> {
         Vec::new()
@@ -267,6 +272,7 @@ fn full_screen<'a>(
         state.set_terminal_answered(probes.answered_any);
         state.set_colour_environment(colour_environment(&*host, &probes));
         state.set_icon_environment(icon_environment(&*host));
+        state.set_utc_offset(host.utc_offset());
         state.set_theme_files(host.theme_files());
         state.set_status_context(status_context(state, &command, &probes));
         // Paint the first frame right after the probes settle, before spawning

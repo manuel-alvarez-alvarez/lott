@@ -389,7 +389,8 @@ fn a_failed_tool_call_has_another_mark_than_a_completed_one_without_colour() {
     let rows = lines(terminal.backend().buffer());
     let mark = |title: &str| {
         let row = rows.iter().find(|r| r.contains(title)).expect("a row");
-        row.chars().next().unwrap()
+        // The status icon is at the right edge, in the column before the last.
+        row.trim_end().chars().last().unwrap()
     };
     assert_ne!(mark("Read a"), mark("Read b"), "{rows:?}");
 }
@@ -707,7 +708,8 @@ fn each_state_of_the_signal_table_has_its_signal_without_colour() {
             .iter()
             .find(|r| r.contains(text))
             .unwrap_or_else(|| panic!("no {text}: {rows:#?}"));
-        row.chars().next().unwrap()
+        // The status icon is at the right edge, in the column before the last.
+        row.trim_end().chars().last().unwrap()
     };
     let marks: Vec<char> = (1..=7).map(|n| mark_of(&format!("Call t{n}"))).collect();
     assert_eq!(marks[0], '○');
@@ -738,8 +740,8 @@ fn the_selected_option_and_the_diff_lines_have_their_signals_without_colour() {
     let terminal = screen_size(&state, 60, 20);
     let rows = lines(terminal.backend().buffer());
     assert!(rows.iter().any(|r| r.contains("❯ 1.")), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.contains("-old")), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.contains("+line 0")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("- old")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("+ line 0")), "{rows:#?}");
 }
 
 // ---- The rows of the signal table, one test for each kind of state. ----
@@ -903,14 +905,14 @@ fn the_plan_entry_marks_and_the_line_through_show_without_colour() {
 fn the_note_and_notice_marks_show_without_colour() {
     let mut state = conversation(|s| s.ui.colors = Colors::None);
     for (stop, text) in [
-        (StopReason::Cancelled, "· Interrupted"),
-        (StopReason::Refusal, "! The agent refused"),
+        (StopReason::Cancelled, " ·  Interrupted"),
+        (StopReason::Refusal, " !  The agent refused"),
         (
             StopReason::Error(Some(TurnError {
                 code: -32603,
                 message: "boom".into(),
             })),
-            "✗ Error -32603: boom",
+            " ✗  Error -32603: boom",
         ),
     ] {
         report(&mut state, "s1", ReportedState::Running, None);
@@ -930,7 +932,7 @@ fn the_note_and_notice_marks_show_without_colour() {
         })));
         let rows = screen_rows(&state, 60, 20);
         assert!(
-            has_row(&rows, &format!("{mark} {title}")),
+            has_row(&rows, &format!(" {mark}  {title}")),
             "{title}: {rows:#?}"
         );
     }

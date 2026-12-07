@@ -394,6 +394,9 @@ impl State {
         RenderOptions {
             width: usize::from(width),
             ascii: self.settings.ui.ascii,
+            icons: self.icon_form(),
+            show_time: false,
+            utc_offset: 0,
             syntax_highlight: self.settings.transcript.syntax_highlight,
             diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
             tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)

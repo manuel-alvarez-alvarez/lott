@@ -23,9 +23,20 @@ const CONTEXT: usize = 3;
 /// One line of a computed line diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Line<'a> {
-    Context { number: usize, text: &'a str },
-    Removed { number: usize, text: &'a str },
-    Added { number: usize, text: &'a str },
+    /// A line of both texts, with its number in the new text and in the old text.
+    Context {
+        number: usize,
+        old: usize,
+        text: &'a str,
+    },
+    Removed {
+        number: usize,
+        text: &'a str,
+    },
+    Added {
+        number: usize,
+        text: &'a str,
+    },
 }
 
 impl Line<'_> {
@@ -53,10 +64,15 @@ fn line_diff<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<Line<'a>> {
     let mut lines = Vec::new();
     for op in diff.ops() {
         match *op {
-            DiffOp::Equal { new_index, len, .. } => {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
                 for offset in 0..len {
                     lines.push(Line::Context {
                         number: new_index + offset + 1,
+                        old: old_index + offset + 1,
                         text: new[new_index + offset],
                     });
                 }
@@ -338,12 +354,13 @@ fn mark_words(
     out
 }
 
-fn number_width(lines: &[Line<'_>], old_numbers: bool) -> usize {
+fn number_width(lines: &[Line<'_>], old_numbers: bool, pair: bool) -> usize {
     lines
         .iter()
         .filter_map(|line| match line {
+            Line::Context { number, old, .. } if pair => Some((*number).max(*old)),
             Line::Context { number, .. } | Line::Added { number, .. } => Some(*number),
-            Line::Removed { number, .. } if old_numbers => Some(*number),
+            Line::Removed { number, .. } if old_numbers || pair => Some(*number),
             Line::Removed { .. } => None,
         })
         .max()
@@ -356,27 +373,50 @@ fn line_rows(
     language: Option<Language>,
     style: DiffStyle<'_>,
 ) -> Vec<Vec<TranscriptRow>> {
-    indexed_rows(lines, language, style, false)
+    indexed_rows(lines, language, style, Numbers::Pair)
         .into_iter()
         .map(|(_, rows)| rows)
         .collect()
 }
 
+/// The line numbers that a diff row shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Numbers {
+    /// One column: the number in the new text, and for a removed line the
+    /// number in the old text. The review of a diff uses it.
+    NewAndRemoved,
+    /// Two columns: the number in the old text and the number in the new
+    /// text. A missing number shows as spaces.
+    Pair,
+}
+
 /// The rows of [`line_rows`], each with the index of its line in `lines`. A
-/// gap row between two hunks has no index. With `old_numbers`, a removed line
-/// shows its line number in the old text.
+/// gap row between two hunks has no index.
 fn indexed_rows(
     lines: &[Line<'_>],
     language: Option<Language>,
     style: DiffStyle<'_>,
-    old_numbers: bool,
+    numbers: Numbers,
 ) -> Vec<(Option<usize>, Vec<TranscriptRow>)> {
     let options = style.options;
-    let width = number_width(lines, old_numbers);
+    let old_numbers = numbers == Numbers::NewAndRemoved;
+    let pair = numbers == Numbers::Pair;
     let pairs = word_pairs(lines);
     let mut rows = Vec::new();
     let mut last_shown: Option<usize> = None;
     let shown = shown_lines(lines);
+    // Two columns are as wide as the widest number that shows.
+    let width = if pair {
+        let visible: Vec<Line<'_>> = lines
+            .iter()
+            .zip(&shown)
+            .filter(|(_, shown)| **shown)
+            .map(|(line, _)| line.clone())
+            .collect();
+        number_width(&visible, old_numbers, pair)
+    } else {
+        number_width(lines, old_numbers, pair)
+    };
     for (index, line) in lines.iter().enumerate() {
         if !shown[index] {
             continue;
@@ -397,9 +437,10 @@ fn indexed_rows(
         }
         last_shown = Some(index);
         let marks = pairs.get(&index);
-        let (number, sign, text, role, bg, word) = match line {
-            Line::Context { number, text } => (
+        let (number, old_number, sign, text, role, bg, word) = match line {
+            Line::Context { number, old, text } => (
                 Some(*number),
+                Some(*old),
                 ' ',
                 *text,
                 SpanRole::DiffContext,
@@ -407,7 +448,8 @@ fn indexed_rows(
                 WordBg::None,
             ),
             Line::Removed { number, text } => (
-                old_numbers.then_some(*number),
+                (numbers == Numbers::NewAndRemoved).then_some(*number),
+                Some(*number),
                 '-',
                 *text,
                 SpanRole::DiffRemoved,
@@ -416,6 +458,7 @@ fn indexed_rows(
             ),
             Line::Added { number, text } => (
                 Some(*number),
+                None,
                 '+',
                 *text,
                 SpanRole::DiffAdded,
@@ -423,22 +466,30 @@ fn indexed_rows(
                 WordBg::Added,
             ),
         };
-        let base = if role == SpanRole::DiffContext {
-            SpanStyle::role(role).with_dim()
-        } else {
-            SpanStyle::role(role)
-        };
+        let base = SpanStyle::role(role);
         let mut body = code_spans(text, language, base, options);
         if let Some(marks) = marks {
             body = mark_words(body, marks, word);
         }
-        let label = match number {
-            Some(number) => format!("{number:>width$} "),
-            None => format!("{:>width$} ", ""),
+        let (label, sign) = if pair {
+            let cell = |number: Option<usize>| match number {
+                Some(number) => format!("{number:>width$}"),
+                None => " ".repeat(width),
+            };
+            (
+                format!("{} {} ", cell(old_number), cell(number)),
+                format!("{sign} "),
+            )
+        } else {
+            let label = match number {
+                Some(number) => format!("{number:>width$} "),
+                None => format!("{:>width$} ", ""),
+            };
+            (label, sign.to_string())
         };
         let mut spans = vec![
             TranscriptSpan::new(label, SpanStyle::dim().as_chrome()),
-            TranscriptSpan::new(sign.to_string(), SpanStyle::role(role)),
+            TranscriptSpan::new(sign, SpanStyle::role(role)),
         ];
         spans.extend(body);
         rows.push((Some(index), row(spans, bg, options, style.dim)));
@@ -621,20 +672,16 @@ pub(crate) fn render_patch(diff: &PatchDiff, style: DiffStyle<'_>) -> DiffRows {
                 let dim_line = ["diff", "index", "---", "+++", "@@"]
                     .iter()
                     .any(|prefix| line.starts_with(prefix));
-                let (role, bg, dim) = if dim_line {
-                    (SpanRole::DiffContext, RowBg::None, true)
+                let (role, bg) = if dim_line {
+                    (SpanRole::DiffContext, RowBg::None)
                 } else if line.starts_with('+') {
-                    (SpanRole::DiffAdded, RowBg::DiffAdded, false)
+                    (SpanRole::DiffAdded, RowBg::DiffAdded)
                 } else if line.starts_with('-') {
-                    (SpanRole::DiffRemoved, RowBg::DiffRemoved, false)
+                    (SpanRole::DiffRemoved, RowBg::DiffRemoved)
                 } else {
-                    (SpanRole::DiffContext, RowBg::None, false)
+                    (SpanRole::DiffContext, RowBg::None)
                 };
-                let text_style = if dim {
-                    SpanStyle::role(role).with_dim()
-                } else {
-                    SpanStyle::role(role)
-                };
+                let text_style = SpanStyle::role(role);
                 body.push(row(
                     vec![TranscriptSpan::new(clean, text_style)],
                     bg,
@@ -738,7 +785,7 @@ pub(crate) fn review_text_diff(
     };
     let mut hunk = 0;
     let mut out: Vec<ReviewLine> = Vec::new();
-    for (index, rows) in indexed_rows(&lines, language, style, true) {
+    for (index, rows) in indexed_rows(&lines, language, style, Numbers::NewAndRemoved) {
         let Some(index) = index else {
             // A gap starts the next hunk.
             if !out.is_empty() {
@@ -752,7 +799,7 @@ pub(crate) fn review_text_diff(
             continue;
         };
         let anchor = match &lines[index] {
-            Line::Context { number, text } => Anchor {
+            Line::Context { number, text, .. } => Anchor {
                 side: Side::Current,
                 number: *number,
                 text: clean_anchor_text(text, options),

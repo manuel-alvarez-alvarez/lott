@@ -104,6 +104,10 @@ impl lott_tui::Host for ProcessHost {
             .map(|value| value.to_string_lossy().into_owned())
     }
 
+    fn utc_offset(&self) -> i32 {
+        lott_host::local_utc_offset()
+    }
+
     fn theme_files(&self) -> Vec<lott_core::theme::ThemeFile> {
         self.config
             .file()

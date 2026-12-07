@@ -292,8 +292,8 @@ fn a_diff_is_the_subject() {
     rig.ask_for("s1", "r1", "t1", yes_no());
     let text = rig.lines().join("\n");
     assert!(text.contains("a.rs"));
-    assert!(text.contains("-old"));
-    assert!(text.contains("+new"));
+    assert!(text.contains("- old"));
+    assert!(text.contains("+ new"));
 }
 
 // Scenario: permissions > Subject of the request > Diff and text
@@ -310,7 +310,7 @@ fn a_diff_hides_the_text_content() {
     ));
     rig.ask_for("s1", "r1", "t1", yes_no());
     let text = rig.lines().join("\n");
-    assert!(text.contains("+new"));
+    assert!(text.contains("+ new"));
     assert!(!text.contains("Apply the patch"));
 }
 
@@ -1164,7 +1164,7 @@ fn a_tool_call_subject_is_shown_as_a_v1_tool_call() {
     }));
     let items = rig.state.visible().unwrap().timeline.items().len();
     assert_eq!(items, 1);
-    assert!(rig.lines().join("\n").contains("+new"));
+    assert!(rig.lines().join("\n").contains("+ new"));
 }
 
 // Scenario: permissions > One response for each request > Two fast keys with one request
@@ -1290,7 +1290,7 @@ fn the_full_view_keeps_the_command_when_a_diff_is_the_subject() {
     );
     rig.key("ctrl+f", 100);
     let lines = rig.lines();
-    assert!(lines.iter().any(|l| l.contains("+new")));
+    assert!(lines.iter().any(|l| l.contains("+ new")));
     let joined: String = lines
         .iter()
         .filter(|l| l.starts_with("$ cargo") || l.chars().all(|c| c == 'x'))

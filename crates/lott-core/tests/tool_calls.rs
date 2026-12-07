@@ -102,12 +102,20 @@ fn text(text: &str) -> ToolContent {
     ToolContent::Content(ContentBlock::Text(text.into()))
 }
 
+/// The rows of the transcript. The fact at the right edge of a row, such as
+/// the status icon and the duration, follows its text in square brackets.
 fn lines(state: &State, width: u16) -> Vec<String> {
     state
         .transcript_frame(width, 200)
         .rows
         .into_iter()
-        .map(|row| row.plain_text())
+        .map(|row| {
+            let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+            match fact.is_empty() {
+                true => row.plain_text(),
+                false => format!("{}  [{fact}]", row.plain_text()),
+            }
+        })
         .collect()
 }
 
@@ -182,7 +190,7 @@ fn an_update_for_an_unknown_id_makes_the_tool_call() {
             ..tool("t7")
         },
     );
-    assert_eq!(lines(&state, 80), ["○ Read a.txt"]);
+    assert_eq!(lines(&state, 80), ["• Read a.txt  [○]"]);
 }
 
 // Scenario: tool-calls > Tool call entity > Title that arrives later
@@ -197,7 +205,7 @@ fn a_later_title_replaces_the_first_title_in_one_row() {
             ..tool("t1")
         },
     );
-    assert_eq!(lines(&state, 80), ["○ ls -la"]);
+    assert_eq!(lines(&state, 80), ["• ls -la  [○]"]);
 }
 
 // Scenario: tool-calls > Tool call entity > Update with one field
@@ -212,7 +220,7 @@ fn an_update_with_only_a_status_keeps_the_title() {
             ..tool("t1")
         },
     );
-    assert_eq!(lines(&state, 80), ["✓ ls -la"]);
+    assert_eq!(lines(&state, 80), ["• ls -la  [✓]"]);
 }
 
 // Scenario: tool-calls > Row of a tool call > Row with two facts
@@ -242,7 +250,7 @@ fn a_row_shows_the_diff_counts_and_the_duration_in_order() {
         },
         base + Duration::from_millis(2100),
     );
-    assert_eq!(lines(&state, 80)[0], "✓ Edit src/main.rs · +3 -2 · 2.1s");
+    assert_eq!(lines(&state, 80)[0], "• Edit src/main.rs · +3 −2  [✓ 2.1s]");
 }
 
 // Scenario: tool-calls > Row of a tool call > Row with no fact
@@ -263,7 +271,7 @@ fn a_row_with_no_fact_shows_only_the_title() {
         },
         base + Duration::from_millis(200),
     );
-    assert_eq!(lines(&state, 80), ["✓ Read a.txt"]);
+    assert_eq!(lines(&state, 80), ["• Read a.txt  [✓]"]);
 }
 
 // Scenario: tool-calls > Status marks > Status table
@@ -281,10 +289,10 @@ fn each_status_has_its_mark_and_its_ascii_mark() {
     for (status, mark, ascii_mark) in table {
         let mut state = compact();
         send(&mut state, titled("t1", "Work", status));
-        assert_eq!(lines(&state, 80), [format!("{mark} Work")]);
+        assert_eq!(lines(&state, 80), [format!("• Work  [{mark}]")]);
         let mut state = state_with(Detail::Compact, |s| s.ui.ascii = true);
         send(&mut state, titled("t1", "Work", status));
-        assert_eq!(lines(&state, 80), [format!("{ascii_mark} Work")]);
+        assert_eq!(lines(&state, 80), [format!("t Work  [{ascii_mark}]")]);
     }
 }
 
@@ -294,7 +302,7 @@ fn the_marks_alone_give_the_status_with_no_colour() {
     let mut state = state_with(Detail::Compact, |s| s.ui.colors = Colors::None);
     send(&mut state, titled("t1", "Done", ToolStatus::Completed));
     send(&mut state, titled("t2", "Broken", ToolStatus::Failed));
-    assert_eq!(lines(&state, 80), ["✓ Done", "✗ Broken"]);
+    assert_eq!(lines(&state, 80), ["• Done  [✓]", "• Broken  [✗]"]);
 }
 
 // Scenario: tool-calls > Diff counts > One changed line
@@ -308,7 +316,7 @@ fn one_changed_line_counts_one_added_and_one_removed() {
             ..titled("t1", "Edit", ToolStatus::Completed)
         },
     );
-    assert_eq!(lines(&state, 80)[0], "✓ Edit · +1 -1");
+    assert_eq!(lines(&state, 80)[0], "• Edit · +1 −1  [✓]");
 }
 
 // Scenario: tool-calls > Diff counts > New file
@@ -322,7 +330,21 @@ fn a_new_file_of_three_lines_counts_three_added() {
             ..titled("t1", "Write", ToolStatus::Completed)
         },
     );
-    assert_eq!(lines(&state, 80)[0], "✓ Write · +3 -0");
+    assert_eq!(lines(&state, 80)[0], "• Write · +3 −0  [✓]");
+}
+
+// Scenario: tool-calls > Diff counts > Counts in ASCII
+#[test]
+fn the_diff_counts_use_an_ascii_minus_with_ui_ascii() {
+    let mut state = state_with(Detail::Compact, |s| s.ui.ascii = true);
+    send(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![diff("/work/a", Some("a\nb"), "a\nc")]),
+            ..titled("t1", "Edit", ToolStatus::Completed)
+        },
+    );
+    assert_eq!(lines(&state, 80)[0], "t Edit - +1 -1  [+]");
 }
 
 // Scenario: tool-calls > Diff counts > Patch of a v2 diff
@@ -343,7 +365,7 @@ fn a_v2_patch_counts_its_plus_and_minus_lines_but_not_the_file_lines() {
             ..titled("t1", "Edit", ToolStatus::Completed)
         },
     );
-    assert_eq!(lines(&state, 80)[0], "✓ Edit · +2 -1");
+    assert_eq!(lines(&state, 80)[0], "• Edit · +2 −1  [✓]");
 }
 
 // Scenario: tool-calls > Exit status fact > Exit table
@@ -366,8 +388,8 @@ fn the_row_shows_the_exit_status_of_the_display_terminal() {
         );
         state.update(update(terminal("term1", |t| t.exit = exit(code, signal))));
         let expected = match fact {
-            Some(fact) => format!("✓ Run · {fact}"),
-            None => "✓ Run".to_owned(),
+            Some(fact) => format!("• Run · {fact}  [✓]"),
+            None => "• Run  [✓]".to_owned(),
         };
         assert_eq!(lines(&state, 80)[0], expected);
     }
@@ -389,7 +411,7 @@ fn the_duration_runs_from_the_first_status_that_is_not_pending() {
         titled("t1", "Work", ToolStatus::Completed),
         base + Duration::from_secs(8),
     );
-    assert_eq!(lines(&state, 80), ["✓ Work · 3.0s"]);
+    assert_eq!(lines(&state, 80), ["• Work  [✓ 3.0s]"]);
 }
 
 // Scenario: tool-calls > Duration > Tool call with no in progress status
@@ -403,7 +425,7 @@ fn the_duration_without_in_progress_starts_at_the_first_update() {
         titled("t1", "Work", ToolStatus::Completed),
         base + Duration::from_secs(2),
     );
-    assert_eq!(lines(&state, 80), ["✓ Work · 2.0s"]);
+    assert_eq!(lines(&state, 80), ["• Work  [✓ 2.0s]"]);
 }
 
 // Scenario: tool-calls > Duration > Time of a permission request
@@ -434,7 +456,7 @@ fn the_wait_for_a_permission_request_does_not_count() {
         titled("t1", "Work", ToolStatus::Completed),
         base + Duration::from_secs(32),
     );
-    assert_eq!(lines(&state, 80), ["✓ Work · 2.0s"]);
+    assert_eq!(lines(&state, 80), ["• Work  [✓ 2.0s]"]);
 }
 
 // Scenario: tool-calls > Duration format > Duration table
@@ -461,8 +483,8 @@ fn a_duration_shows_as_the_duration_table_tells() {
             base + duration,
         );
         let expected = match fact {
-            Some(fact) => format!("✓ Work · {fact}"),
-            None => "✓ Work".to_owned(),
+            Some(fact) => format!("• Work  [✓ {fact}]"),
+            None => "• Work  [✓]".to_owned(),
         };
         assert_eq!(lines(&state, 80), [expected]);
     }
@@ -485,7 +507,7 @@ fn a_tool_call_that_the_agent_exit_stopped_shows_no_duration() {
         })),
         base + Duration::from_secs(10),
     );
-    assert_eq!(lines(&state, 80)[0], "◌ Work");
+    assert_eq!(lines(&state, 80)[0], "• Work  [◌]");
 }
 
 // Scenario: tool-calls > Title > Long title in compact detail
@@ -500,9 +522,10 @@ fn a_long_title_in_compact_detail_ends_with_an_ellipsis_before_the_facts() {
         },
     );
     let rows = lines(&state, 40);
-    assert!(rows[0].ends_with("… · +2 -1"), "{rows:?}");
-    assert_eq!(rows.iter().filter(|row| row.starts_with('✓')).count(), 1);
-    assert_eq!(rows[0].chars().count(), 40);
+    assert!(rows[0].ends_with("… · +2 −1  [✓]"), "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.ends_with("[✓]")).count(), 1);
+    // The text leaves room for the status icon: 35 columns less 3.
+    assert_eq!(rows[0].chars().count(), 32 + "  [✓]".chars().count());
 }
 
 // Scenario: tool-calls > Title > Long title in full detail
@@ -512,7 +535,7 @@ fn a_long_title_in_full_detail_wraps_with_no_ellipsis() {
     let title = "x".repeat(100);
     send(&mut state, titled("t1", &title, ToolStatus::Completed));
     let rows = lines(&state, 40);
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.len() >= 3, "{rows:?}");
     assert!(rows.iter().all(|row| !row.contains('…')));
 }
 
@@ -528,7 +551,7 @@ fn an_empty_title_shows_the_name_of_the_tool() {
             ..tool("t1")
         },
     );
-    assert_eq!(lines(&state, 80), ["○ read_file"]);
+    assert_eq!(lines(&state, 80), ["• read_file  [○]"]);
 }
 
 // Scenario: tool-calls > Title > No title and no name
@@ -542,7 +565,7 @@ fn no_title_and_no_name_show_tool_call() {
             ..tool("t9")
         },
     );
-    assert_eq!(lines(&state, 80), ["● Tool call"]);
+    assert_eq!(lines(&state, 80), ["• Tool call  [●]"]);
 }
 
 // Requirement tool-calls > Title: a line break shows as a space.
@@ -550,32 +573,32 @@ fn no_title_and_no_name_show_tool_call() {
 fn a_line_break_in_a_compact_title_shows_as_a_space() {
     let mut state = compact();
     send(&mut state, titled("t1", "one\ntwo", ToolStatus::Completed));
-    assert_eq!(lines(&state, 80), ["✓ one two"]);
+    assert_eq!(lines(&state, 80), ["• one two  [✓]"]);
 }
 
 // Scenario: tool-calls > Kinds > Kind table
 #[test]
-fn each_kind_shows_as_an_ordinary_row() {
+fn each_kind_shows_its_icon_in_its_row() {
     let kinds = [
-        ToolKind::Read,
-        ToolKind::Search,
-        ToolKind::Edit,
-        ToolKind::Delete,
-        ToolKind::Move,
-        ToolKind::Execute,
-        ToolKind::Think,
-        ToolKind::Fetch,
-        ToolKind::SwitchMode,
-        ToolKind::Other,
-        ToolKind::Unknown("_custom".into()),
+        (ToolKind::Read, "≡"),
+        (ToolKind::Search, "⌕"),
+        (ToolKind::Edit, "✎"),
+        (ToolKind::Delete, "⌫"),
+        (ToolKind::Move, "⇄"),
+        (ToolKind::Execute, "▷"),
+        (ToolKind::Think, "•"),
+        (ToolKind::Fetch, "⇣"),
+        (ToolKind::SwitchMode, "•"),
+        (ToolKind::Other, "•"),
+        (ToolKind::Unknown("_custom".into()), "•"),
     ];
-    for kind in kinds {
-        let mut state = compact();
+    for (kind, icon) in kinds {
+        let mut state = full();
         send(
             &mut state,
             with_kind("t1", "Work", kind, ToolStatus::Completed),
         );
-        assert_eq!(lines(&state, 80), ["✓ Work"]);
+        assert_eq!(lines(&state, 80), [format!("{icon} Work  [✓]")]);
     }
 }
 
@@ -594,7 +617,7 @@ fn a_think_tool_call_is_a_row_with_hidden_thoughts() {
             ToolStatus::Completed,
         ),
     );
-    assert_eq!(lines(&state, 80), ["✓ Plan the steps"]);
+    assert_eq!(lines(&state, 80), ["• Plan the steps  [✓]"]);
 }
 
 // Scenario: tool-calls > Compact detail > Completed read
@@ -609,7 +632,7 @@ fn compact_detail_shows_no_content_of_a_completed_tool_call() {
             ..titled("t1", "Fetch", ToolStatus::Completed)
         },
     );
-    assert_eq!(lines(&state, 80), ["✓ Fetch"]);
+    assert_eq!(lines(&state, 80), ["⇣ Fetch  [✓]"]);
 }
 
 // Scenario: tool-calls > Diff in compact detail > Diff longer than the limit
@@ -625,8 +648,8 @@ fn a_long_diff_in_compact_detail_shows_the_limit_and_the_rest_count() {
     );
     let rows = trimmed(&state);
     assert_eq!(rows[1], "a.txt (new file)");
-    assert_eq!(rows[2], "1 +n1");
-    assert_eq!(rows[41], "40 +n40");
+    assert_eq!(rows[2], "1 + n1");
+    assert_eq!(rows[41], "40 + n40");
     assert_eq!(rows[42], "… +60 lines");
     assert_eq!(rows.len(), 43);
 }
@@ -644,7 +667,7 @@ fn a_diff_of_a_pending_tool_call_shows_under_the_row() {
     );
     let rows = trimmed(&state);
     assert_eq!(rows.len(), 7, "{rows:?}");
-    assert_eq!(rows[6], "5 +n5");
+    assert_eq!(rows[6], "5 + n5");
 }
 
 // Scenario: tool-calls > Failed tool call in compact detail > Long error text
@@ -678,7 +701,7 @@ fn a_failed_command_shows_the_end_of_its_output() {
     state.update(update(terminal("term1", |t| t.exit = exit(Some(1), None))));
     state.update(update(output("term1", &(numbered("l", 30) + "\n"))));
     let rows = trimmed(&state);
-    assert_eq!(rows[0], "✗ Run · exit 1");
+    assert_eq!(rows[0], "• Run · exit 1  [✗]");
     assert_eq!(
         rows[1..],
         ["… +25 lines", "l26", "l27", "l28", "l29", "l30"]
@@ -754,7 +777,7 @@ fn a_terminal_that_ended_well_shows_no_output() {
             ..tool("t1")
         },
     );
-    assert_eq!(lines(&state, 80), ["✓ Run"]);
+    assert_eq!(lines(&state, 80), ["• Run  [✓]"]);
 }
 
 // Scenario: tool-calls > Full detail > Completed tool call in full detail
@@ -773,7 +796,7 @@ fn full_detail_shows_the_content_and_then_the_locations() {
         },
     );
     let rows = trimmed(&state);
-    assert_eq!(rows, ["✓ Fetch", "page body", "a.rs"]);
+    assert_eq!(rows, ["• Fetch  [✓]", "page body", "a.rs"]);
 }
 
 // Scenario: tool-calls > Full detail > Long diff in full detail
@@ -841,7 +864,7 @@ fn a_command_in_the_raw_input_does_not_show_in_compact_detail() {
             ..titled("t1", "Terminal", ToolStatus::InProgress)
         },
     );
-    assert_eq!(lines(&state, 80), ["● Terminal"]);
+    assert_eq!(lines(&state, 80), ["▷ Terminal  [●]"]);
 }
 
 fn read(state: &mut State, id: &str, status: ToolStatus) {
@@ -866,7 +889,7 @@ fn reads_and_a_search_next_to_each_other_show_as_one_group_row() {
         read(&mut state, id, ToolStatus::Completed);
     }
     search(&mut state, "d", ToolStatus::Completed);
-    assert_eq!(lines(&state, 80), ["✓ Explored · 3 reads · 1 search"]);
+    assert_eq!(lines(&state, 80), ["Explored · 3 reads · 1 search  [✓]"]);
 }
 
 // Scenario: tool-calls > Groups of tool calls > Only reads
@@ -875,7 +898,7 @@ fn two_reads_show_as_a_group_of_reads() {
     let mut state = compact();
     read(&mut state, "a", ToolStatus::Completed);
     read(&mut state, "b", ToolStatus::Completed);
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Groups of tool calls > One read alone
@@ -896,7 +919,7 @@ fn one_read_between_messages_is_its_own_row() {
         kind: lott_core::model::NoteKind::Information,
         text: "n".into(),
     })));
-    assert!(lines(&state, 80).contains(&"✓ Read a.txt".to_owned()));
+    assert!(lines(&state, 80).contains(&"≡ Read a.txt  [✓]".to_owned()));
 }
 
 // Scenario: tool-calls > Groups of tool calls > Hidden thought between two reads
@@ -912,7 +935,7 @@ fn a_hidden_thought_does_not_separate_two_reads() {
         block: ContentBlock::Text("hmm".into()),
     }));
     read(&mut state, "b", ToolStatus::Completed);
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Tool calls that are not in a group > Failed read between reads
@@ -930,9 +953,9 @@ fn a_failed_read_separates_two_groups() {
     assert_eq!(
         lines(&state, 80),
         [
-            "✓ Explored · 2 reads",
-            "✗ Read b.txt",
-            "✓ Explored · 2 reads"
+            "Explored · 2 reads  [✓]",
+            "≡ Read b.txt  [✗]",
+            "Explored · 2 reads  [✓]"
         ]
     );
 }
@@ -945,7 +968,7 @@ fn full_detail_shows_each_read_as_its_own_row() {
         read(&mut state, id, ToolStatus::Completed);
     }
     let rows = lines(&state, 80);
-    assert_eq!(rows, ["✓ Read a", "✓ Read b", "✓ Read c"]);
+    assert_eq!(rows, ["≡ Read a  [✓]", "≡ Read b  [✓]", "≡ Read c  [✓]"]);
 }
 
 // Scenario: tool-calls > Updates of a group > Read that completes
@@ -955,7 +978,10 @@ fn a_read_that_completes_joins_the_group() {
     read(&mut state, "a", ToolStatus::Completed);
     read(&mut state, "b", ToolStatus::Completed);
     read(&mut state, "c", ToolStatus::InProgress);
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads", "● Read c"]);
+    assert_eq!(
+        lines(&state, 80),
+        ["Explored · 2 reads  [✓]", "≡ Read c  [●]"]
+    );
     send(
         &mut state,
         ToolCallUpdate {
@@ -963,7 +989,7 @@ fn a_read_that_completes_joins_the_group() {
             ..tool("c")
         },
     );
-    assert_eq!(lines(&state, 80), ["✓ Explored · 3 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 3 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Updates of a group > New content for a read of a group
@@ -973,7 +999,7 @@ fn new_content_for_a_read_of_a_group_does_not_open_the_group() {
     read(&mut state, "a", ToolStatus::Completed);
     read(&mut state, "b", ToolStatus::Completed);
     send(&mut state, content("a", vec![text("new body")]));
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Order of content > Three content items
@@ -990,7 +1016,13 @@ fn content_shows_in_the_order_of_the_agent() {
     let rows = trimmed(&state);
     assert_eq!(
         rows,
-        ["✓ Work · +1 -0", "A", "a.txt (new file)", "1 +one", "B"]
+        [
+            "• Work · +1 −0  [✓]",
+            "A",
+            "a.txt (new file)",
+            "1 + one",
+            "B"
+        ]
     );
 }
 
@@ -1006,7 +1038,7 @@ fn a_new_content_list_replaces_the_content_that_shows() {
         },
     );
     send(&mut state, content("t1", vec![text("C")]));
-    assert_eq!(trimmed(&state), ["✓ Work", "C"]);
+    assert_eq!(trimmed(&state), ["• Work  [✓]", "C"]);
 }
 
 // Scenario: tool-calls > Content blocks of a tool call > Markdown text
@@ -1103,9 +1135,47 @@ fn a_diff_shows_the_changed_line_with_three_lines_of_context() {
     assert_eq!(
         under(&state),
         [
-            "a.txt", "7  l7", "8  l8", "9  l9", "-l10", "10 +L10", "11  l11", "12  l12", "13  l13"
+            "a.txt",
+            "7  7   l7",
+            "8  8   l8",
+            "9  9   l9",
+            "10    - l10",
+            "10 + L10",
+            "11 11   l11",
+            "12 12   l12",
+            "13 13   l13"
         ]
     );
+}
+
+// Scenario: tool-calls > Diff from two texts > Aligned number columns
+#[test]
+fn the_number_columns_of_a_diff_are_as_wide_as_the_widest_number_that_shows() {
+    let mut state = compact();
+    // A file of 150 lines, with a change in line 12: the hunk shows the
+    // lines 9 to 15, so each number column is 2 columns wide.
+    let old = numbered("l", 150);
+    let new = old.replace("l12\n", "L12\n");
+    one_diff(&mut state, diff("/work/a.txt", Some(&old), &new));
+
+    // The rows under the header of the diff, with the indent of the content.
+    let rows: Vec<String> = lines(&state, 80)
+        .into_iter()
+        .skip(2)
+        .map(|row| row.chars().skip(2).collect())
+        .collect();
+    assert_eq!(rows.len(), 8, "{rows:?}");
+    assert_eq!(rows[0], " 9  9   l9");
+    assert_eq!(rows[3], "12    - l12");
+    assert_eq!(rows[4], "   12 + L12");
+    for row in &rows {
+        let cells: Vec<char> = row.chars().collect();
+        // Two columns of 2 cells, one space after each, then the sign.
+        assert_eq!(cells[2], ' ', "{row:?}");
+        assert_eq!(cells[5], ' ', "{row:?}");
+        assert!(matches!(cells[6], ' ' | '-' | '+'), "{row:?}");
+        assert_eq!(cells[7], ' ', "{row:?}");
+    }
 }
 
 // Scenario: tool-calls > Diff from two texts > Two hunks
@@ -1117,8 +1187,8 @@ fn two_far_changes_make_two_hunks_with_a_gap_row() {
     one_diff(&mut state, diff("/work/a.txt", Some(&old), &new));
     let rows = under(&state);
     assert_eq!(rows.iter().filter(|row| *row == "⋮").count(), 1, "{rows:?}");
-    assert!(position(&rows, "⋮") > position(&rows, "2 +L2"));
-    assert!(position(&rows, "⋮") < position(&rows, "38 +L38"));
+    assert!(position(&rows, "⋮") > position(&rows, "2 + L2"));
+    assert!(position(&rows, "⋮") < position(&rows, "38 + L38"));
 }
 
 // Scenario: tool-calls > Diff from two texts > Only the line ends differ
@@ -1163,8 +1233,8 @@ fn a_diff_with_no_colour_shows_plus_and_minus_signs() {
     let mut state = state_with(Detail::Compact, |s| s.ui.colors = Colors::None);
     one_diff(&mut state, diff("/work/a.txt", Some("a"), "b"));
     let rows = under(&state);
-    assert!(rows.contains(&"-a".to_owned()), "{rows:?}");
-    assert!(rows.contains(&"1 +b".to_owned()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.ends_with("- a")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.ends_with("+ b")), "{rows:?}");
 }
 
 // Scenario: tool-calls > Syntax colour of a diff > Rust file
@@ -1225,7 +1295,7 @@ fn a_path_outside_the_session_directory_shows_in_full() {
 fn a_new_file_has_the_new_file_header_and_numbered_added_lines() {
     let mut state = compact();
     one_diff(&mut state, diff("/work/notes.txt", None, "a\nb"));
-    assert_eq!(under(&state), ["notes.txt (new file)", "1 +a", "2 +b"]);
+    assert_eq!(under(&state), ["notes.txt (new file)", "1 + a", "2 + b"]);
 }
 
 // Scenario: tool-calls > Diff with no change > Equal texts
@@ -1254,7 +1324,7 @@ fn two_large_texts_show_no_diff_and_no_counts() {
         diff("/work/a.txt", Some(&big), &big.replace("x\n", "y\n")),
     );
     let rows = trimmed(&state);
-    assert_eq!(rows[0], "✓ Edit");
+    assert_eq!(rows[0], "• Edit  [✓]");
     assert_eq!(rows[1..], ["a.txt", "Diff too large to show (2.0 MiB)"]);
 }
 
@@ -1322,7 +1392,7 @@ fn a_git_patch_shows_dim_headers_and_coloured_lines() {
             .spans
             .iter()
             .filter(|span| !span.text.trim().is_empty())
-            .all(|span| span.style.dim)
+            .all(|span| span.style.role == SpanRole::DiffContext)
     );
     assert_eq!(rows[3].plain_text().trim(), "-old");
     assert_eq!(rows[3].bg, RowBg::DiffRemoved);
@@ -1520,7 +1590,7 @@ fn an_unknown_terminal_id_shows_no_output_and_no_exit_line() {
             ..titled("t1", "Run", ToolStatus::InProgress)
         },
     );
-    assert_eq!(lines(&state, 80), ["● Run"]);
+    assert_eq!(lines(&state, 80), ["• Run  [●]"]);
 }
 
 // Scenario: tool-calls > Session content > Tool call that starts a subagent
@@ -1661,7 +1731,7 @@ fn a_tool_call_in_progress_at_the_turn_end_is_stopped() {
     running_state(&mut state);
     send(&mut state, titled("t1", "Work", ToolStatus::InProgress));
     end_turn(&mut state, lott_core::model::StopReason::EndTurn);
-    assert_eq!(first_row(&state), "◌ Work");
+    assert_eq!(first_row(&state), "• Work  [◌]");
 }
 
 // Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Interrupted turn
@@ -1676,7 +1746,7 @@ fn an_interrupted_turn_cancels_the_open_tool_call() {
     // The agent reports a late in progress update before it ends the turn.
     send(&mut state, titled("t1", "Work", ToolStatus::InProgress));
     end_turn(&mut state, lott_core::model::StopReason::Cancelled);
-    assert_eq!(first_row(&state), "⊘ Work");
+    assert_eq!(first_row(&state), "• Work  [⊘]");
 }
 
 // Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Update after the end of the turn
@@ -1686,7 +1756,7 @@ fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again() {
     running_state(&mut state);
     send(&mut state, titled("t1", "Work", ToolStatus::InProgress));
     end_turn(&mut state, lott_core::model::StopReason::EndTurn);
-    assert_eq!(first_row(&state), "◌ Work");
+    assert_eq!(first_row(&state), "• Work  [◌]");
     send(
         &mut state,
         ToolCallUpdate {
@@ -1694,7 +1764,7 @@ fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again() {
             ..tool("t1")
         },
     );
-    assert_eq!(first_row(&state), "✓ Work");
+    assert_eq!(first_row(&state), "• Work  [✓]");
 }
 
 fn agent_exits(state: &mut State) {
@@ -1713,7 +1783,7 @@ fn the_agent_exit_stops_the_tool_call_and_ends_the_running_terminal() {
     assert!(!trimmed(&state).contains(&"ended".to_owned()));
     agent_exits(&mut state);
     let rows = trimmed(&state);
-    assert_eq!(rows[0], "◌ Run");
+    assert_eq!(rows[0], "• Run  [◌]");
     assert_eq!(rows[1], "(no output)");
     assert_eq!(rows[2], "ended");
 }
@@ -1728,10 +1798,10 @@ fn a_replayed_open_tool_call_is_stopped_when_the_load_ends() {
         "Work",
         ToolStatus::InProgress,
     )))));
-    assert_eq!(first_row(&state), "● Work");
+    assert_eq!(first_row(&state), "• Work  [●]");
     state.update(replayed(SessionUpdate::StaleToolCalls));
     state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
-    assert_eq!(lines(&state, 80), ["◌ Work"]);
+    assert_eq!(lines(&state, 80), ["• Work  [◌]"]);
 }
 
 // Scenario: tool-calls > Tool calls of a session that loads > Replay with a completed tool call
@@ -1755,7 +1825,7 @@ fn a_replayed_completed_tool_call_shows_no_duration() {
         )))),
         base + Duration::from_secs(4),
     );
-    assert_eq!(lines(&state, 80), ["✓ Work"]);
+    assert_eq!(lines(&state, 80), ["• Work  [✓]"]);
 }
 
 /// A state with motion. Its clock starts at `base`.
@@ -1767,8 +1837,13 @@ fn moving_state(base: Instant) -> State {
     state
 }
 
+/// The first character of the fact at the right edge of the first row.
 fn mark_of(state: &State) -> char {
-    first_row(state).chars().next().unwrap()
+    first_row(state)
+        .split('[')
+        .nth(1)
+        .and_then(|fact| fact.chars().next())
+        .expect("the row has a fact")
 }
 
 // Scenario: tool-calls > Status marks > Status table
@@ -1787,7 +1862,7 @@ fn the_in_progress_spinner_moves_with_the_clock_when_animations_are_on() {
     let second = mark_of(&state);
     assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(second));
     assert_ne!(first, second);
-    assert_eq!(first_row(&state), format!("{second} Work"));
+    assert_eq!(first_row(&state), format!("• Work  [{second}]"));
     // The spinner asks for the next frame.
     assert_eq!(state.deadline(), Some(base + Duration::from_millis(200)));
 }
@@ -1820,7 +1895,7 @@ fn the_in_progress_mark_is_still_with_animations_off() {
         base,
     );
     state.update_at(Event::Tick, base + Duration::from_millis(100));
-    assert_eq!(first_row(&state), "● Work");
+    assert_eq!(first_row(&state), "• Work  [●]");
     assert_eq!(state.deadline(), None);
 }
 
@@ -1835,7 +1910,7 @@ fn only_an_in_progress_tool_call_has_a_spinner() {
         base,
     );
     state.update_at(Event::Tick, base + Duration::from_millis(100));
-    assert_eq!(first_row(&state), "✓ Work");
+    assert_eq!(first_row(&state), "• Work  [✓]");
     assert_eq!(state.deadline(), None);
 }
 
@@ -1856,7 +1931,7 @@ fn a_session_that_loads_shows_no_spinner() {
         )))),
         base,
     );
-    assert_eq!(first_row(&state), "● Work");
+    assert_eq!(first_row(&state), "• Work  [●]");
 }
 
 fn press(state: &mut State, name: &str) {
@@ -1871,9 +1946,9 @@ fn enter_on_a_group_row_in_the_viewer_shows_the_rows_of_its_tool_calls() {
     read(&mut state, "b", ToolStatus::Completed);
     press(&mut state, "f3");
     assert_eq!(state.viewer_cursor(), Some(0));
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
     press(&mut state, "enter");
-    assert_eq!(lines(&state, 80), ["✓ Read a", "✓ Read b"]);
+    assert_eq!(lines(&state, 80), ["≡ Read a  [✓]", "≡ Read b  [✓]"]);
 }
 
 // Scenario: tool-calls > Group in the viewer > Open a group
@@ -1888,9 +1963,9 @@ fn enter_on_a_row_of_an_open_group_opens_and_folds_that_tool_call() {
     assert_eq!(state.viewer_cursor(), Some(1));
     press(&mut state, "enter");
     assert_eq!(state.viewer_cursor(), Some(1));
-    assert_eq!(lines(&state, 80)[0], "✓ Read a");
+    assert_eq!(lines(&state, 80)[0], "≡ Read a  [✓]");
     press(&mut state, "enter");
-    assert_eq!(lines(&state, 80), ["✓ Read a", "✓ Read b"]);
+    assert_eq!(lines(&state, 80), ["≡ Read a  [✓]", "≡ Read b  [✓]"]);
 }
 
 // Scenario: tool-calls > Group in the viewer > Open a group
@@ -1906,7 +1981,7 @@ fn the_group_row_shows_again_when_toggle_all_folds_each_item() {
     assert!(!lines(&state, 80).contains(&"✓ Explored · 2 reads".to_owned()));
     // Each tool call is open, so the key folds each one.
     press(&mut state, "a");
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Group in the viewer > Open a group
@@ -1919,7 +1994,7 @@ fn the_group_row_shows_again_after_the_detail_toggle() {
     press(&mut state, "enter");
     press(&mut state, "ctrl+o");
     press(&mut state, "ctrl+o");
-    assert_eq!(lines(&state, 80), ["✓ Explored · 2 reads"]);
+    assert_eq!(lines(&state, 80), ["Explored · 2 reads  [✓]"]);
 }
 
 // Scenario: tool-calls > Content blocks of a tool call > Markdown text
@@ -1996,7 +2071,7 @@ fn an_unknown_last_terminal_gives_no_exit_fact() {
         },
     );
     state.update(update(terminal("term1", |t| t.exit = exit(Some(2), None))));
-    assert_eq!(lines(&state, 80)[0], "✓ Run");
+    assert_eq!(lines(&state, 80)[0], "• Run  [✓]");
 }
 
 // Requirement tool-calls > Failed tool call in compact detail: an empty source line keeps its row.

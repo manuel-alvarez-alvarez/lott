@@ -1,5 +1,6 @@
 //! Semantic row and span types of the transcript view.
 
+use crate::icons::IconForm;
 use crate::safety::{DisplayOptions, TerminalColor};
 
 /// Background role of a transcript row.
@@ -7,8 +8,12 @@ use crate::safety::{DisplayOptions, TerminalColor};
 pub enum RowBg {
     #[default]
     None,
-    /// `user_background` on each row of a user message.
+    /// `user_background` on the text of each row of a user message, and one
+    /// cell before and after it.
     User,
+    /// `thought_background` on the card of a thought: as wide as its widest
+    /// row, and one cell before and after it.
+    Thought,
     /// `code_background` on each code row of a code block.
     Code,
     /// `diff_added_background` on an added line of a diff.
@@ -33,6 +38,12 @@ pub enum SpanRole {
     Info,
     Border,
     Link,
+    /// The agent icon (`avatar`).
+    Avatar,
+    /// A gutter icon that has no role of its own (`gutter`).
+    Gutter,
+    /// The words of a tool row (`tool_text`).
+    ToolText,
     SyntaxKeyword,
     SyntaxString,
     SyntaxComment,
@@ -109,6 +120,7 @@ pub struct SpanStyle {
     /// Inline code background (`code_background`).
     pub code_bg: bool,
     pub bold: bool,
+    /// The text has less weight: it takes the role `text_dim`.
     pub dim: bool,
     pub italic: bool,
     pub underline: bool,
@@ -149,12 +161,13 @@ impl SpanStyle {
         }
     }
 
+    /// The style of text of less weight: the role `text_dim` gives its look.
     pub const fn dim() -> Self {
         SpanStyle {
             role: SpanRole::TextDim,
             code_bg: false,
             bold: false,
-            dim: true,
+            dim: false,
             italic: false,
             underline: false,
             strike: false,
@@ -229,6 +242,16 @@ pub struct TranscriptRow {
     pub item: Option<usize>,
     /// The row is the mark `↓ N new`.
     pub new_mark: bool,
+    /// The icon in column 1 of the row. Only the first row of an item has it.
+    pub gutter: Option<TranscriptSpan>,
+    /// The fact that ends at the right edge: a time, a status.
+    pub fact: Vec<TranscriptSpan>,
+    /// The row has no gutter and no text column: it starts in column 0. Only
+    /// the hint of an empty session uses it.
+    pub bare: bool,
+    /// The width of the text that the plane of the row covers. `0`: the
+    /// width of the text of the row. A card covers the widest of its rows.
+    pub plane_width: usize,
 }
 
 impl TranscriptRow {
@@ -246,6 +269,10 @@ impl TranscriptRow {
             wrapped_spaces: 0,
             item: None,
             new_mark: false,
+            gutter: None,
+            fact: Vec::new(),
+            bare: false,
+            plane_width: 0,
         }
     }
 
@@ -264,7 +291,7 @@ impl TranscriptRow {
 pub struct TranscriptFrame {
     /// Up to `height` rows ready to draw in the transcript region.
     pub rows: Vec<TranscriptRow>,
-    /// Effective text width after applying `ui.max_width`.
+    /// Width of the text column after applying `ui.max_width`.
     pub text_width: usize,
 }
 
@@ -273,6 +300,12 @@ pub struct TranscriptFrame {
 pub(crate) struct RenderOptions {
     pub width: usize,
     pub ascii: bool,
+    /// The form of the icons. `ascii` is true when it is `Ascii`.
+    pub icons: IconForm,
+    /// A user message shows the time of its send at the right edge.
+    pub show_time: bool,
+    /// The offset of the local time from UTC, in seconds.
+    pub utc_offset: i32,
     pub syntax_highlight: bool,
     /// `transcript.diff_lines`.
     pub diff_lines: usize,

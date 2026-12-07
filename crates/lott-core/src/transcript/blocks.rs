@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::icons::IconForm;
+use crate::icons::Icon;
 use crate::model::{
     ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
     MessageKind, Note, NoteKind, Notice, ResourceBody, SessionId, SessionMark, SessionMessage,
@@ -101,7 +101,87 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
             row.dimmed = true;
         }
     }
+    if let Some(first) = rows.first_mut() {
+        first.gutter = item_gutter(item, ctx);
+        if let Item::Message(msg) = item
+            && msg.kind == MessageKind::User
+        {
+            first.fact = time_fact(msg, ctx.options);
+        }
+    }
     rows
+}
+
+/// The icon in column 1 of the first row of an item. `None`: the gutter is
+/// empty and the rows start in column 4.
+fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
+    let options = ctx.options;
+    match item {
+        Item::Message(msg) => Some(match msg.kind {
+            MessageKind::User => gutter_icon(Icon::User, SpanRole::User, options),
+            MessageKind::Agent => gutter_icon(Icon::Agent, SpanRole::Avatar, options),
+            MessageKind::Thought => gutter_icon(Icon::Thought, SpanRole::Thought, options),
+        }),
+        Item::Note(note) => Some(match note.kind {
+            NoteKind::Information | NoteKind::Summary => mark_span(Mark::Information, options),
+            NoteKind::Warning => mark_span(Mark::Warning, options),
+            NoteKind::Error => mark_span(Mark::Error, options),
+        }),
+        Item::Notice(notice) => Some(mark_span(
+            match notice.severity {
+                Severity::Info | Severity::Unknown(_) => Mark::Information,
+                Severity::Warning => Mark::Warning,
+                Severity::Error => Mark::Error,
+            },
+            options,
+        )),
+        Item::ToolCall(_) if matches!(ctx.role, GroupRole::Leader { .. }) => {
+            Some(gutter_icon(Icon::Run, SpanRole::Gutter, options))
+        }
+        Item::ToolCall(_)
+        | Item::Compaction(_)
+        | Item::ShellCommand(_)
+        | Item::Subagent(_)
+        | Item::SessionMessage(_) => None,
+    }
+}
+
+/// An icon of the gutter, with the role of its row.
+pub(super) fn gutter_icon(icon: Icon, role: SpanRole, options: RenderOptions) -> TranscriptSpan {
+    TranscriptSpan::new(icon.glyph(options.icons), SpanStyle::role(role))
+}
+
+/// The kind of a note or of a notice, for its mark.
+#[derive(Clone, Copy)]
+enum Mark {
+    Information,
+    Warning,
+    Error,
+}
+
+/// The mark of a note or of a notice, with the role of its kind.
+fn mark_span(mark: Mark, options: RenderOptions) -> TranscriptSpan {
+    let (text, role) = match mark {
+        Mark::Information => (if options.ascii { "-" } else { "·" }, SpanRole::Info),
+        Mark::Warning => ("!", SpanRole::Warning),
+        Mark::Error => (if options.ascii { "x" } else { "✗" }, SpanRole::Error),
+    };
+    TranscriptSpan::new(text, SpanStyle::role(role))
+}
+
+/// The time of the send of a user message as `HH:MM`, at the right edge.
+fn time_fact(msg: &Message, options: RenderOptions) -> Vec<TranscriptSpan> {
+    let Some(sent) = msg.sent_at.filter(|_| options.show_time) else {
+        return Vec::new();
+    };
+    let seconds = sent
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0));
+    let local = (seconds + i64::from(options.utc_offset)).rem_euclid(86_400);
+    vec![TranscriptSpan::new(
+        format!("{:02}:{:02}", local / 3600, local % 3600 / 60),
+        SpanStyle::role(SpanRole::TextDim),
+    )]
 }
 
 /// Whether `item` shows at least one row under `thoughts_mode`.
@@ -152,9 +232,8 @@ pub(super) fn group_blocks(blocks: &[ContentBlock]) -> Vec<Segment<'_>> {
     segments
 }
 
-/// Render a user message: `> ` before the first line, plain text (never Markdown),
-/// hanging 2-column indent on rows after the first, `user_background` on each row,
-/// and user attachment chips (`@<path>`, `[Image #N]`).
+/// Render a user message: plain text (never Markdown), `user_background` on
+/// the text of each row, and user attachment chips (`@<path>`, `[Image #N]`).
 fn render_user_message(
     msg: &Message,
     session_cwd: Option<&Path>,
@@ -164,12 +243,7 @@ fn render_user_message(
         return Vec::new();
     }
     let display = options.display();
-    let prompt_mark = [
-        TranscriptSpan::new(">", SpanStyle::role(SpanRole::Accent).with_bold()),
-        TranscriptSpan::new(" ", SpanStyle::role(SpanRole::User)),
-    ];
-    let cont_prefix = [TranscriptSpan::new("  ", SpanStyle::role(SpanRole::User))];
-    let user_style = SpanStyle::role(SpanRole::User).with_bold();
+    let user_style = SpanStyle::role(SpanRole::User);
 
     let segments = group_blocks(&msg.content);
     let mut logical_lines: Vec<Vec<TranscriptSpan>> = Vec::new();
@@ -228,26 +302,30 @@ fn render_user_message(
         )]);
     }
 
+    // The time of the send is at the right edge of the first row. The first
+    // line leaves room for it and for the gap, so that no text is lost.
+    let time_room = time_fact(msg, options)
+        .iter()
+        .map(|span| crate::safety::display_width(&span.text))
+        .sum::<usize>();
+    let time_room = if time_room > 0 { time_room + 2 } else { 0 };
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    for (idx, line_spans) in logical_lines.into_iter().enumerate() {
-        let first_p: &[TranscriptSpan] = if idx == 0 { &prompt_mark } else { &cont_prefix };
-        let (rows, next) = wrap_words_prefixed(
-            &line_spans,
-            options.width,
-            first_p,
-            &cont_prefix,
-            RowBg::User,
-            cursor,
-            true,
-        );
+    for (index, line_spans) in logical_lines.into_iter().enumerate() {
+        let width = if index == 0 {
+            options.width.saturating_sub(time_room).max(1)
+        } else {
+            options.width
+        };
+        let (rows, next) =
+            wrap_words_prefixed(&line_spans, width, &[], &[], RowBg::User, cursor, true);
         cursor = next + 1;
         out.extend(rows);
     }
     out
 }
 
-/// First-line sticky prompt row for `msg`: `> ` + first line, dim, cut with `…`.
+/// First-line sticky prompt row for `msg`: the user icon, and the first line, dim, cut with `…`.
 pub(crate) fn render_sticky_prompt(msg: &Message, options: RenderOptions) -> TranscriptRow {
     let display = options.display();
     let mut first_line = String::new();
@@ -280,13 +358,14 @@ pub(crate) fn render_sticky_prompt(msg: &Message, options: RenderOptions) -> Tra
             Segment::Block(_) => {}
         }
     }
-    let full = format!("> {first_line}");
-    let cut = truncate_to_width_ellipsis(&full, options.width, display);
-    TranscriptRow::from_spans(
+    let cut = truncate_to_width_ellipsis(&first_line, options.width, display);
+    let mut row = TranscriptRow::from_spans(
         vec![TranscriptSpan::new(cut, SpanStyle::dim())],
         RowBg::None,
         0,
-    )
+    );
+    row.gutter = Some(gutter_icon(Icon::User, SpanRole::User, options));
+    row
 }
 
 pub(super) fn is_file_uri(uri: &str) -> bool {
@@ -470,7 +549,7 @@ pub(super) fn render_non_text_block(
                         format!("{line_count} lines")
                     };
                     if detail == Detail::Compact {
-                        let arrow = if options.ascii { ">" } else { "▸" };
+                        let arrow = Icon::Folded.glyph(options.icons);
                         let header = format!("{arrow} {clean_uri} ({lines_word})");
                         wrap_words(
                             &[TranscriptSpan::new(header, SpanStyle::dim())],
@@ -479,7 +558,7 @@ pub(super) fn render_non_text_block(
                             base_offset,
                         )
                     } else {
-                        let arrow = if options.ascii { "v" } else { "▾" };
+                        let arrow = Icon::Open.glyph(options.icons);
                         let header = format!("{arrow} {clean_uri} ({lines_word})");
                         let (mut rows, mut cursor) = wrap_words(
                             &[TranscriptSpan::new(header, SpanStyle::dim())],
@@ -529,11 +608,28 @@ fn render_thought(
         return Vec::new();
     }
     if thoughts_mode == Thoughts::Shown || detail == Detail::Full {
-        let thought_style = SpanStyle::role(SpanRole::Thought).with_dim().with_italic();
-        return render_rich_message(&msg.content, thought_style, detail, options);
+        // The card: the plane `thought_background` as wide as its widest row.
+        // The role `thought` gives the colour and the styles.
+        let mut rows = render_rich_message(
+            &msg.content,
+            SpanStyle::role(SpanRole::Thought),
+            detail,
+            options,
+        );
+        let widest = rows
+            .iter()
+            .filter(|row| row.bg == RowBg::None)
+            .map(|row| crate::safety::display_width(&row.plain_text()))
+            .max()
+            .unwrap_or(0);
+        for row in rows.iter_mut().filter(|row| row.bg == RowBg::None) {
+            row.bg = RowBg::Thought;
+            row.plane_width = widest;
+        }
+        return rows;
     }
 
-    // Folded thought: one dim row `▸ Thought: <line>` (ASCII `> Thought: <line>`).
+    // Folded thought: one row `Thought · <line>`, with the role `thought`.
     let display = options.display();
     let mut full_text = String::new();
     for block in &msg.content {
@@ -554,19 +650,15 @@ fn render_thought(
             .find(|line| !line.trim().is_empty())
             .unwrap_or("")
     };
-    let prefix = if options.ascii {
-        "> Thought: "
-    } else {
-        "▸ Thought: "
-    };
+    let dot = if options.ascii { "-" } else { "·" };
     let row_text = if chosen_line.is_empty() {
-        prefix.trim_end().to_owned()
+        "Thought".to_owned()
     } else {
-        format!("{prefix}{chosen_line}")
+        format!("Thought {dot} {chosen_line}")
     };
     let cut = truncate_to_width_ellipsis(&row_text, options.width, display);
     vec![TranscriptRow::from_spans(
-        vec![TranscriptSpan::new(cut, SpanStyle::dim())],
+        vec![TranscriptSpan::new(cut, SpanStyle::role(SpanRole::Thought))],
         RowBg::None,
         0,
     )]
@@ -584,28 +676,19 @@ fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
     } else {
         clean
     };
-    let (mark, mark_style, text_style) = match note.kind {
-        NoteKind::Information | NoteKind::Summary => (
-            if options.ascii { "- " } else { "· " },
-            SpanStyle::role(SpanRole::Info).with_dim(),
-            SpanStyle::dim(),
-        ),
-        NoteKind::Warning => (
-            "! ",
-            SpanStyle::role(SpanRole::Warning),
-            SpanStyle::role(SpanRole::Warning),
-        ),
-        NoteKind::Error => (
-            if options.ascii { "x " } else { "✗ " },
-            SpanStyle::role(SpanRole::Error),
-            SpanStyle::role(SpanRole::Error),
-        ),
+    // The mark is in the gutter. The text of an information note is dim.
+    let text_style = match note.kind {
+        NoteKind::Information | NoteKind::Summary => SpanStyle::dim(),
+        NoteKind::Warning => SpanStyle::role(SpanRole::Warning),
+        NoteKind::Error => SpanStyle::role(SpanRole::Error),
     };
-    let spans = vec![
-        TranscriptSpan::new(mark, mark_style),
-        TranscriptSpan::new(clean, text_style),
-    ];
-    wrap_words(&spans, options.width, RowBg::None, 0).0
+    wrap_words(
+        &[TranscriptSpan::new(clean, text_style)],
+        options.width,
+        RowBg::None,
+        0,
+    )
+    .0
 }
 
 fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> {
@@ -613,29 +696,18 @@ fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> 
         return Vec::new();
     }
     let display = options.display();
-    let (mark, role) = match notice.severity {
-        Severity::Info | Severity::Unknown(_) => {
-            (if options.ascii { "- " } else { "· " }, SpanRole::Info)
-        }
-        Severity::Warning => ("! ", SpanRole::Warning),
-        Severity::Error => (if options.ascii { "x " } else { "✗ " }, SpanRole::Error),
+    let role = match notice.severity {
+        Severity::Info | Severity::Unknown(_) => SpanRole::Info,
+        Severity::Warning => SpanRole::Warning,
+        Severity::Error => SpanRole::Error,
     };
     let clean_title = clean_single_line_with(&notice.title, TextPlace::Plain, display);
-    let mark_prefix = [TranscriptSpan::new(mark, SpanStyle::role(role))];
-    let cont_prefix = [TranscriptSpan::plain("  ")];
     let title_spans = [TranscriptSpan::new(
         clean_title,
         SpanStyle::role(role).with_bold(),
     )];
-    let (mut rows, mut cursor) = wrap_words_prefixed(
-        &title_spans,
-        options.width,
-        &mark_prefix,
-        &cont_prefix,
-        RowBg::None,
-        0,
-        false,
-    );
+    let (mut rows, mut cursor) =
+        wrap_words_prefixed(&title_spans, options.width, &[], &[], RowBg::None, 0, false);
     cursor += 1;
 
     if let Some(desc) = notice.description.as_deref().filter(|d| !d.is_empty()) {
@@ -648,8 +720,8 @@ fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> 
                 let (desc_rows, next) = wrap_words_prefixed(
                     &[TranscriptSpan::plain(line)],
                     options.width,
-                    &cont_prefix,
-                    &cont_prefix,
+                    &[],
+                    &[],
                     RowBg::None,
                     cursor,
                     true,
@@ -789,10 +861,7 @@ fn render_compaction(
     let status_spans = match &compaction.status {
         CompactionStatus::InProgress | CompactionStatus::Unknown(_) => vec![
             TranscriptSpan::new(
-                format!(
-                    "{} ",
-                    spinner_glyph(spinner_step, IconForm::plain(options.ascii))
-                ),
+                format!("{} ", spinner_glyph(spinner_step, options.icons)),
                 SpanStyle::role(SpanRole::Accent),
             ),
             TranscriptSpan::new("Compacting context", SpanStyle::dim()),
@@ -830,7 +899,7 @@ fn render_compaction(
                 format!("{line_count} lines")
             };
             if detail == Detail::Compact {
-                let arrow = if options.ascii { ">" } else { "▸" };
+                let arrow = Icon::Folded.glyph(options.icons);
                 let header = format!("{arrow} Summary ({lines_word})");
                 let (header_rows, _) = wrap_words(
                     &[TranscriptSpan::new(header, SpanStyle::dim())],
@@ -840,7 +909,7 @@ fn render_compaction(
                 );
                 rows.extend(header_rows);
             } else {
-                let arrow = if options.ascii { "v" } else { "▾" };
+                let arrow = Icon::Open.glyph(options.icons);
                 let header = format!("{arrow} Summary ({lines_word})");
                 let (header_rows, next) = wrap_words(
                     &[TranscriptSpan::new(header, SpanStyle::dim())],

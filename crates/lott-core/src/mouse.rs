@@ -323,7 +323,8 @@ pub(crate) fn selected_text(
 fn row_content(row: &TranscriptRow, from: usize, to: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut text = String::new();
-    let mut column = 0usize;
+    // The text starts after the gutter.
+    let mut column = usize::from(crate::transcript::TEXT_COLUMN);
     for span in &row.spans {
         for grapheme in span.text.graphemes(true) {
             let width = crate::safety::grapheme_display_width(grapheme);

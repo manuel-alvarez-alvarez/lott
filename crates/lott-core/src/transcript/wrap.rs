@@ -6,17 +6,21 @@ use crate::safety::{display_width, grapheme_display_width};
 
 use super::style::{RowBg, SpanStyle, TranscriptRow, TranscriptSpan};
 
-/// Effective text width of the transcript region.
+/// The columns before the text column: the gutter, and one empty column.
+pub const TEXT_COLUMN: u16 = 4;
+
+/// The width of the text column of a screen of `screen_width` columns: from
+/// column 4 to the column before the last.
 ///
-/// Wraps at `transcript_width`, or at `ui.max_width` when non-zero and smaller.
-/// A non-zero `max_width` from 1 to 39 counts as 40.
-pub fn effective_text_width(transcript_width: u16, max_width: u32) -> usize {
-    let screen_width = usize::from(transcript_width);
+/// The text wraps at that width, or at `ui.max_width` when it is not 0 and is
+/// smaller. A non-zero `max_width` from 1 to 39 counts as 40.
+pub fn effective_text_width(screen_width: u16, max_width: u32) -> usize {
+    let column = usize::from(screen_width).saturating_sub(usize::from(TEXT_COLUMN) + 1);
     if max_width == 0 {
-        screen_width
+        column
     } else {
         let limit = usize::try_from(max_width).unwrap_or(usize::MAX).max(40);
-        screen_width.min(limit)
+        column.min(limit)
     }
 }
 

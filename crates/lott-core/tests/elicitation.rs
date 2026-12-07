@@ -759,7 +759,7 @@ fn a_property_of_an_unknown_type_gets_cancel_and_a_warning_and_no_form() {
     assert!(!rig.open());
     assert!(
         rig.transcript()
-            .contains(&"! The agent asked a question that lott cannot show".to_owned())
+            .contains(&"The agent asked a question that lott cannot show".to_owned())
     );
     assert!(rig.state.take_notifications().is_empty());
 }

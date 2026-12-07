@@ -341,6 +341,8 @@ pub struct State {
     reader_passthrough: bool,
     /// The wall time that the loop gave. `None`: the time of the system.
     wall: Option<SystemTime>,
+    /// The offset of the local time from UTC, in seconds.
+    utc_offset: i32,
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
     /// The text in the external editor is the transcript: the editor changes nothing.
@@ -3269,7 +3271,7 @@ impl State {
         self.sessions.apply(
             SessionEvent::Update {
                 session: session.clone(),
-                time: Some(SystemTime::now()),
+                time: Some(self.wall.unwrap_or_else(SystemTime::now)),
                 update: SessionUpdate::PromptSent {
                     prompt,
                     content: echo,
@@ -4289,6 +4291,21 @@ impl State {
     /// messages use it. Without it, they use the time of the system.
     pub fn set_wall_time(&mut self, wall: SystemTime) {
         self.wall = Some(wall);
+    }
+
+    /// Give the offset of the local time from UTC, in seconds. The time of a
+    /// user message uses it. Without it, the local time is UTC.
+    pub fn set_utc_offset(&mut self, seconds: i32) {
+        self.utc_offset = seconds;
+    }
+
+    /// What the screen decides about the look of the rows of the transcript.
+    pub(crate) fn face(&self, spinner_step: Option<usize>) -> transcript::Face {
+        transcript::Face {
+            icons: self.icon_form(),
+            utc_offset: self.utc_offset,
+            spinner_step,
+        }
     }
 
     /// Show `message` in the footer and keep it, with its wall time, in the
@@ -5872,6 +5889,9 @@ impl State {
                 .unwrap_or(5),
             width: transcript::effective_text_width(width, self.settings.ui.max_width),
             ascii: self.settings.ui.ascii,
+            icons: self.icon_form(),
+            show_time: width >= transcript::TIME_COLUMNS,
+            utc_offset: self.utc_offset,
             syntax_highlight: self.settings.transcript.syntax_highlight,
             diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
             spinner: None,
@@ -5978,7 +5998,7 @@ impl State {
                     &message_label,
                     width,
                     height,
-                    step,
+                    self.face(step),
                 )
             }
             None => transcript::TranscriptFrame::default(),

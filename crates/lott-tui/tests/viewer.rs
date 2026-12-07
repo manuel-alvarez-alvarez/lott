@@ -142,7 +142,7 @@ fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
     press(&mut state, "f3");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[6], "▌item 57");
+    assert_eq!(rows[6], "▌◇  item 57");
     assert_eq!(rows[7], "Transcript · item 57 of 57");
     assert!(
         rows[..6].iter().all(|row| !row.starts_with('▌')),
@@ -217,13 +217,13 @@ fn ctrl_d_scrolls_half_the_viewer_height_and_the_cursor_has_a_row_in_view() {
     press(&mut state, "f3");
     press(&mut state, "g");
     let before = screen(&state, 40, 25);
-    assert_eq!(before[0], "▌item 1");
+    assert_eq!(before[0], "▌◇  item 1");
 
     press(&mut state, "ctrl+d");
 
     let after = screen(&state, 40, 25);
     // The item rows are every second row: item n is at row 2 * (n - 1).
-    assert_eq!(after[0], "▌item 6");
+    assert_eq!(after[0], "▌◇  item 6");
     let cursor_rows: Vec<&String> = after[..20].iter().filter(|r| r.starts_with('▌')).collect();
     assert_eq!(cursor_rows.len(), 1, "the cursor item has a row in view");
 }
@@ -248,7 +248,7 @@ fn the_next_tool_key_moves_to_the_tool_call_below() {
 
     assert_eq!(status(&state, 40, 20), "Transcript · item 4 of 4");
     let rows = screen(&state, 40, 20);
-    assert!(rows.iter().any(|row| row.starts_with("▌✓ Run check")));
+    assert!(rows.iter().any(|row| row.starts_with("▌   ▷ Run check")));
 }
 
 // Scenario: transcript > Jumps in the viewer > No earlier prompt
@@ -626,7 +626,7 @@ fn c_on_a_note_shows_no_code_block_here() {
         text: "a plain note".into(),
     })));
     press(&mut state, "f3");
-    assert!(screen(&state, 40, 12)[0].starts_with("▌· a plain note"));
+    assert!(screen(&state, 40, 12)[0].starts_with("▌·  a plain note"));
     press(&mut state, "c");
 
     assert_eq!(state.footer_message(), Some("No code block here"));
@@ -653,7 +653,7 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌✓ Explored · 2 reads                   "
+    "▌⊞  Explored · 2 reads                ✓ "
     "                                        "
     "                                        "
     "                                        "
@@ -670,8 +670,8 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "enter");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-    "▌✓ Read a                               "
-    " ✓ Read b                               "
+    "▌   ≡ Read a                          ✓ "
+    "    ≡ Read b                          ✓ "
     "                                        "
     "                                        "
     "                                        "
@@ -700,19 +700,19 @@ fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
     searched(&mut state, "port race");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[0], "▌alpha beta gamma delta epsilon port");
-    assert_eq!(rows[1], "▌race gamma");
+    assert_eq!(rows[0], "▌◇  alpha beta gamma delta epsilon port");
+    assert_eq!(rows[1], "▌   race gamma");
     let terminal = draw(&state, 40, 12);
     let buffer = terminal.backend().buffer();
     let current = Color::Rgb(120, 80, 0);
-    // The text of a row starts in column 1, after the mark.
-    for x in 32..=35 {
+    // The text of a row starts in column 4, after the gutter.
+    for x in 35..=38 {
         assert_eq!(buffer[(x, 0)].bg, current, "port, column {x}");
     }
-    for x in 1..=4 {
+    for x in 4..=7 {
         assert_eq!(buffer[(x, 1)].bg, current, "race, column {x}");
     }
-    assert_ne!(buffer[(6, 1)].bg, current, "gamma has no highlight");
+    assert_ne!(buffer[(9, 1)].bg, current, "gamma has no highlight");
 }
 
 // Scenario: transcript > Copy a code block > One code block

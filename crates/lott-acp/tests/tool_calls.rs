@@ -70,8 +70,17 @@ impl Loop {
             .transcript_frame(80, 20)
             .rows
             .iter()
-            .map(|row| row.plain_text())
+            .map(row_text)
             .collect()
+    }
+}
+
+/// The text of a row. The fact at its right edge follows it in square brackets.
+fn row_text(row: &lott_core::transcript::TranscriptRow) -> String {
+    let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+    match fact.is_empty() {
+        true => row.plain_text(),
+        false => format!("{}  [{fact}]", row.plain_text()),
     }
 }
 
@@ -94,13 +103,13 @@ fn loading() -> Loop {
 fn a_replayed_open_tool_call_is_stopped_with_no_duration_when_the_load_ends() {
     let mut run = loading();
     run.line(&tool_call_message("s1", "t1", "Work", "in_progress"));
-    assert_eq!(run.rows(), ["● Work"]);
+    assert_eq!(run.rows(), ["• Work  [●]"]);
 
     let id = run.id_of("session/load");
     run.wait(9);
     run.respond(id, json!({}));
 
-    assert_eq!(run.rows(), ["◌ Work"]);
+    assert_eq!(run.rows(), ["• Work  [◌]"]);
 }
 
 // Scenario: tool-calls > Tool calls of a session that loads > Replay with a completed tool call
@@ -120,7 +129,7 @@ fn a_replayed_completed_tool_call_shows_a_check_and_no_duration() {
     let id = run.id_of("session/load");
     run.respond(id, json!({}));
 
-    assert_eq!(run.rows(), ["✓ Work"]);
+    assert_eq!(run.rows(), ["• Work  [✓]"]);
 }
 
 /// The stop of one tool call or terminal, on the whole path of a v2 agent.
@@ -210,7 +219,7 @@ mod v2 {
         }
 
         fn first_row(&self) -> String {
-            self.state.transcript_frame(80, 20).rows[0].plain_text()
+            super::row_text(&self.state.transcript_frame(80, 20).rows[0])
         }
     }
 
@@ -228,9 +237,9 @@ mod v2 {
         let mut run = Loop::new();
         let id = stop_call(&mut run);
         run.respond(id, json!({}));
-        assert!(run.first_row().starts_with('●'), "{}", run.first_row());
+        assert!(run.first_row().ends_with("[●]"), "{}", run.first_row());
         run.tool(json!({ "status": "cancelled" }));
-        assert!(run.first_row().starts_with('⊘'), "{}", run.first_row());
+        assert!(run.first_row().ends_with("[⊘]"), "{}", run.first_row());
     }
 
     // Scenario: tool-calls > Result of a stop request > Agent refuses the stop

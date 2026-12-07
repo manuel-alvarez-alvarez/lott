@@ -143,9 +143,9 @@ fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "✓ Run check                             "
+    "    • Run check                       ✓ "
     "                                        "
-    "Done                                    "
+    " ◇  Done                                "
     "                                        "
     "                                        "
     "                                        "
@@ -167,9 +167,9 @@ fn interleaved_message_ids_assemble_in_first_seen_order() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "A1A2                                    "
+    " ◇  A1A2                                "
     "                                        "
-    "B1                                      "
+    " ◇  B1                                  "
     "                                        "
     "                                        "
     "                                        "
@@ -192,7 +192,7 @@ fn thought_and_agent_message_sharing_an_id_render_as_two_items() {
         .into_iter()
         .filter(|r| !r.is_empty())
         .collect();
-    assert_eq!(shown, ["▸ Thought: think", "say"]);
+    assert_eq!(shown, [" ∴  Thought · think", " ◇  say"]);
 }
 
 // Scenario: transcript > Chunks without a message ID > Chunks of one message
@@ -204,7 +204,7 @@ fn chunks_without_message_id_join_or_split_by_last_item_rules() {
     joined.update(opened("s1"));
     joined.update(update("s1", agent_chunk(None, "Hel")));
     joined.update(update("s1", agent_chunk(None, "lo")));
-    assert_eq!(transcript_rows(&joined, 40, 10)[0], "Hello");
+    assert_eq!(transcript_rows(&joined, 40, 10)[0], " ◇  Hello");
 
     let mut split_by_tool = State::default();
     split_by_tool.update(opened("s1"));
@@ -216,14 +216,23 @@ fn chunks_without_message_id_join_or_split_by_last_item_rules() {
     split_by_tool.update(update("s1", agent_chunk(None, "B")));
     assert_eq!(
         &transcript_rows(&split_by_tool, 40, 10)[..5],
-        ["A", "", "✓ ls", "", "B"]
+        [
+            " ◇  A",
+            "",
+            "    • ls                              ✓",
+            "",
+            " ◇  B"
+        ]
     );
 
     let mut after_id = State::default();
     after_id.update(opened("s1"));
     after_id.update(update("s1", agent_chunk(Some("m1"), "A")));
     after_id.update(update("s1", agent_chunk(None, "B")));
-    assert_eq!(&transcript_rows(&after_id, 40, 10)[..3], ["A", "", "B"]);
+    assert_eq!(
+        &transcript_rows(&after_id, 40, 10)[..3],
+        [" ◇  A", "", " ◇  B"]
+    );
 }
 
 // Scenario: transcript > Blocks of one message > Text in three chunks
@@ -235,7 +244,7 @@ fn three_text_chunks_join_with_no_separator_on_one_line() {
     state.update(update("s1", agent_chunk(Some("m1"), " two")));
     state.update(update("s1", agent_chunk(Some("m1"), " three")));
 
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "one two three");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " ◇  one two three");
 }
 
 // Scenario: transcript > Blocks of one message > Image between two texts
@@ -260,9 +269,9 @@ fn image_block_between_texts_shows_on_its_own_line_between_them() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "Before                                  "
-    "[Image: image/png, 2.0 KiB]             "
-    "After                                   "
+    " ◇  Before                              "
+    "    [Image: image/png, 2.0 KiB]         "
+    "    After                               "
     "                                        "
     "                                        "
     "                                        "
@@ -283,7 +292,7 @@ fn user_prompt_shows_before_agent_answer_without_echo() {
     state.update(update("s1", agent_chunk(None, "ok")));
 
     let rows = transcript_rows(&state, 40, 10);
-    assert_eq!(&rows[..3], ["> fix the test", "", "ok"]);
+    assert_eq!(&rows[..3], [" »  fix the test", "", " ◇  ok"]);
 }
 
 // Scenario: transcript > User chunks at other times > Replay of a stored session
@@ -297,7 +306,7 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
     replay.update(replayed("s1", user_chunk(None, "more")));
     assert_eq!(
         &transcript_rows(&replay, 40, 12)[..5],
-        ["> hello", "", "hi", "", "> more"]
+        [" »  hello", "", " ◇  hi", "", " »  more"]
     );
 
     let mut after_answer = State::default();
@@ -308,7 +317,7 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
     after_answer.update(update("s1", user_chunk(None, "c")));
     assert_eq!(
         &transcript_rows(&after_answer, 40, 12)[..5],
-        ["> a", "", "b", "", "> c"]
+        [" »  a", "", " ◇  b", "", " »  c"]
     );
 }
 
@@ -322,11 +331,17 @@ fn user_message_shows_literal_markdown_marks_and_user_background() {
 
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    assert_eq!(row_text(buffer, 0).trim_end(), "> use **bold** and # here");
+    assert_eq!(
+        row_text(buffer, 0).trim_end(),
+        " »  use **bold** and # here"
+    );
+    // The plane covers the text and one cell before and after it.
+    let text_end = 4 + "use **bold** and # here".len() as u16;
     for x in 0..40 {
+        let plane = (3..=text_end).contains(&x);
         assert_eq!(
-            buffer[(x, 0)].bg,
-            Color::DarkGray,
+            buffer[(x, 0)].bg == Color::DarkGray,
+            plane,
             "user_background on cell {x}"
         );
     }
@@ -334,7 +349,7 @@ fn user_message_shows_literal_markdown_marks_and_user_background() {
 
 // Scenario: transcript > Look of a user message > Prompt with two lines
 #[test]
-fn second_line_of_user_message_starts_in_column_3_with_user_background() {
+fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     let mut state = State::default();
     state.update(opened("s1"));
     typed(&mut state, "first");
@@ -345,8 +360,8 @@ fn second_line_of_user_message_starts_in_column_3_with_user_background() {
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_snapshot!(terminal.backend(), @r#"
-    "> first                                 "
-    "  second                                "
+    " »  first                               "
+    "    second                              "
     "                                        "
     "                                        "
     "                                        "
@@ -356,11 +371,14 @@ fn second_line_of_user_message_starts_in_column_3_with_user_background() {
     "└──────────────────────────────────────┘"
     "Enter queue · Ctrl+X: interrupt and send"
     "#);
-    // Column 3 (1-based) is 0-based index 2.
-    assert_eq!(buffer[(0, 1)].symbol(), " ");
-    assert_eq!(buffer[(1, 1)].symbol(), " ");
-    assert_eq!(buffer[(2, 1)].symbol(), "s");
-    assert_eq!(buffer[(2, 1)].bg, Color::DarkGray);
+    // The gutter is empty, and the text starts in column 4 on the plane.
+    for x in 0..4 {
+        assert_eq!(buffer[(x, 1)].symbol(), " ");
+    }
+    assert_eq!(buffer[(4, 1)].symbol(), "s");
+    assert_eq!(buffer[(2, 1)].bg, Color::Reset);
+    assert_eq!(buffer[(3, 1)].bg, Color::DarkGray);
+    assert_eq!(buffer[(4, 1)].bg, Color::DarkGray);
 }
 
 // Scenario: transcript > Attachments in a user message > File and image
@@ -391,9 +409,9 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "> see                                   "
-    "  @src/main.rs                          "
-    "  [Image #1]                            "
+    " »  see                                 "
+    "    @src/main.rs                        "
+    "    [Image #1]                          "
     "                                        "
     "                                        "
     "                                        "
@@ -422,7 +440,7 @@ fn user_message_shows_absolute_path_for_file_outside_session_directory() {
         },
     ));
 
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "> @/etc/hosts");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " »  @/etc/hosts");
 }
 
 // Scenario: transcript > Markdown in an agent message > Markdown table
@@ -474,19 +492,24 @@ soft2
 
     let terminal = draw(&state, 60, 42);
     let buffer = terminal.backend().buffer();
-    let lines = transcript_rows(&state, 60, 42);
+    let raw = transcript_rows(&state, 60, 42);
+    // The text of a row starts in column 4, after the gutter.
+    let lines: Vec<String> = raw
+        .iter()
+        .map(|row| row.chars().skip(4).collect())
+        .collect();
 
     // Heading: `Title` in bold, no `#`.
-    assert_eq!(lines[0], "Title");
-    assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+    assert_eq!(raw[0], " ◇  Title");
+    assert!(buffer[(4, 0)].modifier.contains(Modifier::BOLD));
 
     // Inline styles: bold, italic, strike, inline code with code_background and no backticks.
     assert_eq!(lines[2], "b i s c");
-    assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
-    assert!(buffer[(2, 2)].modifier.contains(Modifier::ITALIC));
-    assert!(buffer[(4, 2)].modifier.contains(Modifier::CROSSED_OUT));
+    assert!(buffer[(4, 2)].modifier.contains(Modifier::BOLD));
+    assert!(buffer[(6, 2)].modifier.contains(Modifier::ITALIC));
+    assert!(buffer[(8, 2)].modifier.contains(Modifier::CROSSED_OUT));
     assert_ne!(
-        buffer[(6, 2)].bg,
+        buffer[(10, 2)].bg,
         Color::Reset,
         "inline code has code_background"
     );
@@ -506,12 +529,12 @@ soft2
     assert!(lines.contains(&"[ ] a".to_owned()));
     assert!(lines.contains(&"[x] b".to_owned()));
 
-    // Block quote (`│ q`, dim).
+    // Block quote (`│ q`) with the colour of the role `text_dim`.
     let q_y = lines
         .iter()
         .position(|l| l == "│ q")
         .expect("blockquote row") as u16;
-    assert!(buffer[(0, q_y)].modifier.contains(Modifier::DIM));
+    assert_ne!(buffer[(4, q_y)].fg, buffer[(4, 2)].fg, "the quote is dim");
 
     // Fenced code block with label `rust` and indented code block with no label.
     assert!(lines.contains(&"rust".to_owned()));
@@ -520,7 +543,7 @@ soft2
 
     // Table, horizontal rule, hard breaks, soft breaks, literal HTML.
     assert!(lines.iter().any(|l| l.contains("H1 │ H2")));
-    assert!(lines.contains(&"─".repeat(60)));
+    assert!(lines.contains(&"─".repeat(55)));
     assert!(lines.contains(&"hard1".to_owned()));
     assert!(lines.contains(&"hard2".to_owned()));
     assert!(lines.contains(&"hard3".to_owned()));
@@ -533,8 +556,11 @@ soft2
     let mut ascii_state = State::new(ascii_settings, Vec::new());
     ascii_state.update(opened("s1"));
     ascii_state.update(update("s1", agent_chunk(None, "- a\n\n> q\n\n---")));
-    let ascii_lines = transcript_rows(&ascii_state, 40, 12);
-    assert_eq!(&ascii_lines[..5], ["- a", "", "> q", "", &"-".repeat(40)]);
+    let ascii_lines: Vec<String> = transcript_rows(&ascii_state, 40, 12)
+        .iter()
+        .map(|row| row.chars().skip(4).collect())
+        .collect();
+    assert_eq!(&ascii_lines[..5], ["- a", "", "> q", "", &"-".repeat(35)]);
 }
 
 // Scenario: transcript > Markdown in an agent message > Construct that is not in the table
@@ -544,7 +570,7 @@ fn unsupported_markdown_constructs_show_as_source_text() {
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "Water is H~2~O[^1]")));
 
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "Water is H~2~O[^1]");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " ◇  Water is H~2~O[^1]");
 }
 
 // Scenario: transcript > Markdown of a message that is not complete > Open code fence
@@ -556,8 +582,8 @@ fn open_code_fence_shows_label_and_code_with_no_backticks() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "rust                                    "
-    "fn main() {                             "
+    " ◇  rust                                "
+    "    fn main() {                         "
     "                                        "
     "                                        "
     "                                        "
@@ -578,8 +604,8 @@ fn open_bold_shows_text_in_bold_with_no_asterisks() {
 
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    assert_eq!(row_text(buffer, 0).trim_end(), "impor");
-    assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+    assert_eq!(row_text(buffer, 0).trim_end(), " ◇  impor");
+    assert!(buffer[(4, 0)].modifier.contains(Modifier::BOLD));
 }
 
 // Scenario: transcript > Markdown of a message that is not complete > Fence that closes later
@@ -594,10 +620,10 @@ fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
 
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    assert_eq!(row_text(buffer, 0).trim_end(), "a");
-    assert_eq!(row_text(buffer, 1).trim_end(), "Done");
-    assert_ne!(buffer[(0, 0)].bg, Color::Reset, "code block row");
-    assert_eq!(buffer[(0, 1)].bg, Color::Reset, "Done is normal text");
+    assert_eq!(row_text(buffer, 0).trim_end(), " ◇  a");
+    assert_eq!(row_text(buffer, 1).trim_end(), "    Done");
+    assert_ne!(buffer[(4, 0)].bg, Color::Reset, "code block row");
+    assert_eq!(buffer[(4, 1)].bg, Color::Reset, "Done is normal text");
 }
 
 // Scenario: transcript > Code blocks > Long line
@@ -613,10 +639,14 @@ fn code_block_wraps_200_character_line_across_3_rows_at_width_80() {
         agent_chunk(None, &format!("```\n{long_code}\n```")),
     ));
 
-    let rows = transcript_rows(&state, 80, 12);
-    assert_eq!(rows[0].len(), 80);
-    assert_eq!(rows[1].len(), 80);
-    assert_eq!(rows[2].len(), 40);
+    // The text column is 75 columns wide: from column 4 to column 78.
+    let rows: Vec<String> = transcript_rows(&state, 80, 12)
+        .iter()
+        .map(|row| row.chars().skip(4).collect())
+        .collect();
+    assert_eq!(rows[0].chars().count(), 75);
+    assert_eq!(rows[1].chars().count(), 75);
+    assert_eq!(rows[2].chars().count(), 50);
     assert_eq!(format!("{}{}{}", rows[0], rows[1], rows[2]), long_code);
 }
 
@@ -631,9 +661,9 @@ fn code_block_without_language_shows_code_background_and_no_label_row() {
 
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    assert_eq!(row_text(buffer, 0).trim_end(), "x = 1");
+    assert_eq!(row_text(buffer, 0).trim_end(), " ◇  x = 1");
     assert_eq!(row_text(buffer, 1).trim_end(), "");
-    assert_ne!(buffer[(0, 0)].bg, Color::Reset);
+    assert_ne!(buffer[(4, 0)].bg, Color::Reset);
 }
 
 // Scenario: transcript > Syntax colour > Known label
@@ -651,7 +681,7 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     let t_known = draw(&known, 40, 10);
     let b_known = t_known.backend().buffer();
     let known_colours: std::collections::HashSet<Color> =
-        (0..8).map(|x| b_known[(x, 1)].fg).collect();
+        (4..12).map(|x| b_known[(x, 1)].fg).collect();
     assert!(
         known_colours.len() > 1,
         "more than one colour: {known_colours:?}"
@@ -663,9 +693,9 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     unknown.update(update("s1", agent_chunk(None, "```zzz\nx := \"a\"\n```")));
     let t_unknown = draw(&unknown, 40, 10);
     let b_unknown = t_unknown.backend().buffer();
-    assert_eq!(row_text(b_unknown, 0).trim_end(), "zzz");
+    assert_eq!(row_text(b_unknown, 0).trim_end(), " ◇  zzz");
     let unknown_colours: std::collections::HashSet<Color> =
-        (0..8).map(|x| b_unknown[(x, 1)].fg).collect();
+        (4..12).map(|x| b_unknown[(x, 1)].fg).collect();
     assert_eq!(unknown_colours.len(), 1);
 
     // Setting is off.
@@ -679,7 +709,7 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     ));
     let t_off = draw(&off, 40, 10);
     let b_off = t_off.backend().buffer();
-    let off_colours: std::collections::HashSet<Color> = (0..12).map(|x| b_off[(x, 1)].fg).collect();
+    let off_colours: std::collections::HashSet<Color> = (4..16).map(|x| b_off[(x, 1)].fg).collect();
     assert_eq!(off_colours.len(), 1);
 }
 
@@ -694,9 +724,9 @@ fn table_that_fits_uses_widest_cell_widths_without_wrapping() {
     ));
 
     let rows = transcript_rows(&state, 80, 10);
-    assert_eq!(rows[0], "Name │ Note");
-    assert_eq!(rows[1], "─────┼─────");
-    assert_eq!(rows[2], "a    │ b");
+    assert_eq!(rows[0], " ◇  Name │ Note");
+    assert_eq!(rows[1], "    ─────┼─────");
+    assert_eq!(rows[2], "    a    │ b");
 }
 
 // Scenario: transcript > Tables > Wide cell
@@ -713,14 +743,18 @@ fn table_with_wide_cell_keeps_narrow_column_and_wraps_wide_column_within_width()
         ),
     ));
 
-    let rows = transcript_rows(&state, 60, 14);
+    // The text of a row starts in column 4, after the gutter.
+    let rows: Vec<String> = transcript_rows(&state, 60, 14)
+        .iter()
+        .map(|row| row.chars().skip(4).collect())
+        .collect();
     assert!(rows[0].starts_with("Name │ Note"));
     // First body row starts with `a    │ ` (4-col first column).
     assert!(rows[2].starts_with("a    │ "));
     // Second cell wraps across multiple rows (200 chars in 53 cols = 4 rows), none > 60 cols.
     let body_rows: Vec<&String> = rows.iter().skip(2).take_while(|r| !r.is_empty()).collect();
     assert!(body_rows.len() > 1);
-    assert!(rows.iter().all(|r| r.chars().count() <= 60));
+    assert!(rows.iter().all(|r| r.chars().count() <= 55));
 }
 
 // Scenario: transcript > Tables as stacked records > Ten columns on a narrow screen
@@ -744,16 +778,16 @@ fn ten_column_table_on_40_col_screen_renders_as_stacked_records() {
 
     let terminal = draw(&state, 40, 16);
     assert_snapshot!(terminal.backend(), @r#"
-    "C1: v1                                  "
-    "C2: v2                                  "
-    "C3: v3                                  "
-    "C4: v4                                  "
-    "C5: v5                                  "
-    "C6: v6                                  "
-    "C7: v7                                  "
-    "C8: v8                                  "
-    "C9: v9                                  "
-    "C10: v10                                "
+    " ◇  C1: v1                              "
+    "    C2: v2                              "
+    "    C3: v3                              "
+    "    C4: v4                              "
+    "    C5: v5                              "
+    "    C6: v6                              "
+    "    C7: v7                              "
+    "    C8: v8                              "
+    "    C9: v9                              "
+    "    C10: v10                            "
     "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
@@ -822,13 +856,13 @@ fn non_text_blocks_render_each_row_of_the_block_table() {
     assert_eq!(
         &rows[..7],
         [
-            "[Image: image/png, 2.0 KiB]",
-            "[Audio: audio/wav, 4.0 KiB]",
-            "spec (https://a.example/spec)",
-            "▸ file:///work/a.rs (40 lines)",
-            "[File: file:///work/a.pdf, application/pdf, 512 B]",
-            "[File: file:///work/a.bin, 512 B]",
-            "[Unsupported content: video]",
+            " ◇  [Image: image/png, 2.0 KiB]",
+            "    [Audio: audio/wav, 4.0 KiB]",
+            "    spec (https://a.example/spec)",
+            "    ▸ file:///work/a.rs (40 lines)",
+            "    [File: file:///work/a.pdf, application/pdf, 512 B]",
+            "    [File: file:///work/a.bin, 512 B]",
+            "    [Unsupported content: video]",
         ]
     );
 }
@@ -855,10 +889,10 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "▾ file:///work/a.rs (3 lines)           "
-    "fn f() {                                "
-    "    let s = "hi";                       "
-    "}                                       "
+    " ◇  ▾ file:///work/a.rs (3 lines)       "
+    "    fn f() {                            "
+    "        let s = "hi";                   "
+    "    }                                   "
     "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
@@ -868,7 +902,7 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
     "#);
     let buf = terminal.backend().buffer();
     // `fn` is highlighted via `.rs` extension.
-    assert_ne!(buf[(0, 1)].fg, buf[(6, 1)].fg);
+    assert_ne!(buf[(4, 1)].fg, buf[(10, 1)].fg);
 }
 
 // Scenario: transcript > Folded thoughts > Thought that streams
@@ -885,14 +919,14 @@ fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending(
     // Streaming: newest non-empty line.
     assert_eq!(
         transcript_rows(&state, 40, 10)[0],
-        "▸ Thought: Check the port"
+        " ∴  Thought · Check the port"
     );
 
     // Ended when an agent message arrives: first non-empty line.
     state.update(update("s1", agent_chunk(None, "Done")));
     assert_eq!(
         transcript_rows(&state, 40, 10)[0],
-        "▸ Thought: Read the file"
+        " ∴  Thought · Read the file"
     );
 
     // Long first line truncated to 40 columns with `…`.
@@ -900,7 +934,7 @@ fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending(
     long_state.update(opened("s1"));
     long_state.update(update("s1", thought_chunk(None, &"x".repeat(100))));
     let row = &transcript_rows(&long_state, 40, 10)[0];
-    assert_eq!(lott_core::safety::display_width(row), 40);
+    assert_eq!(lott_core::safety::display_width(row), 39);
     assert!(row.ends_with('…'));
 }
 
@@ -915,10 +949,10 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     shown.update(update("s1", thought_chunk(None, "one\n\ntwo")));
     let terminal = draw(&shown, 40, 10);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "one");
-    assert_eq!(row_text(buf, 2).trim_end(), "two");
-    assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
-    assert!(buf[(0, 0)].modifier.contains(Modifier::ITALIC));
+    assert_eq!(row_text(buf, 0).trim_end(), " ∴  one");
+    assert_eq!(row_text(buf, 2).trim_end(), "    two");
+    assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
+    assert!(buf[(4, 0)].modifier.contains(Modifier::ITALIC));
 
     let mut hidden_settings = Settings::default();
     hidden_settings.transcript.thoughts = Thoughts::Hidden;
@@ -927,7 +961,7 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     hidden.update(update("s1", thought_chunk(None, "secret")));
     hidden.update(update("s1", agent_chunk(None, "Done")));
     let rows = transcript_rows(&hidden, 40, 10);
-    assert_eq!(rows[0], "Done");
+    assert_eq!(rows[0], " ◇  Done");
     assert!(
         rows.iter()
             .all(|r| !r.contains("secret") && !r.contains("Thought"))
@@ -957,13 +991,13 @@ fn thoughts_toggle_updates_visible_session_and_footer_only() {
     state.update(key("alt+t"));
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "a1");
-    assert_eq!(row_text(buf, 2).trim_end(), "a2");
+    assert_eq!(row_text(buf, 0).trim_end(), " ∴  a1");
+    assert_eq!(row_text(buf, 2).trim_end(), "    a2");
     // The footer also shows the agent and the session count after the message.
     assert!(row_text(buf, 9).trim_end().starts_with("Thoughts shown"));
 
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "▸ Thought: b1");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " ∴  Thought · b1");
 }
 
 // Scenario: transcript > Detail of a session view > Full detail shows a folded thought
@@ -990,12 +1024,12 @@ fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
     state.update(key("ctrl+o"));
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "one");
-    assert_eq!(row_text(buf, 2).trim_end(), "two");
+    assert_eq!(row_text(buf, 0).trim_end(), " ∴  one");
+    assert_eq!(row_text(buf, 2).trim_end(), "    two");
     assert!(row_text(buf, 9).trim_end().starts_with("Full detail"));
 
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "▸ Thought: one");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " ∴  Thought · one");
 }
 
 // Scenario: transcript > Text width > Wide screen with a limit
@@ -1012,7 +1046,8 @@ fn ui_max_width_clamps_transcript_wrapping_to_smaller_of_screen_and_limit() {
     let b_wide = t_wide.backend().buffer();
     let t_area = lott_tui::regions(&wide, b_wide.area).transcript;
     for y in t_area.y..t_area.bottom() {
-        for x in 80..120 {
+        // The text column is columns 4 to 83: 80 columns.
+        for x in 84..120 {
             assert_eq!(
                 b_wide[(x, y)].symbol(),
                 " ",
@@ -1025,8 +1060,9 @@ fn ui_max_width_clamps_transcript_wrapping_to_smaller_of_screen_and_limit() {
     narrow.update(opened("s1"));
     narrow.update(update("s1", agent_chunk(None, &"b".repeat(120))));
     let rows = transcript_rows(&narrow, 60, 12);
-    assert_eq!(rows[0].len(), 60);
-    assert_eq!(rows[1].len(), 60);
+    // The text wraps at 55 columns, in columns 4 to 58.
+    assert_eq!(rows[0].chars().count(), 4 + 55);
+    assert_eq!(rows[1].chars().count(), 4 + 55);
 }
 
 // Scenario: transcript > Follow the end > New text while the view follows
@@ -1054,11 +1090,14 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
         ));
     }
     // Half a page on 20-row transcript moves up by 10 rows (181..=200 -> 171..=190).
-    assert_eq!(transcript_rows(&state, 60, 24).last().unwrap(), "· row 200");
+    assert_eq!(
+        transcript_rows(&state, 60, 24).last().unwrap(),
+        " ·  row 200"
+    );
     state.update(key("pageup"));
     let scrolled = transcript_rows(&state, 60, 24);
-    assert_eq!(scrolled[0], "· row 171");
-    assert_eq!(scrolled[19], "· row 190");
+    assert_eq!(scrolled[0], " ·  row 171");
+    assert_eq!(scrolled[19], " ·  row 190");
 
     // Three new items -> `↓ 3 new` on the last transcript row, rows above stay unchanged.
     state.update(update("s1", agent_chunk(None, &"extra\n\n".repeat(25))));
@@ -1072,17 +1111,20 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
     ));
     let with_new = transcript_rows(&state, 60, 24);
     assert_eq!(&scrolled[..19], &with_new[..19]);
-    assert_eq!(with_new[19], "↓ 3 new");
+    assert_eq!(with_new[19], "    ↓ 3 new");
 
     // Ctrl+End returns to the end and clears `↓ 3 new`.
     state.update(key("ctrl+end"));
     let back = transcript_rows(&state, 60, 24);
-    assert_eq!(back[19], "✓ Read 2");
+    assert_eq!(
+        back[19],
+        "    • Read 2                                              ✓"
+    );
     assert!(back.iter().all(|r| !r.contains("new")));
 
     // New text while following stays in view.
     state.update(update("s1", agent_chunk(None, "new line")));
-    assert_eq!(transcript_rows(&state, 60, 24)[19], "new line");
+    assert_eq!(transcript_rows(&state, 60, 24)[19], " ◇  new line");
 
     // Growing item after scroll up shows no `new` row.
     state.update(key("pageup"));
@@ -1148,12 +1190,8 @@ fn resize_preserves_top_character_when_scrolled_and_end_when_following() {
         columns: 100,
         rows: 20,
     });
-    assert!(
-        transcript_rows(&state, 100, 20)
-            .last()
-            .unwrap()
-            .starts_with("Step 15:")
-    );
+    let rows = transcript_rows(&state, 100, 20);
+    assert!(rows.last().unwrap().starts_with("    Step 15:"), "{rows:?}");
 
     // Scrolled to `Step 4` at width 100, then resized to width 60.
     state.update(Event::Resize {
@@ -1163,13 +1201,13 @@ fn resize_preserves_top_character_when_scrolled_and_end_when_following() {
     state.update(key("ctrl+home"));
     state.update(key("pagedown"));
     state.update(key("pagedown"));
-    assert!(transcript_rows(&state, 100, 14)[0].starts_with("Step 4"));
+    assert!(transcript_rows(&state, 100, 14)[0].starts_with("    Step 4"));
 
     state.update(Event::Resize {
         columns: 60,
         rows: 14,
     });
-    assert!(transcript_rows(&state, 60, 14)[0].starts_with("Step 4"));
+    assert!(transcript_rows(&state, 60, 14)[0].starts_with("    Step 4"));
 }
 
 // Scenario: transcript > Sticky prompt > Long answer
@@ -1183,7 +1221,7 @@ fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
     short.update(update("s1", agent_chunk(None, "ok")));
     let short_rows = transcript_rows(&short, 40, 10);
     assert_eq!(
-        short_rows.iter().filter(|r| *r == "> hi").count(),
+        short_rows.iter().filter(|r| *r == " »  hi").count(),
         1,
         "shown once when in view"
     );
@@ -1200,9 +1238,9 @@ fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
 
     let terminal = draw(&long, 40, 12);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "> explain the port race");
-    assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
-    assert_eq!(buf[(0, 0)].bg, Color::Reset);
+    assert_eq!(row_text(buf, 0).trim_end(), " »  explain the port race");
+    assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
+    assert_eq!(buf[(4, 0)].bg, Color::Reset);
 }
 
 // Scenario: transcript > Notes > Note kinds
@@ -1223,9 +1261,9 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
     assert_snapshot!(terminal.backend(), @r#"
-    "· Port 8080 is busy                     "
-    "! Port 8080 is busy                     "
-    "✗ Port 8080 is busy                     "
+    " ·  Port 8080 is busy                   "
+    " !  Port 8080 is busy                   "
+    " ✗  Port 8080 is busy                   "
     "                                        "
     "                                        "
     "                                        "
@@ -1234,7 +1272,7 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     "└──────────────────────────────────────┘"
     "? help · / commands · @ files           "
     "#);
-    assert!(buf[(2, 0)].modifier.contains(Modifier::DIM));
+    assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
 
     let mut ascii_settings = Settings::default();
     ascii_settings.ui.ascii = true;
@@ -1252,37 +1290,42 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     assert_eq!(
         &transcript_rows(&ascii_state, 40, 10)[..3],
         [
-            "- Port 8080 is busy",
-            "! Port 8080 is busy",
-            "x Port 8080 is busy"
+            " -  Port 8080 is busy",
+            " !  Port 8080 is busy",
+            " x  Port 8080 is busy"
         ]
     );
 }
 
 // Scenario: transcript > Space between items > Message, two tool calls, message
 #[test]
-fn spacing_leaves_one_empty_row_around_messages_and_none_between_tool_calls() {
+fn spacing_leaves_one_empty_row_around_messages_and_a_run_of_tool_calls() {
     let mut state = State::default();
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "First")));
-    state.update(update(
-        "s1",
-        tool_call("t1", Some("Read a"), Some(ToolStatus::Completed)),
-    ));
-    state.update(update(
-        "s1",
-        tool_call("t2", Some("Read b"), Some(ToolStatus::Completed)),
-    ));
+    // Two reads next to each other are one run: the transcript shows one run row.
+    for id in ["t1", "t2"] {
+        state.update(update(
+            "s1",
+            SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from(id),
+                title: Field::Value(format!("Read {id}")),
+                kind: Field::Value(lott_core::model::ToolKind::Read),
+                status: Field::Value(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            })),
+        ));
+    }
     state.update(update("s1", agent_chunk(None, "Last")));
 
     let terminal = draw(&state, 40, 11);
     assert_snapshot!(terminal.backend(), @r#"
-    "First                                   "
+    " ◇  First                               "
     "                                        "
-    "✓ Read a                                "
-    "✓ Read b                                "
+    " ⊞  Explored · 2 reads                ✓ "
     "                                        "
-    "Last                                    "
+    " ◇  Last                                "
+    "                                        "
     "                                        "
     "┌──────────────────────────────────────┐"
     "│Connecting                            │"
@@ -1315,7 +1358,7 @@ fn empty_session_shows_hint_until_first_item_arrives() {
     typed(&mut state, "hello");
     state.update(key("enter"));
     let rows = transcript_rows(&state, 40, 10);
-    assert_eq!(rows[0], "> hello");
+    assert_eq!(rows[0], " »  hello");
     assert!(rows.iter().all(|r| !r.contains("Type a prompt")));
 }
 
@@ -1350,7 +1393,7 @@ fn session_load_shows_end_and_no_new_indicator_on_completion() {
 
     state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
     let rows = transcript_rows(&state, 60, 24);
-    assert_eq!(rows.last().unwrap(), "item 300");
+    assert_eq!(rows.last().unwrap(), " ◇  item 300");
     assert!(rows.iter().all(|r| !r.contains("new")));
 }
 
@@ -1411,7 +1454,7 @@ fn one_chunk_in_10000_item_timeline_writes_fewer_than_two_screens_of_bytes() {
     );
     assert_eq!(
         transcript_rows(&state, 80, 24).last().unwrap(),
-        "message 9999x"
+        " ◇  message 9999x"
     );
 }
 
@@ -1457,8 +1500,8 @@ fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
     assert_snapshot!(terminal.backend(), @r#"
-    "! Rate limit near                       "
-    "  80% of the hour is used               "
+    " !  Rate limit near                     "
+    "    80% of the hour is used             "
     "                                        "
     "                                        "
     "                                        "
@@ -1468,14 +1511,14 @@ fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
     "└──────────────────────────────────────┘"
     "? help · / commands · @ files           "
     "#);
-    assert_eq!(buf[(0, 0)].fg, Color::Yellow);
-    for x in 2..(2 + "Rate limit near".len() as u16) {
+    assert_eq!(buf[(1, 0)].fg, Color::Yellow);
+    for x in 4..(4 + "Rate limit near".len() as u16) {
         assert!(
             buf[(x, 0)].modifier.contains(Modifier::BOLD),
             "expected bold on title cell {x}"
         );
     }
-    assert!(!buf[(2, 1)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(4, 1)].modifier.contains(Modifier::BOLD));
     assert!(state.views().dialog().is_none());
 }
 
@@ -1495,10 +1538,13 @@ fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
 
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "· **x**");
-    assert_eq!(row_text(buf, 1).trim_end(), "  keep **stars** and `ticks`");
-    assert_eq!(buf[(0, 0)].fg, Color::Blue);
-    assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
+    assert_eq!(row_text(buf, 0).trim_end(), " ·  **x**");
+    assert_eq!(
+        row_text(buf, 1).trim_end(),
+        "    keep **stars** and `ticks`"
+    );
+    assert_eq!(buf[(1, 0)].fg, Color::Blue);
+    assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
 
     let mut ascii_settings = Settings::default();
     ascii_settings.ui.ascii = true;
@@ -1512,7 +1558,7 @@ fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
             description: None,
         }),
     ));
-    assert_eq!(transcript_rows(&ascii_state, 40, 10)[0], "- **x**");
+    assert_eq!(transcript_rows(&ascii_state, 40, 10)[0], " -  **x**");
 }
 
 // Scenario: transcript > Notices from the agent > Error notice during a turn
@@ -1533,9 +1579,9 @@ fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark(
     assert_eq!(state.visible().unwrap().activity(), Activity::Running);
     let terminal = draw(&state, 40, 10);
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "✗ Upstream fault");
-    assert_eq!(buf[(0, 0)].fg, Color::Red);
-    assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
+    assert_eq!(row_text(buf, 0).trim_end(), " ✗  Upstream fault");
+    assert_eq!(buf[(1, 0)].fg, Color::Red);
+    assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
     assert!(row_text(buf, 5).contains("Working"));
 }
 
@@ -1552,7 +1598,7 @@ fn session_reloaded_without_notice_in_replay_clears_notice_from_screen() {
             description: None,
         }),
     ));
-    assert_eq!(transcript_rows(&state, 40, 10)[0], "! Rate limit near");
+    assert_eq!(transcript_rows(&state, 40, 10)[0], " !  Rate limit near");
 
     state.update(opened("s1"));
     state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
@@ -1560,7 +1606,7 @@ fn session_reloaded_without_notice_in_replay_clears_notice_from_screen() {
     state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
 
     let rows = transcript_rows(&state, 40, 10);
-    assert_eq!(rows[0], "Replayed");
+    assert_eq!(rows[0], " ◇  Replayed");
     assert!(rows.iter().all(|r| !r.contains("Rate limit")));
 }
 
@@ -1598,17 +1644,17 @@ fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner
         .draw(|frame| lott_tui::view_at(&state, frame, t0))
         .unwrap();
     assert_snapshot!(terminal.backend(), @r#"
-    "⠋ Compacting context                    "
+    "    ⠋ Compacting context                "
     "                                        "
-    "Context compacted                       "
+    "    Context compacted                   "
     "                                        "
-    "Compaction failed: too large            "
+    "    Compaction failed: too large        "
     "                                        "
-    "Compaction failed                       "
+    "    Compaction failed                   "
     "                                        "
-    "Compaction cancelled                    "
+    "    Compaction cancelled                "
     "                                        "
-    "⠋ Compacting context                    "
+    "    ⠋ Compacting context                "
     "                                        "
     "                                        "
     "                                        "
@@ -1623,9 +1669,9 @@ fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner
         .draw(|frame| lott_tui::view_at(&state, frame, t0 + SPINNER_FRAME))
         .unwrap();
     let buf = terminal.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "⠙ Compacting context");
-    assert_eq!(row_text(buf, 10).trim_end(), "⠙ Compacting context");
-    assert_eq!(buf[(0, 4)].fg, Color::Red);
+    assert_eq!(row_text(buf, 0).trim_end(), "    ⠙ Compacting context");
+    assert_eq!(row_text(buf, 10).trim_end(), "    ⠙ Compacting context");
+    assert_eq!(buf[(4, 4)].fg, Color::Red);
 }
 
 // Scenario: transcript > Compaction items > Summary in chunks and then replaced
@@ -1659,8 +1705,8 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
 
     let folded = draw(&state, 40, 10);
     assert_snapshot!(folded.backend(), @r#"
-    "Context compacted                       "
-    "▸ Summary (1 line)                      "
+    "    Context compacted                   "
+    "    ▸ Summary (1 line)                  "
     "                                        "
     "                                        "
     "                                        "
@@ -1675,10 +1721,10 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
     state.update(key("ctrl+o"));
     let open = draw(&state, 40, 10);
     let buf = open.backend().buffer();
-    assert_eq!(row_text(buf, 0).trim_end(), "Context compacted");
-    assert_eq!(row_text(buf, 1).trim_end(), "▾ Summary (1 line)");
-    assert_eq!(row_text(buf, 2).trim_end(), "final");
-    assert!(buf[(0, 2)].modifier.contains(Modifier::BOLD));
+    assert_eq!(row_text(buf, 0).trim_end(), "    Context compacted");
+    assert_eq!(row_text(buf, 1).trim_end(), "    ▾ Summary (1 line)");
+    assert_eq!(row_text(buf, 2).trim_end(), "    final");
+    assert!(buf[(4, 2)].modifier.contains(Modifier::BOLD));
     let open_rows = transcript_rows(&state, 40, 10);
     assert!(
         open_rows
@@ -1702,12 +1748,12 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
     ));
     assert_eq!(
         &transcript_rows(&ascii, 40, 10)[..2],
-        ["Context compacted", "> Summary (2 lines)"]
+        ["    Context compacted", "    > Summary (2 lines)"]
     );
     ascii.update(key("ctrl+o"));
     assert_eq!(
         &transcript_rows(&ascii, 40, 10)[..2],
-        ["Context compacted", "v Summary (2 lines)"]
+        ["    Context compacted", "    v Summary (2 lines)"]
     );
 }
 
@@ -1737,10 +1783,10 @@ fn compaction_keeps_ten_earlier_items_on_screen_and_shows_after_them() {
 
     let rows = transcript_rows(&state, 40, 18);
     for i in 1..=10 {
-        assert_eq!(rows[i - 1], format!("· note {i}"));
+        assert_eq!(rows[i - 1], format!(" ·  note {i}"));
     }
     assert_eq!(rows[10], "");
-    assert_eq!(rows[11], "Context compacted");
+    assert_eq!(rows[11], "    Context compacted");
 }
 
 /// A state with folded thoughts, the setting that these tests check.
@@ -1748,4 +1794,317 @@ fn folded_thoughts() -> State {
     let mut settings = Settings::default();
     settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
     State::new(settings, Vec::new())
+}
+
+// ---- The identity of the transcript: the planes, the gutter, the roles. ----
+
+/// A session with the theme `duet` at the depth `truecolor`.
+fn duet_with(edit: impl FnOnce(&mut Settings)) -> State {
+    let mut settings = Settings::default();
+    settings.ui.theme = Some("duet".into());
+    settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    settings.ui.animations = false;
+    edit(&mut settings);
+    let mut state = State::new(settings, Vec::new());
+    state.set_theme_files(Vec::new());
+    state.update(opened("s1"));
+    state
+}
+
+const CANVAS: Color = Color::Rgb(0x11, 0x12, 0x14);
+const USER_BACKGROUND: Color = Color::Rgb(0x1f, 0x22, 0x27);
+const THOUGHT_BACKGROUND: Color = Color::Rgb(0x18, 0x19, 0x1c);
+const TEXT: Color = Color::Rgb(0xe4, 0xe6, 0xe9);
+const STRONG: Color = Color::Rgb(0xff, 0xff, 0xff);
+const DIM: Color = Color::Rgb(0x90, 0x95, 0x9d);
+const JADE: Color = Color::Rgb(0x3f, 0xd6, 0xa0);
+
+// Scenario: transcript > Look of a user message > Plane as wide as the text
+#[test]
+fn the_plane_of_a_user_message_covers_its_text_and_one_cell_on_each_side() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    for x in 3..=6 {
+        assert_eq!(
+            buffer[(x, 0)].bg,
+            Color::DarkGray,
+            "user_background, column {x}"
+        );
+    }
+    for x in (0..3).chain(7..79) {
+        assert_ne!(buffer[(x, 0)].bg, Color::DarkGray, "no plane, column {x}");
+    }
+}
+
+// Scenario: transcript > Look of a user message > Prompt with two lines
+#[test]
+fn each_row_of_a_user_message_has_the_plane_of_its_own_text() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "first line");
+    state.update(key("ctrl+j"));
+    typed(&mut state, "ab");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    // `first line` has 10 cells: the plane is columns 3 to 14. `ab` has 2: 3 to 6.
+    for (y, last) in [(0, 14), (1, 6)] {
+        for x in 3..=last {
+            assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
+        }
+        assert_ne!(
+            buffer[(last + 1, y)].bg,
+            Color::DarkGray,
+            "after ({last}, {y})"
+        );
+    }
+}
+
+// Scenario: transcript > Shown and hidden thoughts > Shown thought
+#[test]
+fn the_card_of_a_thought_is_a_plane_as_wide_as_its_widest_row() {
+    let mut state = duet_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
+    state.update(update("s1", thought_chunk(None, "one\n\nthree words")));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    // The widest row has 11 cells: the card is columns 3 to 15, on each row of the text.
+    for y in [0, 2] {
+        for x in 3..=15 {
+            assert_eq!(buffer[(x, y)].bg, THOUGHT_BACKGROUND, "({x}, {y})");
+        }
+        for x in [2, 16, 40] {
+            assert_eq!(buffer[(x, y)].bg, CANVAS, "outside the card ({x}, {y})");
+        }
+    }
+    // The thought has the italic style of its role.
+    assert!(buffer[(4, 0)].modifier.contains(Modifier::ITALIC));
+}
+
+// Scenario: tool-calls > Row of a tool call > Row with two facts
+#[test]
+fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    settings.transcript.detail = Detail::Full;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    let base = Instant::now();
+    let edit = |status, time| {
+        update(
+            "s1",
+            SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from("t1"),
+                title: Field::Value("Edit src/main.rs".into()),
+                kind: Field::Value(lott_core::model::ToolKind::Edit),
+                status: Field::Value(status),
+                content: if time {
+                    Field::Value(vec![lott_core::model::ToolContent::Diff(
+                        lott_core::model::Diff {
+                            path: "/work/src/main.rs".into(),
+                            old_text: Some("a\nb\nc\nd".into()),
+                            new_text: "a\nB\nx\ny\nd".into(),
+                        },
+                    )])
+                } else {
+                    Field::Keep
+                },
+                ..ToolCallUpdate::default()
+            })),
+        )
+    };
+    state.update_at(edit(ToolStatus::InProgress, true), base);
+    state.update_at(
+        edit(ToolStatus::Completed, false),
+        base + std::time::Duration::from_millis(2100),
+    );
+
+    let terminal = draw(&state, 80, 24);
+    let row = row_text(terminal.backend().buffer(), 0);
+    assert!(row.starts_with("    ✎ Edit src/main.rs · +3 −2"), "{row:?}");
+    // The fact ends in column 78, and column 79 stays empty.
+    let cells: Vec<char> = row.chars().collect();
+    assert_eq!(cells[73..79].iter().collect::<String>(), "✓ 2.1s");
+    assert_eq!(cells[79], ' ');
+}
+
+// Scenario: tool-calls > Row of a tool call > Row with no fact
+#[test]
+fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Read a.txt".into()),
+            kind: Field::Value(lott_core::model::ToolKind::Read),
+            status: Field::Value(ToolStatus::Completed),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+
+    let terminal = draw(&state, 80, 12);
+    let row = row_text(terminal.backend().buffer(), 0);
+    assert!(row.starts_with("    ≡ Read a.txt "), "{row:?}");
+    let cells: Vec<char> = row.chars().collect();
+    assert_eq!(cells[78], '✓');
+    assert_eq!(cells[79], ' ');
+    assert_eq!(row.trim_end().chars().count(), 79);
+}
+
+// Requirement: transcript > Gutter of each item: the icon form `nerd`.
+#[test]
+fn the_gutter_shows_the_nerd_font_icons_with_ui_icons_nerd() {
+    let mut settings = Settings::default();
+    settings.ui.icons = lott_core::settings::Icons::Nerd;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+    state.update(update("s1", agent_chunk(None, "ok")));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(1, 0)].symbol(), "\u{F0013}", "the user icon");
+    assert_eq!(buffer[(1, 2)].symbol(), "\u{F167A}", "the agent icon");
+}
+
+// Requirement: transcript > Gutter of each item: each glyph has an ASCII form.
+#[test]
+fn the_gutter_shows_only_ascii_with_ui_ascii() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+    state.update(update("s1", thought_chunk(None, "plan")));
+    state.update(update("s1", agent_chunk(None, "ok")));
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Run".into()),
+            kind: Field::Value(lott_core::model::ToolKind::Execute),
+            status: Field::Value(ToolStatus::Failed),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+
+    let terminal = draw(&state, 40, 14);
+    let rows = transcript_rows(&state, 40, 14);
+    assert_eq!(rows[0], " >  hi");
+    assert_eq!(rows[2], " :  plan");
+    assert_eq!(rows[4], " ~  ok");
+    assert_eq!(rows[6], format!("    $ Run{}x", " ".repeat(29)));
+    let buffer = terminal.backend().buffer();
+    for y in 0..8 {
+        assert!(row_text(buffer, y).is_ascii(), "{:?}", row_text(buffer, y));
+    }
+}
+
+// Requirement: themes > Colour roles: each style of the transcript comes from a role.
+#[test]
+fn each_part_of_the_transcript_takes_its_colour_from_its_role() {
+    let mut state = duet_with(|_| {});
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+    state.update(update("s1", thought_chunk(None, "plan")));
+    state.update(update("s1", agent_chunk(None, "answer")));
+    state.update(update(
+        "s1",
+        SessionUpdate::Note(Note {
+            kind: NoteKind::Information,
+            text: "information".into(),
+        }),
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Edit a".into()),
+            kind: Field::Value(lott_core::model::ToolKind::Edit),
+            status: Field::Value(ToolStatus::Completed),
+            content: Field::Value(vec![lott_core::model::ToolContent::Diff(
+                lott_core::model::Diff {
+                    path: "/work/a.txt".into(),
+                    old_text: Some("a".into()),
+                    new_text: "b".into(),
+                },
+            )]),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+
+    let terminal = draw(&state, 80, 24);
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..24).map(|y| row_text(buffer, y)).collect();
+    let at = |needle: &str| {
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle:?}: {rows:#?}"));
+        let x = row[..row.find(needle).unwrap()].chars().count();
+        (u16::try_from(x).unwrap(), u16::try_from(y).unwrap())
+    };
+    let cell = |needle: &str| {
+        let (x, y) = at(needle);
+        buffer[(x, y)].clone()
+    };
+    assert_eq!(cell("hi").fg, STRONG, "user");
+    assert_eq!(cell("hi").bg, USER_BACKGROUND, "user_background");
+    assert_eq!(cell("answer").fg, TEXT, "agent");
+    assert_eq!(cell("plan").fg, Color::Rgb(0xbc, 0xc1, 0xc8), "thought");
+    assert_eq!(cell("information").fg, DIM, "text_dim");
+    assert_eq!(cell("Edit a").fg, DIM, "tool_text");
+    assert_eq!(cell("+ b").fg, Color::Rgb(0x9a, 0xe0, 0xad), "diff_added");
+    assert_eq!(
+        cell("+ b").bg,
+        Color::Rgb(0x15, 0x28, 0x1d),
+        "diff_added_background"
+    );
+    assert_eq!(cell("- a").fg, Color::Rgb(0xf5, 0xa3, 0xa3), "diff_removed");
+    // The icons have the role of their row.
+    let (_, user_row) = at("hi");
+    assert_eq!(buffer[(1, user_row)].fg, STRONG, "the user icon");
+    let (_, agent_row) = at("answer");
+    assert_eq!(buffer[(1, agent_row)].fg, JADE, "the agent icon");
+    // The theme gives the styles. No cell of the transcript has a style of its own.
+    for y in 0..14 {
+        for x in 0..80 {
+            assert!(
+                !buffer[(x, y)].modifier.contains(Modifier::DIM),
+                "no dim style in ({x}, {y})"
+            );
+        }
+    }
+}
+
+// Scenario: transcript > Time of a user message > Time on a wide screen
+#[test]
+fn the_plane_of_a_long_user_message_stops_before_the_time() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state
+        .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
+    typed(&mut state, &"word ".repeat(20));
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    let row = row_text(buffer, 0);
+    assert!(row.trim_end().ends_with("14:02"), "{row:?}");
+    assert!(!row.contains('…'), "{row:?}");
+    // The time is in columns 74 to 78, with no plane under it and 2 columns before it.
+    for x in 72..79 {
+        assert_ne!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
+    }
 }

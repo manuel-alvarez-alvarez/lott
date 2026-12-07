@@ -99,14 +99,30 @@ fn wait_for_spinner(terminal: &Terminal, title: &str) {
     terminal.wait_until(
         &format!("the row {title:?} has a moving spinner"),
         |terminal| {
+            // The spinner is the status icon at the right edge of the row.
             let screen = terminal.screen().contents();
             for frame in FRAMES.chars() {
-                if screen.contains(&format!("{frame} {title}")) {
+                if has_status(&screen, title, frame) {
                     seen.borrow_mut().insert(frame);
                 }
             }
             seen.borrow().len() >= 2
         },
+    );
+}
+
+/// Whether a row of `screen` has `title` and ends with the status icon `icon`.
+fn has_status(screen: &str, title: &str, icon: char) -> bool {
+    screen
+        .lines()
+        .any(|row| row.contains(title) && row.trim_end().ends_with(icon))
+}
+
+/// Wait until the row of `title` ends with the status icon `icon`.
+fn wait_for_status(terminal: &Terminal, title: &str, icon: char) {
+    terminal.wait_until(
+        &format!("the row {title:?} ends with {icon:?}"),
+        |terminal| has_status(&terminal.screen().contents(), title, icon),
     );
 }
 
@@ -137,7 +153,7 @@ fn a_tool_call_in_progress_at_the_turn_end_is_stopped(version: Version) {
 
     std::fs::write(fixture.path("gate"), "").unwrap();
 
-    wait_for_text(&terminal, "◌ Work");
+    wait_for_status(&terminal, "Work", '◌');
     quit(&mut terminal);
 }
 
@@ -155,7 +171,7 @@ fn an_interrupted_turn_cancels_the_open_tool_call(version: Version) {
 
     terminal.press(b"\x1b");
 
-    wait_for_text(&terminal, "⊘ Work");
+    wait_for_status(&terminal, "Work", '⊘');
     // The turn ends after the interrupt; quit then, when no session still works.
     wait_for_text(&terminal, "Done in");
     quit(&mut terminal);
@@ -172,11 +188,11 @@ fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again(version: Vers
     );
     let mut terminal = fixture.lott();
     terminal.press(b"go\r");
-    wait_for_text(&terminal, "◌ Work");
+    wait_for_status(&terminal, "Work", '◌');
 
     std::fs::write(fixture.path("gate"), "").unwrap();
 
-    wait_for_text(&terminal, "✓ Work");
+    wait_for_status(&terminal, "Work", '✓');
     quit(&mut terminal);
 }
 
@@ -209,7 +225,7 @@ fn the_agent_exit_stops_the_tool_call_and_ends_the_terminal(version: Version) {
 
     std::fs::write(fixture.path("gate"), "").unwrap();
 
-    wait_for_text(&terminal, "◌ Run");
+    wait_for_status(&terminal, "Run", '◌');
     // Ctrl+O shows the full detail, where the terminal shows its end.
     terminal.press(b"\x0f");
     wait_for_text(&terminal, "ended");

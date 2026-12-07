@@ -9,7 +9,7 @@ use super::blocks::{ItemContext, render_item};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
-    GroupRole, LayoutCache, RowAnchor, TranscriptRow, all_roles, effective_text_width,
+    Face, GroupRole, LayoutCache, RowAnchor, TranscriptRow, all_roles, effective_text_width,
     layout_context, role_at, viewer_cursor, viewer_stops,
 };
 
@@ -82,11 +82,15 @@ pub(crate) fn ignores_case(text: &str) -> bool {
     !text.chars().any(char::is_uppercase)
 }
 
-/// The options of a render of the viewer: it keeps one column for the mark.
-pub(crate) fn render_options(settings: &Settings, width: u16) -> RenderOptions {
+/// The options of a render of the viewer: the rows have the gutter and the
+/// text column of the transcript. The bar of the cursor is in column 0.
+pub(crate) fn render_options(settings: &Settings, width: u16, face: Face) -> RenderOptions {
     RenderOptions {
-        width: effective_text_width(width.saturating_sub(1), settings.ui.max_width),
+        width: effective_text_width(width, settings.ui.max_width),
         ascii: settings.ui.ascii,
+        icons: face.icons,
+        show_time: width >= super::TIME_COLUMNS,
+        utc_offset: face.utc_offset,
         syntax_highlight: settings.transcript.syntax_highlight,
         diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
@@ -103,7 +107,7 @@ impl ViewerState {
         width: u16,
         read: impl FnOnce(&LayoutCache) -> R,
     ) -> R {
-        let options = render_options(settings, width);
+        let options = render_options(settings, width, Face::default());
         let ctx = layout_context(session, options);
         let mut cache = self.cache.lock().unwrap();
         cache.refresh(session, &session.transcript, &ctx, options);
@@ -354,12 +358,13 @@ pub(crate) fn frame(
     session: &Session,
     settings: &Settings,
     child_title: &dyn Fn(&SessionId) -> Option<String>,
-    spinner_step: Option<usize>,
+    face: Face,
     width: u16,
     height: u16,
 ) -> ViewerFrame {
+    let spinner_step = face.spinner_step;
     let rows_room = usize::from(height).saturating_sub(1);
-    let options = render_options(settings, width);
+    let options = render_options(settings, width, face);
     let search = viewer.search.as_ref();
     let matches = search
         .filter(|s| !s.text.is_empty())
@@ -562,6 +567,9 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
     let options = RenderOptions {
         width: 4096,
         ascii: false,
+        icons: crate::icons::IconForm::Unicode,
+        show_time: false,
+        utc_offset: 0,
         syntax_highlight: false,
         diff_lines: 40,
         tool_output_lines: 5,
@@ -592,7 +600,7 @@ pub(crate) fn match_row(
     matches: &[Match],
     text: &str,
 ) -> Option<usize> {
-    let options = render_options(settings, width);
+    let options = render_options(settings, width, Face::default());
     let view = &session.transcript;
     let items = session.timeline.items();
     let item = items.get(found.item)?;

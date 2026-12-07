@@ -268,6 +268,9 @@ fn options(width: usize, ascii: bool, highlight: bool) -> RenderOptions {
     RenderOptions {
         width,
         ascii,
+        icons: crate::icons::IconForm::plain(ascii),
+        show_time: false,
+        utc_offset: 0,
         syntax_highlight: highlight,
         diff_lines: usize::MAX,
         tool_output_lines: 0,

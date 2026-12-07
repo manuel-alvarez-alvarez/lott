@@ -159,7 +159,7 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary(version: V
     );
 
     let mut terminal = fixture.lott();
-    wait_for_text(&terminal, "! Rate limit near");
+    wait_for_text(&terminal, "!  Rate limit near");
     wait_for_text(&terminal, "80% of the hour is used");
     wait_for_text(&terminal, "Context compacted");
     wait_for_text(&terminal, "▸ Summary (1 line)");
@@ -174,15 +174,15 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary(version: V
         .collect();
     let notice_row = screen_rows
         .iter()
-        .position(|row| row == "! Rate limit near")
+        .position(|row| row == " !  Rate limit near")
         .expect("warning notice title row");
     assert_eq!(
         screen_rows.get(notice_row + 1).map(String::as_str),
-        Some("  80% of the hour is used"),
+        Some("    80% of the hour is used"),
         "description directly below title: {screen_rows:?}"
     );
     let notice_row_u16 = u16::try_from(notice_row).unwrap();
-    for col in 2..(2 + "Rate limit near".len() as u16) {
+    for col in 4..(4 + "Rate limit near".len() as u16) {
         let cell = screen
             .cell(notice_row_u16, col)
             .expect("title cell in bounds");
@@ -190,7 +190,7 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary(version: V
     }
     assert!(
         !screen
-            .cell(notice_row_u16 + 1, 2)
+            .cell(notice_row_u16 + 1, 4)
             .expect("description cell in bounds")
             .bold(),
         "description must not be bold"

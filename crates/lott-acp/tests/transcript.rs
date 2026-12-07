@@ -134,7 +134,7 @@ fn wire_warning_notice_renders_bold_title_description_and_opens_no_dialog(versio
 
     let frame = run.state.transcript_frame(80, 20);
     let rows: Vec<String> = frame.rows.iter().map(|r| r.plain_text()).collect();
-    assert_eq!(rows, ["! Rate limit near", "  80% of the hour is used"]);
+    assert_eq!(rows, ["Rate limit near", "80% of the hour is used"]);
     assert!(
         frame.rows[0]
             .spans
@@ -149,7 +149,7 @@ fn wire_unknown_severity_notice_shows_info_mark_and_literal_markdown(version: Ve
     let mut run = Loop::new(version, initialize_result(Some("fake"), None));
     run.line(&notice_update("s1", "debug", "**x**", None));
 
-    assert_eq!(run.rows(), ["· **x**"]);
+    assert_eq!(run.rows(), ["**x**"]);
 }
 
 // Scenario: transcript > Notices from the agent > Error notice during a turn
@@ -162,7 +162,7 @@ fn wire_error_notice_during_pending_prompt_keeps_session_running(version: Versio
     run.line(&notice_update("s1", "error", "Quota low", None));
 
     assert_eq!(run.state.visible().unwrap().activity(), Activity::Running);
-    assert!(run.rows().contains(&"✗ Quota low".to_owned()));
+    assert!(run.rows().contains(&"Quota low".to_owned()));
 }
 
 // Scenario: transcript > Notices are not history > Session opened again
@@ -175,10 +175,7 @@ fn wire_reloading_session_after_restart_without_notice_in_replay_removes_notice(
         "Rate limit near",
         Some("80% of the hour is used"),
     ));
-    assert_eq!(
-        run.rows(),
-        ["! Rate limit near", "  80% of the hour is used"]
-    );
+    assert_eq!(run.rows(), ["Rate limit near", "80% of the hour is used"]);
 
     // Agent restarts and `lott` loads `s1` with a replay that has no `notice`.
     run.restart(init);

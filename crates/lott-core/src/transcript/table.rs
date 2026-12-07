@@ -70,7 +70,7 @@ pub(crate) fn render_table(
     let sep_text = if options.ascii { " | " } else { " │ " };
     let rule_char = if options.ascii { "-" } else { "─" };
     let rule_cross = if options.ascii { "-+-" } else { "─┼─" };
-    let border_style = SpanStyle::role(SpanRole::Border).with_dim().as_chrome();
+    let border_style = SpanStyle::role(SpanRole::Border).as_chrome();
 
     let mut out = Vec::new();
     let mut cursor = base_offset;

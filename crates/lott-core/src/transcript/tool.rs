@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::icons::{Icon, IconForm};
 use crate::model::{ContentBlock, Terminal, ToolCall, ToolContent, ToolKind, ToolStatus};
 use crate::safety::{
     TextPlace, clean_multiline_with, clean_single_line_with, display_width,
@@ -37,21 +38,20 @@ pub(crate) fn can_group(call: &ToolCall) -> bool {
     call.status == ToolStatus::Completed && matches!(call.kind, ToolKind::Read | ToolKind::Search)
 }
 
-/// The status mark and its colour role. An in-progress mark is a frame of
+/// The status icon and its colour role. An in-progress icon is a frame of
 /// the spinner when `spinner` has a step.
-fn mark(status: ToolStatus, ascii: bool, spinner: Option<usize>) -> (&'static str, SpanRole) {
-    if let (ToolStatus::InProgress, Some(step)) = (status, spinner) {
-        return (crate::spinner_frame(step, ascii), SpanRole::Accent);
+fn mark(status: ToolStatus, icons: IconForm, spinner: Option<usize>) -> (&'static str, SpanRole) {
+    let role = match status {
+        ToolStatus::Pending | ToolStatus::Cancelled | ToolStatus::Stopped => SpanRole::TextDim,
+        ToolStatus::InProgress => SpanRole::Accent,
+        ToolStatus::Completed => SpanRole::Success,
+        ToolStatus::Failed => SpanRole::Error,
+        ToolStatus::Paused => SpanRole::Warning,
+    };
+    if status == ToolStatus::InProgress {
+        return (crate::spinner_glyph(spinner, icons), role);
     }
-    match status {
-        ToolStatus::Pending => (if ascii { "o" } else { "○" }, SpanRole::TextDim),
-        ToolStatus::InProgress => (if ascii { "*" } else { "●" }, SpanRole::Accent),
-        ToolStatus::Completed => (if ascii { "+" } else { "✓" }, SpanRole::Success),
-        ToolStatus::Failed => (if ascii { "x" } else { "✗" }, SpanRole::Error),
-        ToolStatus::Cancelled => (if ascii { "-" } else { "⊘" }, SpanRole::TextDim),
-        ToolStatus::Stopped => (if ascii { "." } else { "◌" }, SpanRole::TextDim),
-        ToolStatus::Paused => (if ascii { "=" } else { "‖" }, SpanRole::Warning),
-    }
+    (Icon::of_status(status).glyph(icons), role)
 }
 
 /// A duration as a fact: tenths of a second under a minute, then minutes and hours.
@@ -75,8 +75,16 @@ pub(crate) fn format_duration(duration: Duration) -> Option<String> {
     })
 }
 
-/// The facts of the row, in order: the diff counts, the exit status, the duration.
-fn facts(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<String> {
+/// A fact after the title of a tool row.
+enum Fact {
+    /// The counts of the diffs: added lines and removed lines.
+    Diff(usize, usize),
+    /// A text, such as the exit status.
+    Text(String),
+}
+
+/// The facts after the title, in order: the diff counts and the exit status.
+fn facts(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<Fact> {
     let mut facts = Vec::new();
     let mut added = 0;
     let mut removed = 0;
@@ -94,7 +102,7 @@ fn facts(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<String> {
         }
     }
     if counted {
-        facts.push(format!("+{added} -{removed}"));
+        facts.push(Fact::Diff(added, removed));
     }
     let last_terminal = call
         .content
@@ -109,24 +117,71 @@ fn facts(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<String> {
     if let Some(exit) = last_terminal {
         match (exit.code, &exit.signal) {
             (Some(0), _) | (None, None) => {}
-            (Some(code), _) => facts.push(format!("exit {code}")),
-            (None, Some(signal)) => facts.push(format!("signal {signal}")),
+            (Some(code), _) => facts.push(Fact::Text(format!("exit {code}"))),
+            (None, Some(signal)) => facts.push(Fact::Text(format!("signal {signal}"))),
         }
-    }
-    if let Some(duration) = call.duration().and_then(format_duration) {
-        facts.push(duration);
     }
     facts
 }
 
-fn facts_text(facts: &[String], ascii: bool) -> String {
-    let dot = if ascii { "-" } else { "·" };
-    facts.iter().map(|fact| format!(" {dot} {fact}")).collect()
+/// The spans of the facts: ` · ` before each fact. The counts have the roles
+/// `diff_added` and `diff_removed`, and the other text the role `tool_text`.
+fn fact_spans(facts: &[Fact], options: RenderOptions) -> Vec<TranscriptSpan> {
+    let dot = if options.ascii { " - " } else { " · " };
+    let minus = if options.ascii { "-" } else { "−" };
+    let text = SpanStyle::role(SpanRole::ToolText);
+    let mut spans = Vec::new();
+    for fact in facts {
+        spans.push(TranscriptSpan::new(dot, text));
+        match fact {
+            Fact::Diff(added, removed) => {
+                spans.push(TranscriptSpan::new(
+                    format!("+{added}"),
+                    SpanStyle::role(SpanRole::DiffAdded),
+                ));
+                spans.push(TranscriptSpan::new(" ", text));
+                spans.push(TranscriptSpan::new(
+                    format!("{minus}{removed}"),
+                    SpanStyle::role(SpanRole::DiffRemoved),
+                ));
+            }
+            Fact::Text(fact) => spans.push(TranscriptSpan::new(fact.clone(), text)),
+        }
+    }
+    spans
 }
 
-/// Render the row of a group: `✓ Explored · 3 reads · 1 search`.
+fn spans_width(spans: &[TranscriptSpan]) -> usize {
+    spans.iter().map(|span| display_width(&span.text)).sum()
+}
+
+/// The fact at the right edge: the status icon and the duration.
+fn status_fact(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptSpan> {
+    let (symbol, role) = mark(call.status, options.icons, options.spinner);
+    let mut spans = vec![TranscriptSpan::new(symbol, SpanStyle::role(role))];
+    if let Some(duration) = call.duration().and_then(format_duration) {
+        spans.push(TranscriptSpan::new(
+            format!(" {duration}"),
+            SpanStyle::role(SpanRole::TextDim),
+        ));
+    }
+    spans
+}
+
+/// The columns between the text and the fact at the right edge.
+const FACT_GAP: usize = 2;
+
+/// The columns of the text column that the fact at the right edge takes.
+fn fact_room(fact: &[TranscriptSpan]) -> usize {
+    match spans_width(fact) {
+        0 => 0,
+        width => width + FACT_GAP,
+    }
+}
+
+/// Render the row of a group: `Explored · 3 reads · 1 search`.
 fn render_group(reads: usize, searches: usize, options: RenderOptions) -> Vec<TranscriptRow> {
-    let (symbol, role) = mark(ToolStatus::Completed, options.ascii, None);
+    let (symbol, role) = mark(ToolStatus::Completed, options.icons, None);
     let dot = if options.ascii { "-" } else { "·" };
     let count =
         |n: usize, word: &str| format!(" {dot} {n} {word}{}", if n == 1 { "" } else { "s" });
@@ -137,15 +192,19 @@ fn render_group(reads: usize, searches: usize, options: RenderOptions) -> Vec<Tr
     if searches > 0 {
         text.push_str(&count(searches, "search"));
     }
-    let cut = truncate_to_width_ellipsis(&text, options.width.saturating_sub(2), options.display());
-    vec![TranscriptRow::from_spans(
-        vec![
-            TranscriptSpan::new(symbol, SpanStyle::role(role)),
-            TranscriptSpan::plain(format!(" {cut}")),
-        ],
+    let fact = vec![TranscriptSpan::new(symbol, SpanStyle::role(role))];
+    let room = options.width.saturating_sub(fact_room(&fact));
+    let cut = truncate_to_width_ellipsis(&text, room, options.display());
+    let mut row = TranscriptRow::from_spans(
+        vec![TranscriptSpan::new(
+            cut,
+            SpanStyle::role(SpanRole::ToolText),
+        )],
         RowBg::None,
         0,
-    )]
+    );
+    row.fact = fact;
+    vec![row]
 }
 
 /// Render one tool call into rows.
@@ -174,58 +233,69 @@ pub(crate) fn render_tool_call(
     rows
 }
 
-fn mark_spans(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptSpan> {
-    let (symbol, role) = mark(call.status, options.ascii, options.spinner);
-    vec![TranscriptSpan::new(
-        symbol,
-        SpanStyle::role(role).as_chrome(),
-    )]
+/// The icon of the kind of a tool call and a space.
+fn kind_spans(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptSpan> {
+    vec![
+        TranscriptSpan::new(
+            Icon::of_kind(&call.kind).glyph(options.icons),
+            SpanStyle::role(SpanRole::ToolText),
+        ),
+        TranscriptSpan::new(" ", SpanStyle::role(SpanRole::ToolText)),
+    ]
 }
 
-fn compact_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> TranscriptRow {
+/// The tool row in one line: the kind icon, the title and the facts. A title
+/// that does not fit ends with `…`, and the facts stay. The status and the
+/// duration are at the right edge.
+fn compact_row(call: &ToolCall, facts: &[Fact], options: RenderOptions) -> TranscriptRow {
     let display = options.display();
     let title = clean_single_line_with(
         call.label(),
         TextPlace::for_tool_call_title(&call.kind),
         display,
     );
-    let facts = facts_text(facts, options.ascii);
-    let taken = 2 + display_width(&facts);
+    let fact = status_fact(call, options);
+    let facts = fact_spans(facts, options);
+    let taken = 2 + spans_width(&facts) + fact_room(&fact);
     let title =
         truncate_to_width_ellipsis(&title, options.width.saturating_sub(taken).max(1), display);
-    let mut spans = mark_spans(call, options);
-    spans.push(TranscriptSpan::plain(format!(" {title}")));
-    if !facts.is_empty() {
-        spans.push(TranscriptSpan::new(facts, SpanStyle::dim()));
-    }
-    TranscriptRow::from_spans(spans, RowBg::None, 0)
+    let mut spans = kind_spans(call, options);
+    spans.push(TranscriptSpan::new(
+        title,
+        SpanStyle::role(SpanRole::ToolText),
+    ));
+    spans.extend(facts);
+    let mut row = TranscriptRow::from_spans(spans, RowBg::None, 0);
+    row.fact = fact;
+    row
 }
 
-fn full_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> Vec<TranscriptRow> {
+/// The tool row in full detail: the full title, wrapped, and the facts after
+/// its last line.
+fn full_row(call: &ToolCall, facts: &[Fact], options: RenderOptions) -> Vec<TranscriptRow> {
     let display = options.display();
     let title = clean_multiline_with(
         call.label(),
         TextPlace::for_tool_call_title(&call.kind),
         display,
     );
+    let fact = status_fact(call, options);
+    let width = options.width.saturating_sub(fact_room(&fact)).max(1);
+    let text = SpanStyle::role(SpanRole::ToolText);
     let mut lines: Vec<&str> = title.split('\n').collect();
     let last = lines.pop().unwrap_or("");
-    let rest_prefix = [TranscriptSpan::plain("  ")];
+    let rest_prefix = [TranscriptSpan::new("  ", text)];
     let mut rows = Vec::new();
     let mut cursor = 0;
-    let mut first = true;
-    let first_prefix = {
-        let mut prefix = mark_spans(call, options);
-        prefix.push(TranscriptSpan::plain(" "));
-        prefix
-    };
-    let mut push_line = |text: &str, extra: Option<TranscriptSpan>, first: &mut bool| {
-        let mut spans = vec![TranscriptSpan::plain(text)];
+    let first_prefix = kind_spans(call, options);
+    let fact_spans = fact_spans(facts, options);
+    let mut push_line = |line: &str, extra: Vec<TranscriptSpan>, first: bool| {
+        let mut spans = vec![TranscriptSpan::new(line, text)];
         spans.extend(extra);
-        let prefix: &[TranscriptSpan] = if *first { &first_prefix } else { &rest_prefix };
+        let prefix: &[TranscriptSpan] = if first { &first_prefix } else { &rest_prefix };
         let (wrapped, next) = wrap_words_prefixed(
             &spans,
-            options.width,
+            width,
             prefix,
             &rest_prefix,
             RowBg::None,
@@ -233,15 +303,16 @@ fn full_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> Vec<Tr
             true,
         );
         cursor = next + 1;
-        *first = false;
         rows.extend(wrapped);
     };
-    for line in lines {
-        push_line(line, None, &mut first);
+    let count = lines.len();
+    for (index, line) in lines.into_iter().enumerate() {
+        push_line(line, Vec::new(), index == 0);
     }
-    let fact_span = (!facts.is_empty())
-        .then(|| TranscriptSpan::new(facts_text(facts, options.ascii), SpanStyle::dim()));
-    push_line(last, fact_span, &mut first);
+    push_line(last, fact_spans, count == 0);
+    if let Some(first) = rows.first_mut() {
+        first.fact = fact;
+    }
     rows
 }
 

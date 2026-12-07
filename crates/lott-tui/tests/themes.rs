@@ -244,7 +244,7 @@ fn an_added_line_is_green_on_the_default_background_in_the_terminal_theme() {
 
     let terminal = draw(&state);
     let buffer = terminal.backend().buffer();
-    let (x, y) = find(buffer, "+b");
+    let (x, y) = find(buffer, "+ b");
     assert_eq!(buffer[(x, y)].fg, Color::Green);
     assert_eq!(buffer[(x, y)].bg, Color::Reset);
 }

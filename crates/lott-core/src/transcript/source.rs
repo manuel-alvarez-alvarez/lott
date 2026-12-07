@@ -36,6 +36,9 @@ fn options() -> RenderOptions {
     RenderOptions {
         width: SOURCE_WIDTH,
         ascii: false,
+        icons: crate::icons::IconForm::Unicode,
+        show_time: false,
+        utc_offset: 0,
         syntax_highlight: false,
         diff_lines: usize::MAX,
         tool_output_lines: usize::MAX,
