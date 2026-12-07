@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use announce::Announcer;
 use input::{Events, InputControl};
+use lott_core::icons::IconEnvironment;
 use lott_core::look::ColourEnvironment;
 use lott_core::mouse::{Click, Phase, Select, SelectView, WheelView};
 use lott_core::settings::{Clipboard, Embed, Mouse};
@@ -57,8 +58,12 @@ use signal_hook::iterator::Signals;
 pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
 pub use layout::{LIVE_ROWS, LiveArea, Regions};
+pub use palette::{FADE_TIME, fade};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
-pub use screen::{QUIT_HINT, regions, view, view_at, view_at_time};
+pub use screen::{
+    Band, BandKind, GutterRow, QUIT_HINT, TEXT_COLUMN, band_lines, gutter_line, list_columns,
+    note_lines, regions, selected_line, title_rule, view, view_at, view_at_time,
+};
 pub use sgr::encode_buffer;
 pub use terminal::{CursorShaper, enable_modes, enable_mouse, require_terminal, with_terminal};
 
@@ -261,6 +266,7 @@ fn full_screen<'a>(
         terminal::enable_mouse(state.settings().ui.mouse)?;
         state.set_terminal_answered(probes.answered_any);
         state.set_colour_environment(colour_environment(&*host, &probes));
+        state.set_icon_environment(icon_environment(&*host));
         state.set_theme_files(host.theme_files());
         state.set_status_context(status_context(state, &command, &probes));
         // Paint the first frame right after the probes settle, before spawning
@@ -1074,6 +1080,16 @@ fn colour_environment(host: &dyn Host, probes: &ProbeResults) -> ColourEnvironme
         colorfgbg: host.variable("COLORFGBG"),
         colorterm: host.variable("COLORTERM"),
         term: host.variable("TERM"),
+    }
+}
+
+/// The variables that the icon detection reads.
+fn icon_environment(host: &dyn Host) -> IconEnvironment {
+    IconEnvironment {
+        term_program: host.variable("TERM_PROGRAM"),
+        term: host.variable("TERM"),
+        kitty_window_id: host.variable("KITTY_WINDOW_ID"),
+        tmux: host.variable("TMUX"),
     }
 }
 

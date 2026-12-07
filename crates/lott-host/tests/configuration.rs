@@ -8,8 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lott_core::settings::{
-    Background, Clipboard, Colors, Detail, Distribution, Embed, Mouse, NotifyEvent, NotifyMethod,
-    NotifyWhen, Overrides, Protocol, Switch, Thoughts,
+    Background, Clipboard, Colors, Detail, Distribution, Embed, Icons, Mouse, NotifyEvent,
+    NotifyMethod, NotifyWhen, Overrides, Protocol, Switch, Thoughts,
 };
 use lott_core::{Note, Settings};
 use lott_host::{Config, ConfigError, Dirs, Environment, Loaded, LottFile, Place};
@@ -176,9 +176,10 @@ fn an_empty_file_gives_the_default_of_each_row() {
         "https://raw.githubusercontent.com/agentclientprotocol/registry/main/quarantine.json"
     );
     assert_eq!(s.sessions.max_live, 8);
-    assert_eq!(s.ui.theme, "terminal");
+    assert_eq!(s.ui.theme, None);
     assert_eq!(s.ui.background, Background::Auto);
     assert_eq!(s.ui.colors, Colors::Auto);
+    assert_eq!(s.ui.icons, Icons::Auto);
     assert!(s.ui.animations);
     assert!(!s.ui.ascii);
     assert!(!s.ui.screen_reader);
@@ -186,7 +187,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.ui.hyperlinks, Switch::Auto);
     assert_eq!(s.ui.max_width, 0);
     assert_eq!(s.transcript.detail, Detail::Compact);
-    assert_eq!(s.transcript.thoughts, Thoughts::Folded);
+    assert_eq!(s.transcript.thoughts, Thoughts::Shown);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.transcript.diff_lines, 40);
     assert!(s.transcript.syntax_highlight);
@@ -204,7 +205,6 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(
         s.footer.items,
         [
-            "agent",
             "mode",
             "model",
             "thought_level",
@@ -454,7 +454,7 @@ fn a_wrong_type_keeps_the_default_with_a_note() {
 
     assert!(!s.ui.ascii);
     assert_eq!(s.ui.mouse, Mouse::On);
-    assert_eq!(s.footer.items.len(), 7);
+    assert_eq!(s.footer.items.len(), 6);
     assert_eq!(s.composer.max_rows, 10);
     let notes = texts(&loaded.notes);
     assert_eq!(notes.len(), 4, "{notes:?}");
@@ -486,7 +486,7 @@ fn a_reload_applies_a_changed_theme() {
     home.write("[ui]\ntheme = \"light\"\n");
     let notes = config.reload();
 
-    assert_eq!(config.settings().ui.theme, "light");
+    assert_eq!(config.settings().ui.theme.as_deref(), Some("light"));
     assert!(notes.is_empty(), "{notes:?}");
 }
 
@@ -643,4 +643,27 @@ fn a_missing_state_file_reads_as_empty() {
     let dirs = dirs_from(&[("HOME", home.root())]);
 
     assert!(dirs.read(LottFile::Sessions, session_index).is_empty());
+}
+
+// Requirement: configuration > Settings (the values of ui.icons)
+#[test]
+fn the_file_sets_the_icon_form() {
+    for (text, icons) in [
+        ("auto", Icons::Auto),
+        ("nerd", Icons::Nerd),
+        ("unicode", Icons::Unicode),
+    ] {
+        let home = Home::with_file(&format!("[ui]\nicons = \"{text}\"\n"));
+        let loaded = home.load();
+        assert_eq!(loaded.config.settings().ui.icons, icons, "{text}");
+        assert!(loaded.notes.is_empty(), "{text}");
+    }
+    let home = Home::with_file("[ui]\nicons = \"emoji\"\n");
+    let loaded = home.load();
+    assert_eq!(loaded.config.settings().ui.icons, Icons::Auto);
+    assert!(
+        texts(&loaded.notes)
+            .iter()
+            .any(|note| note.contains("ui.icons"))
+    );
 }

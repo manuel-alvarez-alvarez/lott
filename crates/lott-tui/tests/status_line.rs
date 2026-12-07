@@ -729,7 +729,7 @@ fn keyed_state(entries: &[(&str, &str)]) -> State {
     state
 }
 
-// Scenario: status-line > Keys in the hints > Changed key
+// Requirement: status-line > Keys in the hints (the footer text before the Main screen task)
 #[test]
 fn a_changed_key_shows_in_the_hint() {
     let state = keyed_state(&[("composer", "prompt.newline=alt+n")]);
@@ -767,13 +767,16 @@ fn key_names_have_an_upper_case_first_letter_in_each_part() {
         ("alt+up", "Alt+Up"),
         ("ctrl+pagedown", "Ctrl+PageDown"),
         ("f2", "F2"),
+        ("a", "a"),
+        ("shift+g", "G"),
+        ("[", "["),
     ];
     for (name, text) in table {
         assert_eq!(Key::parse(name).unwrap().hint_label(), text);
     }
 }
 
-// Scenario: status-line > Key names in the hints > Key in the status row
+// Requirement: status-line > Key names in the hints (the status row before the Main screen task)
 #[test]
 fn the_status_row_names_the_last_key_of_the_interrupt() {
     let mut settings = Settings::default();
@@ -963,4 +966,26 @@ fn the_footer_does_not_add_the_values_of_another_live_session() {
     cost(&mut state, "s2", 2.0, "USD");
 
     ends_with(&state, 100, "$1.00");
+}
+
+// Scenario: configuration > Settings > Defaults of the look
+#[test]
+fn an_empty_configuration_on_a_truecolor_terminal_has_the_defaults_of_the_look() {
+    let mut state = State::new(Settings::default(), Vec::new());
+    state.set_theme_files(Vec::new());
+    state.set_colour_environment(lott_core::look::ColourEnvironment {
+        colorterm: Some("truecolor".into()),
+        ..lott_core::look::ColourEnvironment::default()
+    });
+    connect(&mut state);
+    open(&mut state, "s1", "/work/app");
+
+    assert_eq!(state.theme().name(), "duet");
+    assert_eq!(state.settings().ui.icons, lott_core::settings::Icons::Auto);
+    assert_eq!(
+        state.settings().transcript.thoughts,
+        lott_core::settings::Thoughts::Shown
+    );
+    let row = footer(&state, 100);
+    assert!(!row.contains("Fake Agent"), "{row:?}");
 }

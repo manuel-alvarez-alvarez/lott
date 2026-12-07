@@ -15,8 +15,8 @@ use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
     HistorySearchView, InlineStyle, LoginConfirmLineKind, LoginView, MentionList, Note, NoteLevel,
-    PaletteView, QueueView, SPINNER_FRAME, SelectedAgent, SessionListRow, SlashList, State,
-    ValuePickerRow, ValuePickerView, spinner_frame,
+    PaletteView, QueueView, SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow,
+    ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -36,8 +36,11 @@ mod main_view;
 mod overlays;
 
 use dialogs::*;
+pub use dialogs::{Band, BandKind, band_lines};
 pub(crate) use main_view::composer_text_area;
+pub use main_view::note_lines;
 use main_view::*;
+pub use overlays::title_rule;
 use overlays::*;
 
 /// The version of `lott`.
@@ -76,7 +79,13 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 }
 
 /// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
+/// The canvas of the theme fills each cell that has no background of its own.
 pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
+    draw_screen(state, frame, now, wall);
+    Palette::of(state).paint_canvas(frame.buffer_mut());
+}
+
+fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
     crate::hits::clear();
     let area = frame.area();
     if lott_core::too_small(area.width, area.height) {
@@ -412,4 +421,190 @@ fn mark_row(pal: &Palette, line: Line<'static>, selected: bool) -> Line<'static>
     let mut spans = vec![Span::raw(if selected { "> " } else { "  " })];
     spans.extend(line.spans.iter().cloned());
     Line::from(spans).style(line.style)
+}
+
+/// The first column of the text column. Columns 0 to 2 are the gutter.
+pub const TEXT_COLUMN: u16 = 4;
+/// The least number of columns between the text and the fact of a row.
+const FACT_GAP: usize = 2;
+
+/// One row of the gutter and the text column of the `app-shell` capability.
+#[derive(Clone, Debug, Default)]
+pub struct GutterRow {
+    /// The bar in column 0: the selection bar or the bar of a band.
+    pub bar: Option<Span<'static>>,
+    /// The icon in column 1.
+    pub icon: Option<Span<'static>>,
+    /// The text from column 4.
+    pub text: Vec<Span<'static>>,
+    /// The fact that ends in the column before the last column.
+    pub fact: Option<Span<'static>>,
+    /// The style of each cell of the row from column 1 to the column before
+    /// the last, under the styles of the parts.
+    pub fill: Style,
+}
+
+/// The line of `row` on a row of `width` columns. The text ends in the
+/// column before the last. A text that does not fit beside the fact ends
+/// with `…`, and the fact stays. The last column stays empty.
+pub fn gutter_line(state: &State, row: GutterRow, width: u16) -> Line<'static> {
+    let edge = usize::from(width).saturating_sub(1);
+    let fill = row.fill;
+    let blank = move |count: usize| Span::styled(" ".repeat(count), fill);
+    // One cell of the gutter: the first character of `span`, or a space.
+    let cell = |span: Option<Span<'static>>, style: Style| match span {
+        Some(span) => {
+            let text = truncate_to_width(&span.content, 1);
+            let text = if text.is_empty() {
+                " ".to_owned()
+            } else {
+                text
+            };
+            Span::styled(text, style.patch(span.style))
+        }
+        None => Span::styled(" ", style),
+    };
+    // The bar keeps its own style: the fill starts in column 1.
+    let mut spans = vec![cell(row.bar, Style::new()), cell(row.icon, fill)];
+    let text_column = usize::from(TEXT_COLUMN);
+    if edge <= text_column {
+        spans.truncate(edge);
+        spans.push(blank(edge.saturating_sub(spans.len())));
+        return Line::from(spans);
+    }
+    spans.push(blank(text_column - 2));
+    let room = edge - text_column;
+    let fact = row.fact.map(|fact| {
+        Span::styled(
+            truncate_to_width(&fact.content, room),
+            fill.patch(fact.style),
+        )
+    });
+    let fact_width = fact.as_ref().map_or(0, |fact| display_width(&fact.content));
+    let text_room = match fact_width {
+        0 => room,
+        shown => room.saturating_sub(shown + FACT_GAP),
+    };
+    let text = fit_spans(row.text, text_room, display_options(state), fill);
+    let text_width: usize = text.iter().map(|span| display_width(&span.content)).sum();
+    spans.extend(text);
+    spans.push(blank(room.saturating_sub(fact_width + text_width)));
+    spans.extend(fact);
+    Line::from(spans)
+}
+
+/// `spans` cut to `room` columns: a text that is wider ends with `…`
+/// (ASCII `...`).
+fn fit_spans(
+    spans: Vec<Span<'static>>,
+    room: usize,
+    options: DisplayOptions,
+    fill: Style,
+) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|span| display_width(&span.content)).sum();
+    if total <= room {
+        return spans
+            .into_iter()
+            .map(|span| Span::styled(span.content, fill.patch(span.style)))
+            .collect();
+    }
+    let ellipsis = if options.ascii { "..." } else { "…" };
+    let mut left = room.saturating_sub(display_width(ellipsis));
+    let mut out = Vec::new();
+    let mut last = fill;
+    for span in spans {
+        if left == 0 {
+            break;
+        }
+        let text = truncate_to_width(&span.content, left);
+        left -= display_width(&text);
+        last = fill.patch(span.style);
+        out.push(Span::styled(text, last));
+    }
+    if room >= display_width(ellipsis) {
+        out.push(Span::styled(ellipsis, last));
+    }
+    out
+}
+
+/// The line of the selected row of a list: the selection bar `▌` (ASCII
+/// `|`) in column 0 with the role `accent`, and the roles
+/// `selection_background` and `selection_text` from column 1 to the column
+/// before the last.
+pub fn selected_line(state: &State, row: GutterRow, width: u16) -> Line<'static> {
+    let pal = Palette::of(state);
+    let bar = if state.settings().ui.ascii {
+        "|"
+    } else {
+        "▌"
+    };
+    let selected = pal.selected();
+    let row = GutterRow {
+        bar: Some(Span::styled(bar, pal.text(Role::Accent))),
+        icon: row.icon,
+        text: row
+            .text
+            .into_iter()
+            .map(|span| Span::styled(span.content, selected))
+            .collect(),
+        fact: row.fact.map(|span| Span::styled(span.content, selected)),
+        fill: selected,
+    };
+    gutter_line(state, row, width)
+}
+
+/// The rows of a list with their parts in aligned columns. Each column is
+/// as wide as its widest cell, with 2 spaces between two columns. The last
+/// part of each row is its fact at the right edge, with the role
+/// `text_dim`. When the columns do not fit, the first column ends with `…`.
+pub fn list_columns(state: &State, rows: &[Vec<String>], width: u16) -> Vec<GutterRow> {
+    let options = display_options(state);
+    let parts = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if parts == 0 {
+        return Vec::new();
+    }
+    let text_parts = parts.saturating_sub(1).max(1);
+    let widest = |index: usize| {
+        rows.iter()
+            .filter_map(|row| row.get(index))
+            .map(|cell| display_width(cell))
+            .max()
+            .unwrap_or(0)
+    };
+    let mut widths: Vec<usize> = (0..text_parts).map(widest).collect();
+    let fact = if parts > 1 { widest(parts - 1) } else { 0 };
+    let room = usize::from(width)
+        .saturating_sub(1)
+        .saturating_sub(usize::from(TEXT_COLUMN))
+        .saturating_sub(if fact > 0 { fact + FACT_GAP } else { 0 });
+    let others: usize = widths.iter().skip(1).map(|width| width + FACT_GAP).sum();
+    widths[0] = widths[0].min(room.saturating_sub(others));
+    let dim = Palette::of(state).dim();
+    rows.iter()
+        .map(|row| {
+            let mut text = String::new();
+            for (index, column) in widths.iter().enumerate() {
+                let cell = row.get(index).map_or("", String::as_str);
+                let cell = if index == 0 {
+                    truncate_to_width_ellipsis(cell, *column, options)
+                } else {
+                    cell.to_owned()
+                };
+                if index + 1 < widths.len() {
+                    let pad = column.saturating_sub(display_width(&cell)) + FACT_GAP;
+                    text.push_str(&cell);
+                    text.push_str(&" ".repeat(pad));
+                } else {
+                    text.push_str(&cell);
+                }
+            }
+            GutterRow {
+                text: vec![Span::raw(text.trim_end().to_owned())],
+                fact: (parts > 1)
+                    .then(|| row.get(parts - 1).cloned().unwrap_or_default())
+                    .map(|cell| Span::styled(cell, dim)),
+                ..GutterRow::default()
+            }
+        })
+        .collect()
 }

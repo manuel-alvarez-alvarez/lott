@@ -420,7 +420,7 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         role: GroupRole::Single,
         thought_streams: false,
         dimmed: false,
-        spinner_step: 0,
+        spinner_step: None,
         options: options(),
     };
     render_item(item, ctx)

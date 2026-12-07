@@ -1,6 +1,5 @@
 //! Ratatui rendering of the transcript region from [`lott_core::transcript`].
 
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use lott_core::State;
@@ -355,27 +354,7 @@ fn span_style(s: SpanStyle, row_dimmed: bool, row_bg: Option<Role>, theme: &Pale
     style
 }
 
-/// The frames of the spinner.
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// The frames of the spinner with `ui.ascii`.
-const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
-
-/// The frame of the spinner at `now`.
+/// The glyph of the spinner at `now`, from the one spinner clock.
 fn spinner_frame(state: &State, now: Instant) -> &'static str {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let epoch = *EPOCH.get_or_init(|| now);
-    let frames: &[&str] = if state.settings().ui.ascii {
-        &SPINNER_ASCII
-    } else {
-        &SPINNER
-    };
-    let step = if state.settings().ui.animations {
-        usize::try_from(
-            now.saturating_duration_since(epoch).as_millis() / lott_core::SPINNER_FRAME.as_millis(),
-        )
-        .unwrap_or(0)
-    } else {
-        0
-    };
-    frames[step % frames.len()]
+    lott_core::spinner_glyph(state.spinner_step(now), state.icon_form())
 }

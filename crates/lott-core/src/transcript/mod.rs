@@ -501,7 +501,7 @@ pub(crate) fn render_session_frame(
     message_label: &dyn Fn(&crate::model::SessionMessage) -> String,
     width: u16,
     height: u16,
-    spinner_step: usize,
+    spinner_step: Option<usize>,
 ) -> TranscriptFrame {
     let text_width = effective_text_width(width, settings.ui.max_width);
     let viewport = usize::from(height);
@@ -519,11 +519,7 @@ pub(crate) fn render_session_frame(
         diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
         // A session that loads shows no motion.
-        spinner: settings
-            .ui
-            .animations
-            .then_some(spinner_step)
-            .filter(|_| !session.is_loading()),
+        spinner: spinner_step.filter(|_| !session.is_loading()),
     };
 
     let ctx = ItemContext {
@@ -870,7 +866,7 @@ fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> 
         role: GroupRole::Single,
         thought_streams: false,
         dimmed: false,
-        spinner_step: 0,
+        spinner_step: None,
         options,
     }
 }

@@ -1,8 +1,12 @@
-//! The look of the screen: the theme in effect, the colour depth, and the
-//! state of the theme picker. The `themes` capability owns the rules.
+//! The look of the screen: the theme in effect, the colour depth, the icon
+//! form, and the state of the theme picker. The `themes` capability and the
+//! `icons` capability own the rules.
 
+use crate::icons::{IconEnvironment, IconForm, find_form};
 use crate::settings::Settings;
-use crate::theme::{Catalog, Depth, Theme, ThemeFile, Tone, find_background, find_depth};
+use crate::theme::{
+    Catalog, Depth, Theme, ThemeFile, Tone, default_name, find_background, find_depth,
+};
 
 /// What the terminal and the environment say about colour.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,6 +26,9 @@ pub struct ColourEnvironment {
 pub(crate) struct Look {
     pub(crate) catalog: Catalog,
     pub(crate) environment: ColourEnvironment,
+    pub(crate) icon_environment: IconEnvironment,
+    /// The icon form that the settings and the variables give.
+    pub(crate) icons: IconForm,
     /// The theme that the user set with `theme.pick`.
     pub(crate) chosen: Option<String>,
     pub(crate) theme: Theme,
@@ -50,6 +57,8 @@ impl Default for Look {
         Look {
             catalog: Catalog::default(),
             environment: ColourEnvironment::default(),
+            icon_environment: IconEnvironment::default(),
+            icons: IconForm::default(),
             chosen: None,
             theme: Theme::builtin("terminal", Tone::Dark).unwrap_or_else(|| unreachable!()),
             depth: Depth::Ansi16,
@@ -69,9 +78,13 @@ pub(crate) struct Refreshed {
 }
 
 impl Look {
-    /// The name of the theme in effect that the settings or the user gave.
-    pub(crate) fn wanted<'a>(&'a self, settings: &'a Settings) -> &'a str {
-        self.chosen.as_deref().unwrap_or(&settings.ui.theme)
+    /// The name of the theme that the user or the settings gave, else the
+    /// default theme of `depth`.
+    pub(crate) fn wanted<'a>(&'a self, settings: &'a Settings, depth: Depth) -> &'a str {
+        self.chosen
+            .as_deref()
+            .or(settings.ui.theme.as_deref())
+            .unwrap_or_else(|| default_name(depth))
     }
 
     /// Build the theme again from `settings`.
@@ -86,20 +99,23 @@ impl Look {
             self.environment.colorterm.as_deref(),
             self.environment.term.as_deref(),
         );
-        let name = self.wanted(settings).to_owned();
+        let name = self.wanted(settings, depth).to_owned();
         let mut notes = Vec::new();
-        let theme = match self.catalog.theme(&name, tone) {
+        let theme = match self.catalog.theme_at(&name, tone, depth) {
             Some(theme) => theme,
             None => {
+                let fallback = default_name(depth);
                 if self.files_read && !self.catalog.is_broken(&name) {
-                    notes.push(format!("Unknown theme {name}. Using terminal."));
+                    notes.push(format!("Unknown theme {name}. Using {fallback}."));
                 }
-                Theme::builtin("terminal", tone).unwrap_or_else(|| unreachable!())
+                Theme::builtin_at(fallback, tone, depth).unwrap_or_else(|| unreachable!())
             }
         };
-        let changed = theme != self.theme || depth != self.depth;
+        let icons = find_form(settings.ui.icons, settings.ui.ascii, &self.icon_environment);
+        let changed = theme != self.theme || depth != self.depth || icons != self.icons;
         self.theme = theme;
         self.depth = depth;
+        self.icons = icons;
         Refreshed { changed, notes }
     }
 

@@ -26,7 +26,7 @@ fn a_theme_file_beside_the_configuration_file_gives_its_theme() {
     );
     let environment: Environment = [("HOME", home.path().as_os_str())].into_iter().collect();
     let loaded = Config::load(None, Overrides::default(), &environment).unwrap();
-    assert_eq!(loaded.config.settings().ui.theme, "sea");
+    assert_eq!(loaded.config.settings().ui.theme.as_deref(), Some("sea"));
     let path = loaded.config.file().unwrap().path.clone();
 
     let files = read_theme_files(path.parent().unwrap());

@@ -485,7 +485,7 @@ fn the_current_match_of_a_new_search_is_the_first_at_or_after_the_cursor() {
 fn the_current_match_opens_a_folded_tool_call_and_has_the_current_background() {
     let mut state = state_with(60, 12, |settings| {
         settings.transcript.detail = Detail::Compact;
-        settings.ui.theme = "dark".into();
+        settings.ui.theme = Some("dark".into());
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
     tool_text(&mut state, "t1", "Run it", "bind: port and port");
@@ -689,7 +689,7 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
 #[test]
 fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
     let mut state = state_with(40, 12, |settings| {
-        settings.ui.theme = "dark".into();
+        settings.ui.theme = Some("dark".into());
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
     agent(

@@ -124,23 +124,9 @@ impl Key {
 
     /// The name of the key for the user: `Esc`, `Ctrl+Q`, `PageUp`.
     pub fn label(&self) -> String {
-        self.to_string()
-            .split('+')
-            .map(|part| match part {
-                "pageup" => "PageUp".to_owned(),
-                "pagedown" => "PageDown".to_owned(),
-                _ => {
-                    let mut chars = part.chars();
-                    chars.next().map_or_else(String::new, |first| {
-                        first.to_uppercase().chain(chars).collect()
-                    })
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("+")
+        self.hint_label()
     }
 
-    /// The name of the key, as the configuration file writes it.
     pub fn name(&self) -> String {
         self.to_string()
     }
@@ -148,6 +134,10 @@ impl Key {
     /// The name of the key for a hint: each part has an upper case first
     /// letter, `+` is between the parts, and `pageup` is `PageUp`.
     pub fn hint_label(&self) -> String {
+        // A key that is one printable character shows as that character.
+        if let Some(c) = self.text().filter(|c| !c.is_whitespace()) {
+            return c.to_string();
+        }
         self.name()
             .split('+')
             .map(|part| match part {
@@ -202,6 +192,27 @@ impl Key {
     }
 
     /// The character that the key makes, when it makes one.
+    /// Whether a text field uses the key to edit its text: a character, a
+    /// cursor key, `Home`, `End`, `Backspace` or `Delete`.
+    pub fn edits_text(&self) -> bool {
+        if self.text().is_some() {
+            return true;
+        }
+        !self.modifiers.ctrl
+            && !self.modifiers.alt
+            && matches!(
+                self.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::Backspace
+                    | KeyCode::Delete
+            )
+    }
+
     pub fn text(&self) -> Option<char> {
         if self.modifiers.ctrl || self.modifiers.alt {
             return None;

@@ -9,8 +9,9 @@ use std::path::PathBuf;
 
 use lott_core::settings::{
     AgentSettings, Attachments, Background, Clipboard, Colors, Composer, Detail, Distribution,
-    Embed, ExitSettings, Footer, KeyEntries, Log, Mouse, Notifications, NotifyEvent, NotifyMethod,
-    NotifyWhen, Protocol, Registry, Sessions, Shell, Switch, Terminal, Thoughts, Transcript, Ui,
+    Embed, ExitSettings, Footer, Icons, KeyEntries, Log, Mouse, Notifications, NotifyEvent,
+    NotifyMethod, NotifyWhen, Protocol, Registry, Sessions, Shell, Switch, Terminal, Thoughts,
+    Transcript, Ui,
 };
 use lott_core::{Note, Settings};
 use toml::{Table, Value};
@@ -51,6 +52,11 @@ const COLORS: &[(&str, Colors)] = &[
     ("256", Colors::Ansi256),
     ("16", Colors::Ansi16),
     ("none", Colors::None),
+];
+const ICONS: &[(&str, Icons)] = &[
+    ("auto", Icons::Auto),
+    ("nerd", Icons::Nerd),
+    ("unicode", Icons::Unicode),
 ];
 const MICE: &[(&str, Mouse)] = &[
     ("on", Mouse::On),
@@ -181,10 +187,16 @@ impl Reader {
     }
 
     fn ui(&mut self, key: &str, v: &Value, p: &str, u: &mut Ui) -> bool {
+        if key == "theme" {
+            if let Some(name) = self.string(p, v) {
+                u.theme = Some(name);
+            }
+            return true;
+        }
         fields!(self, key, p, v;
-            "theme" => u.theme, string;
             "background" => u.background, choice, BACKGROUNDS;
             "colors" => u.colors, choice, COLORS;
+            "icons" => u.icons, choice, ICONS;
             "animations" => u.animations, boolean;
             "ascii" => u.ascii, boolean;
             "screen_reader" => u.screen_reader, boolean;

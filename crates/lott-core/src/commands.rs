@@ -181,7 +181,7 @@ pub(crate) fn palette_rows(
         })
         .map(|a| PaletteRow {
             action: a,
-            key: keymap.first_key(a.id).map(|key| key.to_string()),
+            key: keymap.first_key(a.id).map(|key| key.hint_label()),
             unavailable: unavailable(a),
         })
         .collect()
@@ -201,7 +201,7 @@ pub(crate) fn help_rows(context: Context, keymap: &Keymap) -> Vec<HelpRow> {
             let keys: Vec<String> = keymap
                 .keys(context, a.id)
                 .iter()
-                .map(|key| key.to_string())
+                .map(|key| key.hint_label())
                 .collect();
             if keys.is_empty() || rows.iter().any(|row| row.id == a.id) {
                 continue;

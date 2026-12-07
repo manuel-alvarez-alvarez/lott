@@ -109,6 +109,83 @@ impl Keymap {
     }
 }
 
+/// A hint: the key of an action and its verb, such as `Enter send`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// The key name as [`Key::hint_label`] spells it. A pair of actions has
+    /// two keys with one space between them.
+    pub key: String,
+    pub verb: String,
+}
+
+impl std::fmt::Display for Hint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.key, self.verb)
+    }
+}
+
+/// The text of `hints` in one row, with two spaces between two hints.
+pub fn join_hints(hints: &[Hint]) -> String {
+    hints
+        .iter()
+        .map(Hint::to_string)
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+impl Keymap {
+    /// The key that a hint of the action `id` names while the view of
+    /// `view` has the keys: the last key of its list that runs the action
+    /// there. `taken` gives each key that the view uses for a different
+    /// effect, such as `Down` in a text field. `None`: no key runs it.
+    pub fn hint_key(&self, view: Context, id: &str, taken: impl Fn(Key) -> bool) -> Option<Key> {
+        let mut lists = vec![self.keys(view, id)];
+        if view == Context::Popup {
+            lists.push(self.keys(Context::Composer, id));
+        }
+        lists.push(self.keys(Context::Global, id));
+        let runs = |key: &Key| {
+            !taken(*key)
+                && matches!(self.dispatch(view, *key), Dispatch::Action(action) if action.id == id)
+        };
+        lists
+            .into_iter()
+            .find_map(|keys| keys.iter().rev().find(|key| runs(key)).copied())
+    }
+
+    /// The hint of the action `id` with `verb` in the view of `view`. An
+    /// action with no key there has no hint.
+    pub fn hint(
+        &self,
+        view: Context,
+        id: &str,
+        verb: &str,
+        taken: impl Fn(Key) -> bool,
+    ) -> Option<Hint> {
+        self.hint_key(view, id, taken).map(|key| Hint {
+            key: key.hint_label(),
+            verb: verb.to_owned(),
+        })
+    }
+
+    /// One hint for a pair of actions, such as `view.previous_tool` and
+    /// `view.next_tool`: the two keys with one space between them.
+    pub fn pair_hint(
+        &self,
+        view: Context,
+        (first, second): (&str, &str),
+        verb: &str,
+        taken: impl Fn(Key) -> bool,
+    ) -> Option<Hint> {
+        let one = self.hint_key(view, first, &taken)?;
+        let two = self.hint_key(view, second, &taken)?;
+        Some(Hint {
+            key: format!("{} {}", one.hint_label(), two.hint_label()),
+            verb: verb.to_owned(),
+        })
+    }
+}
+
 impl From<Bindings> for ContextMap {
     fn from(bindings: Bindings) -> Self {
         let mut map = ContextMap::default();

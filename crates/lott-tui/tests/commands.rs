@@ -86,7 +86,7 @@ fn the_palette_shows_the_key_and_the_reason() {
     state.update(key("backspace"));
     state.update(key("backspace"));
     typed(&mut state, "palette");
-    assert!(screen(&state).contains("ctrl+p"));
+    assert!(screen(&state).contains("Ctrl+P"));
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn the_help_shows_keys_and_descriptions() {
     state.update(key("f1"));
     let text = screen(&state);
     assert!(
-        text.contains("ctrl+g  Edit the draft in the external editor"),
+        text.contains("Ctrl+G  Edit the draft in the external editor"),
         "{text}"
     );
 }

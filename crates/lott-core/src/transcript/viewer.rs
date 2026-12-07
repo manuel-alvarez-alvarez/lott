@@ -354,7 +354,7 @@ pub(crate) fn frame(
     session: &Session,
     settings: &Settings,
     child_title: &dyn Fn(&SessionId) -> Option<String>,
-    spinner_step: usize,
+    spinner_step: Option<usize>,
     width: u16,
     height: u16,
 ) -> ViewerFrame {
@@ -500,7 +500,7 @@ pub(crate) fn shows_when_folded(
         role: GroupRole::Single,
         thought_streams: false,
         dimmed: false,
-        spinner_step: 0,
+        spinner_step: None,
         options: RenderOptions {
             width: 4096,
             ..options

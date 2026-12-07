@@ -281,16 +281,9 @@ pub(super) fn status_text(state: &State, now: Instant) -> Option<String> {
     if !row.spinner {
         return Some(row.text);
     }
-    let session = state.on_screen()?;
-    let elapsed = session.elapsed(now).unwrap_or_default();
-    let step = if state.settings().ui.animations {
-        usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0)
-    } else {
-        0
-    };
     Some(format!(
         "{} {}",
-        spinner_frame(step, state.settings().ui.ascii),
+        lott_core::spinner_glyph(state.spinner_step(now), state.icon_form()),
         row.text
     ))
 }
@@ -396,4 +389,46 @@ pub(super) fn failed<'a>(pal: &Palette, failure: &'a AgentFailure, hints: &[Stri
         );
     }
     Text::from(lines)
+}
+
+/// The rows of a note outside the transcript: the mark of its kind in
+/// column 1 with the role of the kind, and its text from column 4. The
+/// marks are information `·` (ASCII `-`), warning `!` and error `✗` (ASCII
+/// `x`). The text of an information note is dim. A long text wraps.
+pub fn note_lines(
+    state: &State,
+    kind: lott_core::model::NoteKind,
+    text: &str,
+    width: u16,
+) -> Vec<Line<'static>> {
+    use lott_core::model::NoteKind;
+    let pal = Palette::of(state);
+    let ascii = state.settings().ui.ascii;
+    let (mark, role, text_style) = match kind {
+        NoteKind::Warning => ("!", Role::Warning, pal.text(Role::Text)),
+        NoteKind::Error => (
+            if ascii { "x" } else { "✗" },
+            Role::Error,
+            pal.text(Role::Text),
+        ),
+        _ => (if ascii { "-" } else { "·" }, Role::Info, pal.dim()),
+    };
+    let room = usize::from(width)
+        .saturating_sub(1)
+        .saturating_sub(usize::from(TEXT_COLUMN));
+    lott_core::safety::wrap_to_width(text, room)
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            gutter_line(
+                state,
+                GutterRow {
+                    icon: (index == 0).then(|| Span::styled(mark, pal.text(role))),
+                    text: vec![Span::styled(row, text_style)],
+                    ..GutterRow::default()
+                },
+                width,
+            )
+        })
+        .collect()
 }

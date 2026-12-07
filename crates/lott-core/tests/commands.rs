@@ -442,7 +442,26 @@ fn the_help_shows_the_keys_in_effect() {
         .iter()
         .find(|row| row.id == "app.palette")
         .expect("a row");
-    assert_eq!(row.keys, ["ctrl+k"]);
+    assert_eq!(row.keys, ["Ctrl+K"]);
+    assert!(
+        help.rows
+            .iter()
+            .all(|row| !row.keys.contains(&"Ctrl+P".to_owned()))
+    );
+}
+
+// Scenario: status-line > Key names in the hints > Same spelling in the help
+#[test]
+fn the_help_spells_each_key_as_the_hints_do() {
+    let mut state = state_with(Vec::new());
+    press(&mut state, &["f1"]);
+    let help = state.help().expect("the help is open");
+    let row = help
+        .rows
+        .iter()
+        .find(|row| row.id == "app.palette")
+        .expect("a row");
+    assert_eq!(row.keys, ["Ctrl+P"]);
     assert!(
         help.rows
             .iter()

@@ -1,6 +1,7 @@
 //! The part of the state that holds the look: the theme, the colour depth
 //! and the theme picker of the `themes` capability.
 
+use crate::icons::{IconEnvironment, IconForm};
 use crate::look::{ColourEnvironment, Picker};
 use crate::settings::Note;
 use crate::shell::Overlay;
@@ -24,6 +25,17 @@ impl State {
     /// The colour depth of the output. It is `none` when no colour may show.
     pub fn colour_depth(&self) -> Depth {
         self.look.output_depth()
+    }
+
+    /// The icon form in effect: the `icons` capability selects it.
+    pub fn icon_form(&self) -> IconForm {
+        self.look.icons
+    }
+
+    /// Tell the state what the variables say about the icons.
+    pub fn set_icon_environment(&mut self, environment: IconEnvironment) {
+        self.look.icon_environment = environment;
+        self.refresh_theme();
     }
 
     /// Tell the state what the terminal and the variables say about colour.

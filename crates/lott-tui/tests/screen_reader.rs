@@ -1350,3 +1350,79 @@ fn the_tool_line_uses_the_ascii_dash() {
     );
     assert_ascii(&lines);
 }
+
+// Scenario: icons > No icon in the screen reader mode > Agent message in the screen reader mode
+#[test]
+fn the_screen_reader_mode_prints_no_icon() {
+    let mut settings = settings();
+    settings.ui.icons = lott_core::settings::Icons::Nerd;
+    let mut state = State::new(settings, Vec::new());
+    let mut printer = ReaderPrinter::default();
+    let mut all = Vec::new();
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    open(&mut state, "s1");
+    all.extend(printer.lines(&state));
+    running(&mut state, "s1");
+    agent_text(&mut state, "s1", "ok");
+    end_turn(&mut state, "s1");
+    all.extend(printer.lines(&state));
+
+    assert!(all.iter().any(|line| line == "Agent:"), "{all:#?}");
+    assert!(all.iter().any(|line| line == "ok"), "{all:#?}");
+    assert!(
+        all.iter()
+            .flat_map(|line| line.chars())
+            .all(|c| !('\u{F0000}'..='\u{FFFFD}').contains(&c)),
+        "{all:#?}"
+    );
+}
+
+// Scenario: accessibility > Wording of the screen reader mode > Start in the screen reader mode
+#[test]
+fn the_start_prints_the_connection_and_not_the_welcome_text() {
+    let mut state = State::new(settings(), Vec::new());
+    let mut printer = ReaderPrinter::default();
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    let lines = printer.lines(&state);
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Connected") && line.contains("Fake Agent")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("Write a request.")));
+}
+
+// Scenario: accessibility > Wording of the screen reader mode > Run in the screen reader mode
+#[test]
+fn each_tool_call_of_a_run_prints_its_own_line() {
+    let (mut state, mut printer) = start();
+    running(&mut state, "s1");
+    for (id, title) in [("t1", "Read a.rs"), ("t2", "Read b.rs")] {
+        tool(
+            &mut state,
+            id,
+            Field::Value(title.into()),
+            ToolCallUpdate {
+                status: Field::Value(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            },
+        );
+    }
+    let lines = printed(&mut printer, &state);
+
+    assert!(
+        lines.contains(&"Tool: Read a.rs — completed".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"Tool: Read b.rs — completed".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("explored")));
+}

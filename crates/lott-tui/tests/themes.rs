@@ -46,7 +46,7 @@ fn state_with(edit: impl FnOnce(&mut Settings)) -> State {
 
 fn themed(theme: &str, colors: Colors) -> State {
     state_with(|settings| {
-        settings.ui.theme = theme.into();
+        settings.ui.theme = Some(theme.into());
         settings.ui.colors = colors;
     })
 }
@@ -167,7 +167,7 @@ const WORK_DIFF_NEW: &str = "let port = 8080;\n";
 #[test]
 fn a_custom_colour_reaches_the_status_mark_of_a_failed_tool_call() {
     let mut state = state_with(|settings| {
-        settings.ui.theme = "sea".into();
+        settings.ui.theme = Some("sea".into());
         settings.ui.colors = Colors::TrueColor;
     });
     state.set_theme_files(vec![custom("sea", "dark", &[("error", "#ff00ff")])]);
@@ -585,7 +585,7 @@ fn a_reload_with_a_new_theme_draws_each_cell_again_with_its_colours() {
     let mut settings = Settings::default();
     settings.ui.animations = false;
     settings.ui.colors = Colors::TrueColor;
-    settings.ui.theme = "light".into();
+    settings.ui.theme = Some("light".into());
     state.apply_reload(settings, Vec::new(), None);
 
     assert!(state.redraws() > before, "the loop draws every cell again");
@@ -615,7 +615,7 @@ fn a_reload_with_a_new_theme_draws_each_cell_again_with_its_colours() {
 // Requirement: themes > Colour depth (the environment of the terminal)
 #[test]
 fn the_environment_of_the_terminal_gives_the_depth_and_the_background() {
-    let mut state = state_with(|_| {});
+    let mut state = state_with(|settings| settings.ui.theme = Some("terminal".into()));
     state.set_colour_environment(ColourEnvironment {
         reported_background: Some((255, 255, 255)),
         colorfgbg: None,
@@ -640,7 +640,7 @@ fn the_environment_of_the_terminal_gives_the_depth_and_the_background() {
 #[test]
 fn a_custom_theme_with_an_ansi_match_colour_keeps_the_text_role() {
     let mut state = state_with(|settings| {
-        settings.ui.theme = "sea".into();
+        settings.ui.theme = Some("sea".into());
         settings.ui.colors = Colors::TrueColor;
     });
     state.set_theme_files(vec![custom(

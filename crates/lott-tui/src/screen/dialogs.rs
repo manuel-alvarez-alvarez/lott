@@ -223,3 +223,89 @@ pub(super) fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Fr
         frame.render_widget(Line::from(hint_text).style(pal.dim()), hint_area);
     }
 }
+
+/// The kind of a band: a request of the agent, or each other dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandKind {
+    /// A permission request or a question, with its icon. It is amber.
+    Request(lott_core::icons::Icon),
+    /// A confirmation and each other dialog. It has no icon.
+    Other,
+}
+
+/// A dialog band of the `app-shell` capability.
+#[derive(Clone, Debug)]
+pub struct Band {
+    pub kind: BandKind,
+    /// The title, in bold from column 4 of the title row.
+    pub title: String,
+    /// The position fact at the right edge of the title row, such as `1 of 1`.
+    pub fact: Option<String>,
+    /// The rows under the title row, from column 4.
+    pub rows: Vec<Line<'static>>,
+}
+
+/// The lines of `band` on rows of `width` columns. Each row has the bar `▌`
+/// (ASCII `|`) in column 0. The first row is the title row and the last row
+/// is empty. A request band has the bar and the icon in the role `attention`
+/// on `attention_background`. Each other band has the bar in the role
+/// `border_focus` on `canvas_background`.
+pub fn band_lines(state: &State, band: &Band, width: u16) -> Vec<Line<'static>> {
+    let pal = Palette::of(state);
+    let form = state.icon_form();
+    let (mark, background, icon) = match band.kind {
+        BandKind::Request(icon) => (
+            Role::Attention,
+            Role::AttentionBackground,
+            Some(icon.glyph(form)),
+        ),
+        BandKind::Other => (Role::BorderFocus, Role::CanvasBackground, None),
+    };
+    let fill = pal.fill(background);
+    let bar_glyph = if state.settings().ui.ascii {
+        "|"
+    } else {
+        "▌"
+    };
+    let bar = || Some(Span::styled(bar_glyph, pal.on(mark, background)));
+    let mut lines = vec![gutter_line(
+        state,
+        GutterRow {
+            bar: bar(),
+            icon: icon.map(|icon| Span::styled(icon, pal.on(mark, background))),
+            text: vec![Span::styled(
+                band.title.clone(),
+                pal.on(Role::Text, background)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            )],
+            fact: band
+                .fact
+                .clone()
+                .map(|fact| Span::styled(fact, pal.on(Role::TextDim, background))),
+            fill,
+        },
+        width,
+    )];
+    for row in &band.rows {
+        lines.push(gutter_line(
+            state,
+            GutterRow {
+                bar: bar(),
+                text: row.spans.clone(),
+                fill,
+                ..GutterRow::default()
+            },
+            width,
+        ));
+    }
+    lines.push(gutter_line(
+        state,
+        GutterRow {
+            bar: bar(),
+            fill,
+            ..GutterRow::default()
+        },
+        width,
+    ));
+    lines
+}

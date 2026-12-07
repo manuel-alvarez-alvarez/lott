@@ -109,6 +109,15 @@ pub enum Colors {
     None,
 }
 
+/// The setting `ui.icons`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Icons {
+    #[default]
+    Auto,
+    Nerd,
+    Unicode,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mouse {
     #[default]
@@ -128,9 +137,11 @@ pub enum Switch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ui {
-    pub theme: String,
+    /// `None`: the default theme of the colour depth.
+    pub theme: Option<String>,
     pub background: Background,
     pub colors: Colors,
+    pub icons: Icons,
     pub animations: bool,
     pub ascii: bool,
     pub screen_reader: bool,
@@ -143,9 +154,10 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Ui {
-            theme: "terminal".into(),
+            theme: None,
             background: Background::Auto,
             colors: Colors::Auto,
+            icons: Icons::Auto,
             animations: true,
             ascii: false,
             screen_reader: false,
@@ -165,8 +177,8 @@ pub enum Detail {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Thoughts {
-    #[default]
     Folded,
+    #[default]
     Shown,
     Hidden,
 }
@@ -186,7 +198,7 @@ impl Default for Transcript {
     fn default() -> Self {
         Transcript {
             detail: Detail::Compact,
-            thoughts: Thoughts::Folded,
+            thoughts: Thoughts::Shown,
             tool_output_lines: 5,
             diff_lines: 40,
             syntax_highlight: true,
@@ -267,7 +279,6 @@ pub struct Footer {
 impl Default for Footer {
     fn default() -> Self {
         let items = [
-            "agent",
             "mode",
             "model",
             "thought_level",

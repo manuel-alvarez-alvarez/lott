@@ -190,12 +190,7 @@ impl State {
                 ..ViewerFrame::default()
             });
         };
-        let origin = self.spinner_origin.unwrap_or_else(|| self.clock());
-        let step = usize::try_from(
-            self.clock().saturating_duration_since(origin).as_millis()
-                / crate::SPINNER_FRAME.as_millis(),
-        )
-        .unwrap_or(0);
+        let step = self.spinner_step(self.clock());
         let child_title =
             |id: &SessionId| self.sessions.get(id).and_then(|child| child.title.clone());
         Some(transcript::viewer::frame(

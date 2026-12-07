@@ -765,3 +765,44 @@ pub(super) fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
         frame.set_cursor_position(Position::new(x, search_y));
     }
 }
+
+/// The title rule of a sheet: `── `, the title in bold, a space, `─` up to
+/// the fact, a space, the fact and ` ──`. With no fact, `─` fills the row
+/// after `── <title> `. The rule fills the row from column 0 to the last
+/// column with the role `border`; the fact has the role `text_dim`. ASCII
+/// draws `-` for `─`.
+pub fn title_rule(state: &State, title: &str, fact: Option<&str>, width: u16) -> Line<'static> {
+    let pal = Palette::of(state);
+    let options = display_options(state);
+    let line = if options.ascii { "-" } else { "─" };
+    let width = usize::from(width);
+    let border = pal.text(Role::Border);
+    let lead = format!("{line}{line} ");
+    let tail = fact.map(|fact| format!(" {fact} "));
+    let end = format!("{line}{line}");
+    let reserved =
+        |tail: &Option<String>| 3 + 1 + tail.as_ref().map_or(0, |tail| display_width(tail) + 2);
+    let title = truncate_to_width_ellipsis(title, width.saturating_sub(reserved(&tail)), options);
+    let mut spans = vec![
+        Span::styled(lead, border),
+        Span::styled(
+            title.clone(),
+            border.add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::styled(" ", border),
+    ];
+    let used = 3 + display_width(&title) + 1;
+    match tail {
+        Some(tail) => {
+            let rest = width.saturating_sub(used + display_width(&tail) + 2);
+            spans.push(Span::styled(line.repeat(rest), border));
+            spans.push(Span::styled(tail, pal.dim()));
+            spans.push(Span::styled(end, border));
+        }
+        None => spans.push(Span::styled(
+            line.repeat(width.saturating_sub(used)),
+            border,
+        )),
+    }
+    Line::from(spans)
+}

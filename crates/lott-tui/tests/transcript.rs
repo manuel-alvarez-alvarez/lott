@@ -183,7 +183,7 @@ fn interleaved_message_ids_assemble_in_first_seen_order() {
 // Scenario: transcript > Chunks with a message ID > One ID for a thought and a message
 #[test]
 fn thought_and_agent_message_sharing_an_id_render_as_two_items() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(opened("s1"));
     state.update(update("s1", thought_chunk(Some("m1"), "think")));
     state.update(update("s1", agent_chunk(Some("m1"), "say")));
@@ -429,7 +429,7 @@ fn user_message_shows_absolute_path_for_file_outside_session_directory() {
 #[test]
 fn agent_message_renders_every_construct_of_the_markdown_table() {
     let mut settings = Settings::default();
-    settings.ui.theme = "dark".into();
+    settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
     let md = "\
@@ -586,7 +586,7 @@ fn open_bold_shows_text_in_bold_with_no_asterisks() {
 #[test]
 fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
     let mut settings = Settings::default();
-    settings.ui.theme = "dark".into();
+    settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "```\na")));
@@ -624,7 +624,7 @@ fn code_block_wraps_200_character_line_across_3_rows_at_width_80() {
 #[test]
 fn code_block_without_language_shows_code_background_and_no_label_row() {
     let mut settings = Settings::default();
-    settings.ui.theme = "dark".into();
+    settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "```\nx = 1\n```")));
@@ -876,7 +876,7 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
 // Scenario: transcript > Folded thoughts > Long first line
 #[test]
 fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(opened("s1"));
     state.update(running("s1"));
     state.update(update("s1", thought_chunk(None, "Read the file\n")));
@@ -896,7 +896,7 @@ fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending(
     );
 
     // Long first line truncated to 40 columns with `…`.
-    let mut long_state = State::default();
+    let mut long_state = folded_thoughts();
     long_state.update(opened("s1"));
     long_state.update(update("s1", thought_chunk(None, &"x".repeat(100))));
     let row = &transcript_rows(&long_state, 40, 10)[0];
@@ -938,7 +938,7 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
 // Scenario: transcript > Thoughts toggle > Other session keeps its mode
 #[test]
 fn thoughts_toggle_updates_visible_session_and_footer_only() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(Event::Agent(AgentEvent::Connected {
         name: "Fake".into(),
     }));
@@ -971,7 +971,7 @@ fn thoughts_toggle_updates_visible_session_and_footer_only() {
 // Scenario: transcript > Detail toggle > Other session keeps its detail
 #[test]
 fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(Event::Agent(AgentEvent::Connected {
         name: "Fake".into(),
     }));
@@ -1741,4 +1741,11 @@ fn compaction_keeps_ten_earlier_items_on_screen_and_shows_after_them() {
     }
     assert_eq!(rows[10], "");
     assert_eq!(rows[11], "Context compacted");
+}
+
+/// A state with folded thoughts, the setting that these tests check.
+fn folded_thoughts() -> State {
+    let mut settings = Settings::default();
+    settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
+    State::new(settings, Vec::new())
 }

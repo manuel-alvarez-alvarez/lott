@@ -14,6 +14,7 @@ pub mod config_ui;
 pub mod diagnostics;
 mod editor;
 pub mod elicitation;
+pub mod icons;
 mod key;
 mod keymap;
 pub mod look;
@@ -71,7 +72,7 @@ pub use diagnostics::{CopyRequest, ProtocolLog, WireItem, WireTap};
 pub use editor::{EditorOutcome, HostPort};
 pub use elicitation::{OpenOutcome, OpenRequest};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
-pub use keymap::{Dispatch, Keymap};
+pub use keymap::{Dispatch, Hint, Keymap, join_hints};
 use model::{
     Activity, ContentBlock, DeferredTurnEnd, LocalId, NoteKind, PendingRequest, PromptContent,
     PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
@@ -642,10 +643,21 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// The ASCII spinner frames, used when `ui.ascii` is true.
 const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
 
-/// The spinner glyph for `step`, in Unicode or ASCII form.
+/// The spinner glyph for `step`, in Unicode or ASCII form. This is the one
+/// table of the spinner frames.
 pub fn spinner_frame(step: usize, ascii: bool) -> &'static str {
     let frames: &[&str] = if ascii { &SPINNER_ASCII } else { &SPINNER };
     frames[step % frames.len()]
+}
+
+/// The glyph of a spinner at `step` of the one spinner clock, in `form`.
+/// With no step, there is no motion: the glyph is the still mark, the
+/// `in progress` icon.
+pub fn spinner_glyph(step: Option<usize>, form: icons::IconForm) -> &'static str {
+    match step {
+        Some(step) => spinner_frame(step, form == icons::IconForm::Ascii),
+        None => icons::Icon::InProgress.glyph(form),
+    }
 }
 
 /// The text and the selection of the history search.
@@ -4334,6 +4346,18 @@ impl State {
             .collect()
     }
 
+    /// The step of the one spinner clock at `now`. Each spinner of the
+    /// screen takes its frame from it, so that all show the same frame.
+    /// `None` with `ui.animations = false`.
+    pub fn spinner_step(&self, now: Instant) -> Option<usize> {
+        if !self.settings.ui.animations {
+            return None;
+        }
+        let origin = self.spinner_origin.unwrap_or(now);
+        let elapsed = now.saturating_duration_since(origin);
+        Some(usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0))
+    }
+
     /// The time at which a timed part of the state ends. The loop sends
     /// [`Event::Tick`] at that time.
     pub fn deadline(&self) -> Option<Instant> {
@@ -5940,10 +5964,7 @@ impl State {
     ) -> transcript::TranscriptFrame {
         match self.on_screen().filter(|session| !session.is_starting()) {
             Some(session) => {
-                let origin = self.spinner_origin.unwrap_or(now);
-                let elapsed = now.saturating_duration_since(origin);
-                let step =
-                    usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
+                let step = self.spinner_step(now);
                 let child_title = |id: &model::SessionId| {
                     self.sessions.get(id).and_then(|child| child.title.clone())
                 };

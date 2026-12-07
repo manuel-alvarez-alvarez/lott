@@ -248,7 +248,7 @@ fn a_review_with_no_change_shows_one_line() {
 fn selected_style(theme: &str, colors: lott_core::settings::Colors) -> ratatui::style::Style {
     let mut settings = Settings::default();
     settings.ui.animations = false;
-    settings.ui.theme = theme.to_owned();
+    settings.ui.theme = Some(theme.to_owned());
     settings.ui.colors = colors;
     let mut state = State::new(settings, Vec::new());
     state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {

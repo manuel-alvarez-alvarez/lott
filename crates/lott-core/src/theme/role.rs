@@ -69,6 +69,13 @@ roles! {
     SyntaxConstant => "syntax_constant",
     SyntaxOperator => "syntax_operator",
     SyntaxPunctuation => "syntax_punctuation",
+    CanvasBackground => "canvas_background",
+    ThoughtBackground => "thought_background",
+    Attention => "attention",
+    AttentionBackground => "attention_background",
+    Avatar => "avatar",
+    Gutter => "gutter",
+    ToolText => "tool_text",
 }
 
 impl Role {
@@ -93,6 +100,9 @@ impl Role {
                 | Role::DiffAddedWordBackground
                 | Role::DiffRemovedWordBackground
                 | Role::CodeBackground
+                | Role::CanvasBackground
+                | Role::ThoughtBackground
+                | Role::AttentionBackground
         )
     }
 }

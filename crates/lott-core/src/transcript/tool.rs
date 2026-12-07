@@ -37,21 +37,11 @@ pub(crate) fn can_group(call: &ToolCall) -> bool {
     call.status == ToolStatus::Completed && matches!(call.kind, ToolKind::Read | ToolKind::Search)
 }
 
-/// The frames of the spinner of an in-progress tool call.
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// The frames of the spinner with `ui.ascii`.
-const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
-
 /// The status mark and its colour role. An in-progress mark is a frame of
 /// the spinner when `spinner` has a step.
 fn mark(status: ToolStatus, ascii: bool, spinner: Option<usize>) -> (&'static str, SpanRole) {
     if let (ToolStatus::InProgress, Some(step)) = (status, spinner) {
-        let frame = if ascii {
-            SPINNER_ASCII[step % SPINNER_ASCII.len()]
-        } else {
-            SPINNER[step % SPINNER.len()]
-        };
-        return (frame, SpanRole::Accent);
+        return (crate::spinner_frame(step, ascii), SpanRole::Accent);
     }
     match status {
         ToolStatus::Pending => (if ascii { "o" } else { "○" }, SpanRole::TextDim),

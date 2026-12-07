@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::icons::IconForm;
 use crate::model::{
     ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
     MessageKind, Note, NoteKind, Notice, ResourceBody, SessionId, SessionMark, SessionMessage,
@@ -13,7 +14,7 @@ use crate::safety::{
     truncate_to_width_ellipsis,
 };
 use crate::settings::{Detail, Thoughts};
-use crate::spinner_frame;
+use crate::spinner_glyph;
 
 use super::markdown::render_markdown;
 use super::style::{
@@ -60,7 +61,7 @@ pub(crate) struct ItemContext<'a> {
     pub thought_streams: bool,
     /// The agent dropped the item from its context.
     pub dimmed: bool,
-    pub spinner_step: usize,
+    pub spinner_step: Option<usize>,
     pub options: RenderOptions,
 }
 
@@ -778,7 +779,7 @@ fn summary_line_count(blocks: &[ContentBlock]) -> usize {
 fn render_compaction(
     compaction: &Compaction,
     detail: Detail,
-    spinner_step: usize,
+    spinner_step: Option<usize>,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     if options.width == 0 {
@@ -788,7 +789,10 @@ fn render_compaction(
     let status_spans = match &compaction.status {
         CompactionStatus::InProgress | CompactionStatus::Unknown(_) => vec![
             TranscriptSpan::new(
-                format!("{} ", spinner_frame(spinner_step, options.ascii)),
+                format!(
+                    "{} ",
+                    spinner_glyph(spinner_step, IconForm::plain(options.ascii))
+                ),
                 SpanStyle::role(SpanRole::Accent),
             ),
             TranscriptSpan::new("Compacting context", SpanStyle::dim()),

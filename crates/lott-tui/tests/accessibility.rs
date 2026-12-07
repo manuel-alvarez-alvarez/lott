@@ -104,7 +104,8 @@ fn only_the_elapsed_time_changes_in_a_busy_turn_without_animations() {
         }
         previous = next;
     }
-    assert_eq!(previous[(0, y)].symbol(), "⠋", "a still first frame");
+    // The still mark is the `in progress` icon of the `icons` capability.
+    assert_eq!(previous[(0, y)].symbol(), "●", "a still mark");
     assert_eq!(
         state.deadline().map(|d| d - base),
         Some(Duration::from_secs(1))

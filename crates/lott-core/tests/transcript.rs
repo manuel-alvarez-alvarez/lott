@@ -213,7 +213,7 @@ fn user_message_before_prompt_accepted_merges_into_the_prompt_place() {
 // Scenario: transcript > Thoughts toggle > Show the thoughts
 #[test]
 fn alt_t_toggles_thoughts_mode_and_sets_footer_message() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(opened("s1"));
     state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
 
@@ -231,7 +231,7 @@ fn alt_t_toggles_thoughts_mode_and_sets_footer_message() {
 // Scenario: transcript > Thoughts toggle > Other session keeps its mode
 #[test]
 fn toggling_thoughts_in_session_a_leaves_session_b_folded() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(Event::Agent(AgentEvent::Connected {
         name: "Fake".into(),
     }));
@@ -277,7 +277,7 @@ fn full_detail_shows_a_folded_thought_without_changing_thoughts_mode() {
 // Scenario: transcript > Detail toggle > Toggle to full detail
 #[test]
 fn ctrl_o_toggles_detail_between_compact_and_full() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(opened("s1"));
     state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
     assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
@@ -296,7 +296,7 @@ fn ctrl_o_toggles_detail_between_compact_and_full() {
 // Scenario: transcript > Detail toggle > Other session keeps its detail
 #[test]
 fn toggling_detail_in_session_a_leaves_session_b_compact() {
-    let mut state = State::default();
+    let mut state = folded_thoughts();
     state.update(Event::Agent(AgentEvent::Connected {
         name: "Fake".into(),
     }));
@@ -866,4 +866,11 @@ fn completed_compaction_keeps_all_ten_earlier_items_and_appends_after_them() {
     }
     assert_eq!(shown[10], "");
     assert_eq!(shown[11], "Context compacted");
+}
+
+/// A state with folded thoughts, the setting that these tests check.
+fn folded_thoughts() -> State {
+    let mut settings = Settings::default();
+    settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
+    State::new(settings, Vec::new())
 }

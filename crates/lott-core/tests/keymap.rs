@@ -719,3 +719,114 @@ fn the_state_gives_the_notes_of_the_key_configuration() {
     assert_eq!(state.notes().len(), 1);
     assert!(!state.notes()[0].text.contains('\u{1b}'));
 }
+
+/// The entries of one context: each action and its keys.
+type ContextEntries<'a> = (&'a str, &'a [(&'a str, &'a [&'a str])]);
+
+/// The keymap of the entries of several contexts.
+fn configured_in(contexts: &[ContextEntries]) -> Keymap {
+    let map = contexts
+        .iter()
+        .map(|(context, entries)| {
+            let entries: KeyEntries = entries
+                .iter()
+                .map(|(action, keys)| {
+                    (
+                        action.to_string(),
+                        keys.iter().map(|key| key.to_string()).collect(),
+                    )
+                })
+                .collect();
+            (context.to_string(), entries)
+        })
+        .collect();
+    Keymap::new(&map).0
+}
+
+// Scenario: status-line > Keys in the hints > Changed key
+#[test]
+fn a_changed_key_is_the_key_of_its_hint() {
+    let keymap = configured_in(&[("composer", &[("prompt.newline", &["alt+n"])])]);
+    let hints: Vec<lott_core::Hint> = [("prompt.submit", "send"), ("prompt.newline", "new line")]
+        .into_iter()
+        .filter_map(|(id, verb)| keymap.hint(Context::Composer, id, verb, |_| false))
+        .collect();
+    assert_eq!(lott_core::join_hints(&hints), "Enter send  Alt+N new line");
+}
+
+// Scenario: status-line > Keys in the hints > Action with no key
+#[test]
+fn an_action_with_no_key_has_no_hint() {
+    let keymap = configured_in(&[("composer", &[("prompt.newline", &[])])]);
+    assert_eq!(
+        keymap.hint(Context::Composer, "prompt.newline", "new line", |_| false),
+        None
+    );
+}
+
+// Scenario: status-line > Keys in the hints > Last key of the list
+#[test]
+fn the_hint_key_is_the_last_key_of_the_list() {
+    let hint = Keymap::default()
+        .hint(Context::Composer, "prompt.newline", "new line", |_| false)
+        .expect("a hint");
+    assert_eq!(hint.to_string(), "Ctrl+J new line");
+}
+
+// Scenario: status-line > Keys in the hints > Last key that runs the action
+#[test]
+fn the_hint_key_in_a_text_field_is_the_last_key_that_does_not_edit_the_text() {
+    let keymap = Keymap::default();
+    let in_text = keymap
+        .hint_key(Context::Form, "form.next", |key| key.edits_text())
+        .expect("a key");
+    assert_eq!(in_text.hint_label(), "Tab");
+    // Outside a text field, the last key of the list runs the action.
+    let elsewhere = keymap
+        .hint_key(Context::Form, "form.next", |_| false)
+        .expect("a key");
+    assert_eq!(elsewhere.hint_label(), "Down");
+}
+
+// Scenario: status-line > Keys in the hints > Changed key of a confirmation
+#[test]
+fn the_hints_of_a_confirmation_name_its_changed_keys() {
+    let keymap = configured_in(&[(
+        "confirm",
+        &[("confirm.yes", &["f5"]), ("confirm.no", &["f6"])],
+    )]);
+    let hints: Vec<lott_core::Hint> = [("confirm.yes", "quit"), ("confirm.no", "stay")]
+        .into_iter()
+        .filter_map(|(id, verb)| keymap.hint(Context::Confirm, id, verb, |_| false))
+        .collect();
+    assert_eq!(lott_core::join_hints(&hints), "F5 quit  F6 stay");
+}
+
+// Scenario: status-line > Key names in the hints > Key in the status row
+#[test]
+fn the_interrupt_hint_names_the_last_key_of_its_list() {
+    let keymap = configured_in(&[("global", &[("app.interrupt", &["esc", "ctrl+g"])])]);
+    // The hint of a global action names its key from the global context.
+    let hint = keymap
+        .hint(Context::Global, "app.interrupt", "interrupt", |_| false)
+        .expect("a hint");
+    assert_eq!(hint.to_string(), "Ctrl+G interrupt");
+}
+
+// Requirement: status-line > Key names in the hints (a pair of actions)
+#[test]
+fn a_pair_of_actions_has_one_hint_with_its_two_keys() {
+    let keymap = configured_in(&[(
+        "viewer",
+        &[("view.previous_tool", &["["]), ("view.next_tool", &["]"])],
+    )]);
+    let hint = keymap
+        .pair_hint(
+            Context::Viewer,
+            ("view.previous_tool", "view.next_tool"),
+            "tool",
+            |_| false,
+        )
+        .expect("a hint");
+    assert_eq!(hint.to_string(), "[ ] tool");
+}

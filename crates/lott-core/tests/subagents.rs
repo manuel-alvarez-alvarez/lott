@@ -1305,7 +1305,11 @@ fn the_search_of_the_viewer_in_a_child_view_runs_on_the_items_of_the_child() {
 // Requirement "Transcript actions in a child view": the detail action. The spec has no scenario for it.
 #[test]
 fn the_detail_toggle_in_a_child_view_changes_the_detail_of_the_child_only() {
-    let mut state = compact();
+    let mut settings = Settings::default();
+    settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
+    settings.ui.animations = false;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
     child(&mut state, "c1", "Explore", ReportedState::Idle);
     for session in ["s1", "c1"] {
         state.update(update_of(
