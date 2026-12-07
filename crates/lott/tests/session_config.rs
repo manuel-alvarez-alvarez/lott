@@ -123,6 +123,19 @@ fn wait_for_text(terminal: &Terminal, text: &str) {
 
 fn quit(terminal: &mut Terminal) {
     terminal.press(QUIT);
+    // The last turn of a test can still run: then `lott` asks first.
+    let start = Instant::now();
+    while terminal.is_running() && start.elapsed() < Duration::from_secs(10) {
+        if terminal
+            .screen()
+            .contents()
+            .contains("Quit? Sessions that still work")
+        {
+            terminal.press(b"y");
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     terminal.wait_for_exit();
 }
 

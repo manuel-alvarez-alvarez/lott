@@ -109,6 +109,8 @@ pub struct Session {
     pub unread: bool,
     /// Whether this session is disconnected from the agent.
     pub disconnected: bool,
+    /// Whether the agent answered a request of this session with `-32002`.
+    pub lost: bool,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -296,6 +298,7 @@ impl Session {
             transcript: TranscriptView::default(),
             unread: false,
             disconnected: false,
+            lost: false,
         }
     }
 

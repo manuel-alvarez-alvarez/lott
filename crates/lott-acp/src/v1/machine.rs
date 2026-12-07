@@ -118,10 +118,17 @@ enum Pending {
     List,
     Authenticate,
     Logout,
-    /// A request of a live session whose result changes nothing.
-    OfSession(SessionId),
-    /// A request whose result changes nothing.
-    Other,
+    /// `session/close`. The session leaves at the result.
+    Close(SessionId),
+    /// `session/delete`.
+    Delete(SessionId),
+    /// `session/set_title`, with the title that `lott` sent. `live`: the
+    /// session was live when `lott` sent it.
+    Title {
+        session: SessionId,
+        title: String,
+        live: bool,
+    },
 }
 
 impl Pending {
@@ -133,13 +140,19 @@ impl Pending {
             | Pending::Steering { session, .. }
             | Pending::SetOption { session, .. }
             | Pending::SetMode { session, .. }
-            | Pending::OfSession(session) => Some(session),
+            | Pending::Title {
+                session,
+                live: true,
+                ..
+            } => Some(session),
             Pending::Initialize
             | Pending::Setup { .. }
             | Pending::List
             | Pending::Authenticate
             | Pending::Logout
-            | Pending::Other => None,
+            | Pending::Close(_)
+            | Pending::Delete(_)
+            | Pending::Title { live: false, .. } => None,
         }
     }
 }
@@ -150,6 +163,10 @@ struct Known {
     parent: Option<SessionId>,
     /// Updates are history until the `session/load` response.
     history: bool,
+    /// One or more updates of the history arrived.
+    replayed: bool,
+    /// A `session/close` request of the session is pending.
+    closing: bool,
     /// The ID of the pending `session/prompt` request.
     prompt: Option<u64>,
     steering: bool,
@@ -471,10 +488,13 @@ impl Machine {
 
     /// An update of a session. An update in the history has no time.
     fn update(&mut self, session: &SessionId, update: SessionUpdate) {
-        let history = self
-            .sessions
-            .get(session)
-            .is_some_and(|known| known.history);
+        let history = match self.sessions.get_mut(session) {
+            Some(known) if known.history => {
+                known.replayed = true;
+                true
+            }
+            _ => false,
+        };
         self.session_event(SessionEvent::Update {
             session: session.clone(),
             time: (!history).then(SystemTime::now),
@@ -525,6 +545,22 @@ impl Machine {
         if cancelled
             && matches!(&outcome, Err(error) if error.code == code(ErrorCode::REQUEST_CANCELLED))
         {
+            return (Some(method), None);
+        }
+        // The error -32002 to a request of a ready session: the agent lost it.
+        if let Err(error) = &outcome
+            && error.code == code(ErrorCode::RESOURCE_NOT_FOUND)
+            && !matches!(pending, Pending::Open(_))
+            && let Some(session) = pending.owner()
+            && self
+                .sessions
+                .get(session)
+                .is_some_and(|known| known.parent.is_none())
+        {
+            let id = session.clone();
+            self.cancel_waiting(|waiting| waiting.session.as_ref() == Some(&id));
+            self.forget(&id);
+            self.session_event(SessionEvent::Lost { id });
             return (Some(method), None);
         }
         let applied = match pending {
@@ -631,6 +667,20 @@ impl Machine {
                 }
                 true
             }
+            Pending::Close(session) => {
+                let gone = matches!(&outcome, Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND));
+                match outcome {
+                    Ok(_) => self.closed(&session),
+                    Err(_) if gone => self.closed(&session),
+                    Err(error) => {
+                        if let Some(known) = self.sessions.get_mut(&session) {
+                            known.closing = false;
+                        }
+                        self.failed_or_login(&error, command, retry);
+                    }
+                }
+                true
+            }
             Pending::Logout => {
                 match outcome {
                     Ok(_) => self.event(AgentEvent::LoggedOut),
@@ -641,9 +691,27 @@ impl Machine {
                 }
                 true
             }
-            Pending::OfSession(_) | Pending::Other => {
-                if let Err(error) = outcome {
-                    self.failed_or_login(&error, command, retry);
+            Pending::Delete(session) => {
+                match outcome {
+                    Ok(_) => self.event(AgentEvent::SessionDeleted(session)),
+                    Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND) => {
+                        self.event(AgentEvent::SessionDeleted(session));
+                    }
+                    Err(error) => self.failed_or_login(&error, command, retry),
+                }
+                true
+            }
+            Pending::Title { session, title, .. } => {
+                match outcome {
+                    Ok(result) => {
+                        let title = match result.get("title") {
+                            Some(Value::String(title)) => Some(title.clone()),
+                            Some(Value::Null) => None,
+                            _ => Some(title),
+                        };
+                        self.event(AgentEvent::TitleSet { session, title });
+                    }
+                    Err(error) => self.failed_or_login(&error, command, retry),
                 }
                 true
             }
@@ -839,20 +907,23 @@ impl Machine {
                 });
             }
             Err(error) => {
+                let replayed = self.sessions.get(session).is_some_and(|k| k.replayed);
                 let login = error.code == code(ErrorCode::AUTH_REQUIRED);
                 let not_found = error.code == code(ErrorCode::RESOURCE_NOT_FOUND);
                 let text = write::error_text(error.code, &error.message);
                 self.forget(session);
-                self.session_event(SessionEvent::Closed {
-                    id: session.clone(),
-                });
-                self.session_event(SessionEvent::OpenFailed {
-                    id: session.clone(),
-                    text,
-                    not_found,
-                    login,
-                });
-                self.failed_or_login(&error, command, retry);
+                let id = session.clone();
+                if replayed {
+                    self.session_event(SessionEvent::HistoryCut { id, text });
+                } else {
+                    self.session_event(SessionEvent::OpenFailed {
+                        id,
+                        text,
+                        not_found,
+                        login,
+                    });
+                }
+                self.login_need(&error, command, retry);
             }
         }
         true
@@ -1190,12 +1261,14 @@ impl Machine {
                 additional_directories,
             } => self.open(id, cwd, additional_directories, true, retry),
             ModelCommand::ForkSession {
+                local,
                 id,
                 cwd,
                 additional_directories,
             } => {
                 if self.abilities.fork_session {
                     let tracked = ModelCommand::ForkSession {
+                        local,
                         id: id.clone(),
                         cwd: cwd.clone(),
                         additional_directories: additional_directories.clone(),
@@ -1203,7 +1276,7 @@ impl Machine {
                     let params =
                         write::setup(&self.abilities, Some(&id.0), &cwd, &additional_directories);
                     let pending = Pending::Setup {
-                        local: None,
+                        local: Some(local),
                         cwd,
                         additional: additional_directories,
                     };
@@ -1218,7 +1291,7 @@ impl Machine {
                     self.request_tracked(
                         "session/delete",
                         params,
-                        Pending::Other,
+                        Pending::Delete(id),
                         Some(tracked),
                         retry,
                     );
@@ -1248,16 +1321,22 @@ impl Machine {
                 }
             }
             ModelCommand::SetTitle { session, title } => {
-                if self.abilities.rename_session && self.sessions.contains_key(&session) {
+                if self.abilities.rename_session {
                     let tracked = ModelCommand::SetTitle {
                         session: session.clone(),
                         title: title.clone(),
                     };
                     let params = json!({ "sessionId": session.0, "title": title });
+                    let live = self.sessions.contains_key(&session);
+                    let pending = Pending::Title {
+                        session,
+                        title,
+                        live,
+                    };
                     self.request_tracked(
                         "session/set_title",
                         params,
-                        Pending::OfSession(session),
+                        pending,
                         Some(tracked),
                         retry,
                     );
@@ -1415,31 +1494,49 @@ impl Machine {
             ..Known::default()
         };
         self.sessions.insert(id.clone(), known);
-        self.session_event(SessionEvent::Opened {
-            id: id.clone(),
+        self.session_event(SessionEvent::Loading {
+            id,
             cwd,
             additional_directories: additional,
         });
-        self.session_event(SessionEvent::LoadStarted { id });
     }
 
-    /// Cancel the waiting requests of the session and its child sessions,
-    /// send `session/close`, and forget the session.
+    /// Cancel the waiting requests of the session and its child sessions.
+    /// With the capability, send `session/close`: the session leaves at the
+    /// result. If not, cancel a busy turn and forget the session at once.
     fn close(&mut self, id: &SessionId, retry: bool) {
-        if !self.sessions.contains_key(id) {
+        let Some(known) = self.sessions.get(id) else {
+            return;
+        };
+        if known.closing {
             return;
         }
         let family = self.family(id);
         self.cancel_waiting(|waiting| waiting.session.as_ref().is_some_and(|s| family.contains(s)));
         if self.abilities.close_session {
+            if let Some(known) = self.sessions.get_mut(id) {
+                known.closing = true;
+            }
             let tracked = ModelCommand::CloseSession(id.clone());
             self.request_tracked(
                 "session/close",
                 json!({ "sessionId": id.0 }),
-                Pending::OfSession(id.clone()),
+                Pending::Close(id.clone()),
                 Some(tracked),
                 retry,
             );
+            return;
+        }
+        if self.busy(id) {
+            self.notify("session/cancel", json!({ "sessionId": id.0 }));
+        }
+        self.closed(id);
+    }
+
+    /// Forget the session and tell the model that it left.
+    fn closed(&mut self, id: &SessionId) {
+        if !self.sessions.contains_key(id) {
+            return;
         }
         self.forget(id);
         self.session_event(SessionEvent::Closed { id: id.clone() });

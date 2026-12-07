@@ -18,7 +18,9 @@ mod keymap;
 pub mod model;
 pub mod plans;
 pub mod safety;
+pub mod session_index;
 pub mod session_list;
+mod session_ops;
 pub mod settings;
 pub mod shell;
 mod start;
@@ -65,8 +67,10 @@ use model::{
 };
 pub use model::{FormValue, SessionMark};
 pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
+pub use session_index::{INDEX_LIMIT, SessionEntry, SessionIndex};
 use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
 pub use session_list::{SessionListRow, SessionListView, SessionScope};
+pub use session_ops::{EARLIER_HIDDEN, LOST_PLACEHOLDER};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
@@ -306,6 +310,18 @@ pub struct State {
     post_login_action: Option<ModelCommand>,
     /// Last login-hold state synchronized to the agent adapter via [`ModelCommand::SetLoginHold`].
     login_hold_sent: bool,
+    /// The additional directories of the run (`--add-dir`).
+    additional_dirs: Vec<PathBuf>,
+    /// The note about the additional directories is written.
+    directories_noted: bool,
+    /// The local session index.
+    session_index: SessionIndex,
+    /// The stored sessions that `lott` opens.
+    opening: HashMap<SessionId, session_ops::Opening>,
+    /// The open confirmation of `sessions`.
+    confirmation: Option<session_ops::Confirmation>,
+    /// The open input of `session.rename`.
+    rename: Option<session_ops::RenameInput>,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -656,6 +672,7 @@ impl State {
                             self.queue_overlay.filter.push(text);
                             self.queue_overlay.selected = 0;
                         }
+                        Focus::Dialog(Dialog::Rename) => self.rename_insert(&text.to_string()),
                         Focus::Overlay(Overlay::SessionList) => {
                             self.session_list.filter.push(text);
                             self.session_list.selected = 0;
@@ -719,7 +736,9 @@ impl State {
                 }
             },
             Event::Paste(text) => {
-                if self.focus() == Focus::Overlay(Overlay::ProtocolLog)
+                if self.focus() == Focus::Dialog(Dialog::Rename) {
+                    self.rename_insert(&text);
+                } else if self.focus() == Focus::Overlay(Overlay::ProtocolLog)
                     && self.protocol_log.is_searching()
                 {
                     for ch in text.chars().filter(|c| !matches!(c, '\n' | '\r')) {
@@ -827,18 +846,46 @@ impl State {
             AgentEvent::Session(SessionEvent::SetupFailed { local, text, login }) => {
                 self.setup_failed(local, &text, login);
             }
-            AgentEvent::Session(SessionEvent::Closed { id }) => {
-                self.kill_session_commands(&id);
-                self.pending_options.remove(&id);
-                self.pending_defaults.remove(&id);
-                if self.child_view.as_ref() == Some(&id) {
-                    self.child_view = None;
+            AgentEvent::Session(SessionEvent::Closed { id }) => self.session_left(id),
+            AgentEvent::Session(event @ SessionEvent::HistoryCut { .. }) => {
+                let SessionEvent::HistoryCut { id, text } = &event else {
+                    return;
+                };
+                self.opening.remove(id);
+                let text = text.clone();
+                self.sessions
+                    .apply(event, self.clock(), &self.settings.transcript);
+                self.history_cut(&text);
+            }
+            AgentEvent::Session(event @ SessionEvent::Loading { .. }) => {
+                let SessionEvent::Loading {
+                    id,
+                    cwd,
+                    additional_directories,
+                } = &event
+                else {
+                    return;
+                };
+                let id = id.clone();
+                if !self.opening.contains_key(&id) {
+                    // `lott` did not open the session from the list: it takes
+                    // the place of the starting session, as an opened one.
+                    let opened = SessionEvent::Opened {
+                        id: id.clone(),
+                        cwd: cwd.clone(),
+                        additional_directories: additional_directories.clone(),
+                    };
+                    self.agent(AgentEvent::Session(opened));
+                    self.agent(AgentEvent::Session(SessionEvent::LoadStarted { id }));
+                    return;
                 }
-                self.sessions.apply(
-                    SessionEvent::Closed { id },
-                    self.clock(),
-                    &self.settings.transcript,
-                );
+                let had_live = self.visible().is_some();
+                self.sessions
+                    .apply(event, self.clock(), &self.settings.transcript);
+                self.loading(&id);
+                if !had_live && let Some(session) = self.sessions.visible_mut() {
+                    session.draft = std::mem::take(&mut self.draft);
+                }
             }
             AgentEvent::Session(SessionEvent::Update {
                 session,
@@ -877,11 +924,14 @@ impl State {
                 not_found,
                 login,
             }) => {
-                if self
+                if !self
                     .reopening
                     .as_ref()
                     .is_some_and(|r| r.id.as_ref() == Some(&id))
                 {
+                    self.open_failed(id, &text, not_found);
+                } else {
+                    self.session_left(id.clone());
                     let reopening = self.reopening.take().expect("checked above");
                     if !login {
                         let note_text = if not_found {
@@ -924,6 +974,17 @@ impl State {
                     SessionEvent::Opened { id, .. }
                     | SessionEvent::Started { id, .. }
                     | SessionEvent::Loaded { id } => Some(id.clone()),
+                    _ => None,
+                };
+                if let SessionEvent::Loaded { id } = &event {
+                    self.opening.remove(id);
+                }
+                let titled = match &event {
+                    SessionEvent::Update {
+                        session,
+                        update: SessionUpdate::Info { title, .. },
+                        ..
+                    } if !matches!(title, model::Field::Keep) => Some(session.clone()),
                     _ => None,
                 };
                 let turn_end = match &event {
@@ -991,7 +1052,11 @@ impl State {
                     }
                 }
                 if let Some(id) = started_id {
+                    self.index_session(&id);
                     self.start_session_defaults(&id);
+                }
+                if let Some(id) = titled {
+                    self.index_session(&id);
                 }
                 if let Some(id) = ready {
                     self.drain_ready_queue(id);
@@ -1065,7 +1130,12 @@ impl State {
             AgentEvent::LogoutFailed(text) => {
                 self.say(safe_text(&text));
             }
-            AgentEvent::Error(text) => self.error = Some(text),
+            AgentEvent::Error(text) => {
+                self.say(text.clone());
+                self.error = Some(text);
+            }
+            AgentEvent::SessionDeleted(id) => self.session_deleted(&id),
+            AgentEvent::TitleSet { session, title } => self.title_set(&session, title),
             AgentEvent::Message(text) => {
                 self.say(text.clone());
                 self.message = Some(text);
@@ -1106,6 +1176,7 @@ impl State {
                 self.reopening = None;
                 self.post_login_action = None;
                 self.note_failure(&failure.kind);
+                self.cut_loading_sessions();
                 self.sessions.disconnect_all();
                 self.connection.update(AgentEvent::Failed(failure));
             }
@@ -1127,6 +1198,7 @@ impl State {
                     // A session that is live already needs no first session.
                     self.start_session();
                 }
+                self.note_additional_directories();
             }
         }
     }
@@ -1187,7 +1259,7 @@ impl State {
         if !matches!(self.connection, Connection::Connected { .. }) {
             return;
         }
-        let _ = self.start_session_for(self.directory.clone(), Vec::new());
+        let _ = self.start_session_for(self.directory.clone(), self.additional_dirs.clone());
     }
 
     fn start_session_for(&mut self, cwd: PathBuf, additional_directories: Vec<PathBuf>) -> LocalId {
@@ -1335,6 +1407,9 @@ impl State {
             }
             "session.rename" if !self.abilities.rename_session => {
                 Some("The agent cannot rename a session")
+            }
+            "session.delete" if !self.abilities.delete_session => {
+                Some("The agent cannot delete a session")
             }
             "session.mode"
             | "session.mode_cycle"
@@ -2214,19 +2289,20 @@ impl State {
     /// slash name.
     fn run_with(&mut self, action: &'static Action, argument: &str, now: Instant) {
         let armed = self.quit_armed.take();
+        if self.focus() == Focus::Dialog(Dialog::Rename) && self.run_rename(action.id) {
+            return;
+        }
         if let Some(reason) = self.unavailable(action) {
             self.say(reason.to_owned());
             return;
         }
         match action.id {
-            "session.rename" if !argument.is_empty() => {
-                if let Some(session) = self.sessions.visible() {
-                    self.commands.push(ModelCommand::SetTitle {
-                        session: session.id.clone(),
-                        title: safe_text(argument),
-                    });
-                }
-            }
+            "session.close" => self.close_action(),
+            "session.fork" => self.fork_action(),
+            "session.rename" => self.rename_action(argument),
+            "session.delete" => self.delete_action(),
+            "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Confirm) => self.confirm_yes(),
+            "confirm.no" if self.focus() == Focus::Dialog(Dialog::Confirm) => self.confirm_no(),
             "session.config" => {
                 self.config_list = ConfigListState::default();
                 self.views.open_overlay(Overlay::ConfigList);
@@ -2513,7 +2589,7 @@ impl State {
             self.say(NO_SESSION.to_owned());
             return;
         };
-        if matches!(self.connection, Connection::Failed(_)) {
+        if matches!(self.connection, Connection::Failed(_)) || session.disconnected {
             self.say(DISCONNECTED.to_owned());
             return;
         }
@@ -2834,6 +2910,7 @@ impl State {
     /// after a send-now interrupt, and pause a non-empty queue on each other end.
     /// If a steering reply is still pending, defer this decision until it arrives.
     fn after_turn_end(&mut self, id: SessionId, stop_reason: Option<StopReason>) {
+        self.index_session(&id);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -3825,6 +3902,9 @@ impl State {
                 .then(|| SHELL_PLACEHOLDER.to_owned());
         }
         self.composer().is_empty().then(|| match &self.connection {
+            Connection::Connected { .. } if self.visible().is_some_and(|s| s.lost) => {
+                LOST_PLACEHOLDER.to_owned()
+            }
             Connection::Connected { .. } => self
                 .suggestion()
                 .unwrap_or_else(|| composer::placeholder(&self.connection)),
@@ -4888,6 +4968,7 @@ impl State {
 
     fn open_session_list(&mut self) {
         self.session_list.reset();
+        self.stored_from_index();
         self.views.open_overlay(Overlay::SessionList);
         if matches!(self.connection, Connection::Connected { .. }) && self.abilities.list_sessions {
             self.send_session_list_request(None);
@@ -4964,10 +5045,17 @@ impl State {
                 self.session_list.selected = last;
                 self.maybe_load_next_session_page();
             }
-            "list.cancel" => self.close_overlay(),
+            "list.cancel" => {
+                self.close_overlay();
+                // With no live session, the list makes a new one.
+                if self.sessions.live().next().is_none() {
+                    self.start_session();
+                }
+            }
             "sessions.scope" => {
                 self.session_list.scope = self.session_list.scope.toggle();
                 self.session_list.clear_stored();
+                self.stored_from_index();
                 if matches!(self.connection, Connection::Connected { .. })
                     && self.abilities.list_sessions
                 {
@@ -4987,11 +5075,19 @@ impl State {
                         self.send_session_list_request(err.cursor);
                     }
                 }
+                Some(SessionListRow::Stored { id, .. }) => {
+                    let stored = self
+                        .session_list
+                        .stored
+                        .iter()
+                        .find(|stored| stored.id == *id)
+                        .cloned();
+                    if let Some(stored) = stored {
+                        self.open_stored(stored);
+                    }
+                }
                 Some(
-                    SessionListRow::Stored { .. }
-                    | SessionListRow::Loading
-                    | SessionListRow::Disconnected
-                    | SessionListRow::Empty,
+                    SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty,
                 )
                 | None => {}
             },

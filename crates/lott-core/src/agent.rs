@@ -76,12 +76,18 @@ pub enum ModelCommand {
     },
     /// Make a session with a copy of the conversation of a session.
     ForkSession {
+        /// The local ID of the starting session of the fork.
+        local: LocalId,
         id: SessionId,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },
     /// Close a live session. Its waiting requests get a cancel first.
+    ///
+    /// When the agent can close sessions, the session leaves at the result.
+    /// If not, the adapter cancels a busy turn and drops the session at once.
     CloseSession(SessionId),
+    /// Delete a stored session.
     DeleteSession(SessionId),
     /// Ask for the stored sessions.
     ListSessions {
@@ -269,6 +275,13 @@ pub enum AgentEvent {
     },
     /// A `session/list` request failed. The text is for the user.
     SessionListFailed(String),
+    /// The agent deleted the stored session, or no longer has it.
+    SessionDeleted(SessionId),
+    /// The agent set the title of a session, live or stored.
+    TitleSet {
+        session: SessionId,
+        title: Option<String>,
+    },
     /// One bounded protocol log entry for the in-memory log.
     LogEntry(Box<LogEntry>),
     /// One line of standard error from the agent.

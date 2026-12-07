@@ -67,6 +67,10 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     let room = regions.live.height;
 
     match state.visible() {
+        // The replay of a loading session shows at its response.
+        Some(session) if session.is_loading() => {
+            frame.render_widget(Paragraph::new("Loading session"), regions.transcript);
+        }
         Some(session) if !session.is_starting() => {
             draw_transcript(state, regions.transcript, frame, now);
         }
@@ -151,8 +155,9 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
                 }
             }
         }
-    } else if let Some(dialog) = state.views().dialog() {
-        // A dialog waits under an open overlay.
+    }
+    // A dialog waits under an open overlay, unless the user opened it there.
+    if let Focus::Dialog(dialog) = state.focus() {
         if dialog == Dialog::LoginCommand {
             draw_login_confirm(state, regions, frame);
         } else {
@@ -183,6 +188,14 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
                     .block(block),
                 area,
             );
+            if dialog == Dialog::Rename
+                && let Some(draft) = state.rename_input()
+            {
+                let before = draft.text().get(..draft.cursor()).unwrap_or_default();
+                let room = usize::from(area.width.saturating_sub(3));
+                let col = u16::try_from(display_width(before).min(room)).unwrap_or(0);
+                frame.set_cursor_position(Position::new(area.x + 1 + col, area.y + 1));
+            }
         }
     }
     if let Some(list) = state.slash_list() {
@@ -1157,6 +1170,22 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
             lines.push(Line::from("Enter: start  Esc: back").dim());
             ("Registry agent", lines)
         }
+        Dialog::Confirm => (
+            "Confirm",
+            vec![
+                Line::from(state.confirmation_text().unwrap_or_default().to_owned()),
+                Line::from("y: yes · n: no").dim(),
+            ],
+        ),
+        Dialog::Rename => (
+            "Title",
+            vec![Line::from(
+                state
+                    .rename_input()
+                    .map(|draft| draft.text().to_owned())
+                    .unwrap_or_default(),
+            )],
+        ),
         Dialog::Quit { working } => (
             "Quit",
             vec![

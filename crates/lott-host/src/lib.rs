@@ -17,6 +17,7 @@ mod log;
 mod parse;
 mod registry;
 mod registry_index;
+mod sessions;
 mod shell;
 
 pub use catalog::{program_identity, resolve_program};
@@ -40,8 +41,9 @@ pub use index::{
 pub use install::{Cancel, Limits};
 pub use registry::{Catalog, read_consents};
 pub use registry_index::{Platform, normalize_cmd, parse_entries, platform_key};
+pub use sessions::{read_session_index, write_session_index};
 
-use lott_core::{EditorOutcome, HistoryEntry, HostPort};
+use lott_core::{EditorOutcome, HistoryEntry, HostPort, SessionEntry, SessionIndex};
 
 /// The host work of the user interface: the external editor and the history
 /// file.
@@ -65,6 +67,14 @@ impl Host {
     pub fn read_history(&self) -> Vec<HistoryEntry> {
         self.dirs.as_ref().map(read_history).unwrap_or_default()
     }
+
+    /// The local session index of the state file `sessions.json`.
+    pub fn read_session_index(&self) -> SessionIndex {
+        self.dirs
+            .as_ref()
+            .map(read_session_index)
+            .unwrap_or_default()
+    }
 }
 
 impl HostPort for Host {
@@ -81,6 +91,13 @@ impl HostPort for Host {
         if let Some(dirs) = &self.dirs {
             // A history that cannot be written is not a reason to stop.
             let _ = write_history(dirs, entries);
+        }
+    }
+
+    fn save_session_index(&self, entries: &[SessionEntry]) {
+        if let Some(dirs) = &self.dirs {
+            // An index that cannot be written is not a reason to stop.
+            let _ = write_session_index(dirs, entries);
         }
     }
 }

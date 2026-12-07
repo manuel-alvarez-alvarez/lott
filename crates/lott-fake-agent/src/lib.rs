@@ -346,6 +346,27 @@ impl Script {
         self.then(Step::WaitForFile { path: path.into() })
     }
 
+    /// Read one `session/load` or `session/resume` request, save it when
+    /// given, and answer it with an empty result.
+    #[must_use]
+    pub fn open_session(self, save: Option<PathBuf>) -> Self {
+        self.read_and_respond(save, json!({}))
+    }
+
+    /// Read one `session/fork` request, save it when given, and answer it
+    /// with the session `session_id`.
+    #[must_use]
+    pub fn fork_session(self, session_id: &str, save: Option<PathBuf>) -> Self {
+        self.read_and_respond(save, json!({ "sessionId": session_id }))
+    }
+
+    /// Read one `session/set_title` request, save it when given, and answer
+    /// it with `title`.
+    #[must_use]
+    pub fn set_title(self, title: &str, save: Option<PathBuf>) -> Self {
+        self.read_and_respond(save, json!({ "title": title }))
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -591,6 +612,41 @@ pub fn agent_message_chunk(session: &str, text: &str) -> String {
             "content": { "type": "text", "text": text },
         }),
     )
+}
+
+/// A `user_message_chunk` notification for `session`, as one line.
+pub fn user_message_chunk(session: &str, text: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": text },
+        }),
+    )
+}
+
+/// A `tool_call` notification for `session` with the ID `id` and `status`,
+/// as one line.
+pub fn tool_call(session: &str, id: &str, title: &str, status: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": title,
+            "status": status,
+        }),
+    )
+}
+
+/// The agent capabilities of the session methods: `loadSession` and an
+/// empty object for each key of `sessionCapabilities`, such as `close`.
+pub fn session_capabilities(load: bool, keys: &[&str]) -> Value {
+    let keys: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|key| ((*key).to_owned(), json!({})))
+        .collect();
+    json!({ "loadSession": load, "sessionCapabilities": keys })
 }
 
 /// A `session_info_update` notification for `session`, as one line.

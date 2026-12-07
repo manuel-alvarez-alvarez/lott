@@ -13,7 +13,7 @@ use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
     CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, HistoryEntry, HostPort, IndexEvent,
     IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome, RegistryStatus,
-    Settings, ShellEvent, State, StatusContext, WireTap,
+    SessionEntry, Settings, ShellEvent, State, StatusContext, WireTap,
 };
 use lott_host::{
     Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, ShellRunner, build_file_index,
@@ -45,6 +45,10 @@ impl HostPort for ProcessHost {
 
     fn save_history(&self, entries: &[HistoryEntry]) {
         self.host.save_history(entries);
+    }
+
+    fn save_session_index(&self, entries: &[SessionEntry]) {
+        self.host.save_session_index(entries);
     }
 }
 
@@ -284,6 +288,7 @@ fn main() -> ExitCode {
         state.note_log_file_fault(fault);
     }
     state.set_directory(cwd);
+    state.set_additional_directories(command_line.add_dirs.clone());
     state.set_home(home);
     if let Some(cmd) = &command {
         state.set_agent_command(cmd.clone());
@@ -310,6 +315,7 @@ fn main() -> ExitCode {
     // 6. Take the terminal and run the UI.
     let host = Host::new(&env);
     state.load_history(host.read_history());
+    state.load_session_index(host.read_session_index());
     let acp = lott_acp::Acp::with_tap(Arc::new(log_file.clone()) as Arc<dyn WireTap>);
     let mut process_host = ProcessHost {
         host,

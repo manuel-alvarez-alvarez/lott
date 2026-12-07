@@ -283,3 +283,124 @@ fn session_list_uses_ascii_marks_when_ui_ascii_is_on() {
     let screen = screen_sized_at(&state, 60, 12, now);
     assert!(screen.contains("* New session"), "{screen}");
 }
+
+mod operations {
+    use std::path::PathBuf;
+
+    use lott_core::model::{ContentBlock, MessageKind, SessionEvent, SessionUpdate};
+    use lott_core::{
+        Abilities, AgentEvent, Event, Key, ModelCommand, State, StoredSession, action,
+    };
+
+    use super::{screen_text, session};
+
+    fn press(state: &mut State, name: &str) {
+        state.update(Event::Key(Key::parse(name).expect("a key name")));
+    }
+
+    /// A connected agent that can load and list, with the ready session `s1`.
+    fn ready() -> State {
+        let mut state = State::default();
+        state.set_directory(PathBuf::from("/work/app"));
+        state.update(Event::Agent(AgentEvent::Abilities {
+            abilities: Abilities {
+                list_sessions: true,
+                load_session: true,
+                delete_session: true,
+                rename_session: true,
+                ..Abilities::default()
+            },
+            auth_methods: Vec::new(),
+        }));
+        state.update(Event::Agent(AgentEvent::Connected {
+            name: "Fake Agent".into(),
+        }));
+        state.update(session(SessionEvent::Opened {
+            id: "s1".into(),
+            cwd: PathBuf::from("/work/app"),
+            additional_directories: Vec::new(),
+        }));
+        state.take_commands();
+        state
+    }
+
+    /// The session list with the stored session `s9` selected.
+    fn stored_selected() -> State {
+        let mut state = ready();
+        press(&mut state, "f2");
+        state.update(Event::Agent(AgentEvent::SessionList {
+            sessions: vec![StoredSession {
+                id: "s9".into(),
+                cwd: PathBuf::from("/work/other"),
+                title: Some("Old work".into()),
+                updated_at: None,
+            }],
+            next_cursor: None,
+        }));
+        press(&mut state, "down");
+        state.take_commands();
+        state
+    }
+
+    // Scenario: sessions > Loading session > Replay is pending
+    #[test]
+    fn a_pending_replay_shows_loading_session() {
+        let mut state = stored_selected();
+        press(&mut state, "enter");
+        let commands = state.take_commands();
+        assert!(
+            matches!(&commands[..], [ModelCommand::OpenSession { id, .. }] if id.0 == "s9"),
+            "{commands:?}"
+        );
+        // The adapter tells that the open request is out, then the replay comes.
+        state.update(session(SessionEvent::Loading {
+            id: "s9".into(),
+            cwd: PathBuf::from("/work/other"),
+            additional_directories: Vec::new(),
+        }));
+        state.update(session(SessionEvent::Update {
+            session: "s9".into(),
+            time: None,
+            update: SessionUpdate::MessageChunk {
+                kind: MessageKind::User,
+                id: None,
+                block: ContentBlock::Text("hi".into()),
+            },
+        }));
+
+        let screen = screen_text(&state);
+
+        assert!(screen.contains("Loading session"), "{screen}");
+        assert!(!screen.contains("hi"), "{screen}");
+
+        state.update(session(SessionEvent::Loaded { id: "s9".into() }));
+        let screen = screen_text(&state);
+        assert!(!screen.contains("Loading session"), "{screen}");
+        assert!(screen.contains("hi"), "{screen}");
+    }
+
+    #[test]
+    fn the_delete_confirmation_shows_over_the_session_list() {
+        let mut state = stored_selected();
+        press(&mut state, "delete");
+
+        let screen = screen_text(&state);
+
+        assert!(screen.contains("Delete this session for ever?"), "{screen}");
+        assert!(screen.contains("y: yes · n: no"), "{screen}");
+    }
+
+    #[test]
+    fn the_rename_input_shows_its_label_and_text() {
+        let mut state = ready();
+        state.update(Event::Run(action::action("session.rename").unwrap()));
+        for c in "Port".chars() {
+            press(&mut state, &c.to_string().to_lowercase());
+        }
+
+        let screen = screen_text(&state);
+
+        assert!(screen.contains("Title"), "{screen}");
+        assert!(screen.contains("port"), "{screen}");
+    }
+}

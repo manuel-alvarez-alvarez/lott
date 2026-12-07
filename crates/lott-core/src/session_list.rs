@@ -161,7 +161,7 @@ pub fn session_title(session: &Session, options: DisplayOptions) -> String {
     "New session".to_owned()
 }
 
-fn first_user_message_line(session: &Session) -> Option<String> {
+pub(crate) fn first_user_message_line(session: &Session) -> Option<String> {
     let message = session
         .timeline
         .items()

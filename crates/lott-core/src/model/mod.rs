@@ -18,6 +18,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+/// The note at the end of a replay that an error or an exit cut.
+pub const HISTORY_CUT: &str = "The history is not complete";
+
+/// The note of a session after the error `-32002` to one of its requests.
+pub const LOST_NOTE: &str = "The agent no longer has this session";
+
 pub use content::{
     CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId,
     ResourceBody, SessionId, TerminalId, ToolCallId, timeline_prompt_content,
@@ -81,8 +87,25 @@ pub enum SessionEvent {
     },
     /// A session and its child sessions are no longer live.
     Closed { id: SessionId },
+    /// The agent answered a request of a ready session with the error
+    /// `-32002`. The session is disconnected.
+    Lost { id: SessionId },
+    /// The open request of a session failed after one or more updates of
+    /// the replay. The session stays live with a history that is not complete.
+    HistoryCut {
+        id: SessionId,
+        /// The error for the user.
+        text: String,
+    },
     /// A session started loading/replaying its history (`session/load` or `session/resume`).
     LoadStarted { id: SessionId },
+    /// `lott` sent the open request of a stored session. The session is a
+    /// live loading session at once. It takes the place of no starting session.
+    Loading {
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
     /// The setup/load response arrived: the session finished loading and follows its end.
     Loaded { id: SessionId },
     /// An update of a session.
@@ -494,6 +517,34 @@ impl Sessions {
             }
             SessionEvent::Ready { .. } | SessionEvent::OpenFailed { .. } => {}
             SessionEvent::Closed { id } => self.close(&id),
+            SessionEvent::HistoryCut { id, .. } => self.cut_history(&id),
+            SessionEvent::Lost { id } => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.disconnect();
+                    session.lost = true;
+                    session.timeline.push(Item::Note(Note {
+                        kind: NoteKind::Error,
+                        text: LOST_NOTE.to_owned(),
+                    }));
+                }
+            }
+            SessionEvent::Loading {
+                id,
+                cwd,
+                additional_directories,
+            } => {
+                self.open(
+                    None,
+                    id.clone(),
+                    cwd,
+                    additional_directories,
+                    Vec::new(),
+                    transcript_defaults,
+                );
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.setup = Setup::Loading;
+                }
+            }
             SessionEvent::LoadStarted { id } => {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     session.setup = Setup::Loading;
@@ -540,12 +591,11 @@ impl Sessions {
                 session.queue_drafts = starting.queue_drafts;
                 session.queue_paused = starting.queue_paused;
                 session.transcript = starting.transcript;
-                // The `!` commands that started during the setup stay.
+                // The `!` commands that started during the setup stay, and
+                // so does the copy of the timeline of a fork.
                 session.shell_chips = starting.shell_chips;
                 for item in starting.timeline.items() {
-                    if let Item::ShellCommand(_) = item {
-                        session.timeline.push(item.clone());
-                    }
+                    session.timeline.push(item.clone());
                 }
                 let old = Place::Starting(local);
                 if known {
@@ -575,7 +625,8 @@ impl Sessions {
         self.sessions.insert(id, session);
     }
 
-    /// Remove a session and each session below it.
+    /// Remove a session and each session below it. When it was the visible
+    /// session, the live session before it shows, or else the next one.
     fn close(&mut self, id: &SessionId) {
         let children: Vec<SessionId> = self.children(id).map(|child| child.id.clone()).collect();
         for child in &children {
@@ -583,11 +634,69 @@ impl Sessions {
         }
         self.sessions.remove(id);
         let place = Place::Ready(id.clone());
+        let was_visible = self.visible_place() == Some(&place);
+        let index = self.live.iter().position(|live| *live == place);
         self.live.retain(|live| *live != place);
-        if self.visible.as_ref() == Some(&place) {
-            self.visible = None;
+        if was_visible {
+            self.visible = index.and_then(|index| {
+                let before = index.checked_sub(1).and_then(|i| self.live.get(i));
+                before.or_else(|| self.live.get(index)).cloned()
+            });
             self.clear_visible_unread();
         }
+    }
+
+    /// The open request failed in the replay: the session stays live, as a
+    /// disconnected session whose timeline ends with a note.
+    fn cut_history(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.setup = Setup::Ready;
+        session.disconnect();
+        session.timeline.push(Item::Note(Note {
+            kind: NoteKind::Warning,
+            text: HISTORY_CUT.to_owned(),
+        }));
+        session.transcript.follow();
+    }
+
+    /// Each loading session: the agent is gone in its replay.
+    pub(crate) fn loading_ids(&self) -> Vec<SessionId> {
+        self.live
+            .iter()
+            .filter_map(|place| match place {
+                Place::Ready(id) => self.sessions.get(id).filter(|s| s.is_loading()),
+                Place::Starting(_) => None,
+            })
+            .map(|session| session.id.clone())
+            .collect()
+    }
+
+    /// Make the ready session `id` the visible one.
+    pub(crate) fn show(&mut self, id: &SessionId) -> bool {
+        self.select_place(Place::Ready(id.clone()))
+    }
+
+    /// The place of the session that the main screen shows.
+    pub(crate) fn visible_at(&self) -> Option<Place> {
+        self.visible_place().cloned()
+    }
+
+    /// The starting session `local`, for mutation by [`crate::State`].
+    pub(crate) fn starting_mut(&mut self, local: LocalId) -> Option<&mut Session> {
+        self.starting.get_mut(&local)
+    }
+
+    /// The live session at `place`.
+    pub(crate) fn at_place(&self, place: &Place) -> Option<&Session> {
+        self.at(place)
+    }
+
+    /// Drop the live session `id` with no request: a disconnected session,
+    /// or a close without the capability.
+    pub(crate) fn drop_session(&mut self, id: &SessionId) {
+        self.close(id);
     }
 
     fn update(

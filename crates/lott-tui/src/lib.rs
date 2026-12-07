@@ -477,6 +477,9 @@ fn drive(
         if state.take_history_dirty() {
             host.save_history(state.history().entries());
         }
+        if state.take_session_index_dirty() {
+            host.save_session_index(state.session_index().entries());
+        }
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }

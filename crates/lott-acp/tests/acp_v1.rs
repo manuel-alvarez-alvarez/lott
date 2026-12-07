@@ -617,6 +617,7 @@ fn no_method_is_sent_without_its_gate() {
         },
         ModelCommand::DeleteSession(s1()),
         ModelCommand::ForkSession {
+            local: LocalId(1),
             id: s1(),
             cwd: place().0,
             additional_directories: place().1,
@@ -673,6 +674,7 @@ fn no_session_load_without_the_capability() {
 fn session_fork_with_the_capability() {
     let mut harness = Harness::session(json!({ "sessionCapabilities": { "fork": {} } }));
     harness.command(ModelCommand::ForkSession {
+        local: LocalId(1),
         id: "s1".into(),
         cwd: CWD.into(),
         additional_directories: Vec::new(),
@@ -901,10 +903,12 @@ fn a_null_load_result_makes_a_live_session() {
     });
     let id = harness.id_of("session/load");
     harness.respond(id, Value::Null);
+    // The first `session/new` of the run is still unanswered.
     let live: Vec<_> = harness
         .state
         .sessions()
         .live()
+        .filter(|s| !s.is_starting())
         .map(|s| s.id.0.clone())
         .collect();
     assert_eq!(live, ["s1"]);
@@ -3287,9 +3291,12 @@ fn a_cancelled_login_shows_no_error() {
 
 /// The display text of an error response to a request of `lott`.
 fn error_text(error: Value) -> Option<String> {
-    let mut harness = Harness::session(json!({ "sessionCapabilities": { "delete": {} } }));
-    harness.command(ModelCommand::DeleteSession("s9".into()));
-    let id = harness.id_of("session/delete");
+    let mut harness = Harness::session(json!({ "sessionCapabilities": { "title": {} } }));
+    harness.command(ModelCommand::SetTitle {
+        session: "s9".into(),
+        title: "T".into(),
+    });
+    let id = harness.id_of("session/set_title");
     harness.line(&json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string());
     harness.state.error().map(str::to_owned)
 }
@@ -3459,7 +3466,6 @@ fn each_session_response_after_a_close_changes_no_state() {
             json!({ "sessionId": "s1", "modes": two_modes() }),
         ),
         ("session/set_title", json!({ "sessionId": "s1" })),
-        ("session/close", json!({ "sessionId": "s1" })),
     ];
     for (method, setup) in setups {
         for success in [true, false] {
@@ -3469,6 +3475,9 @@ fn each_session_response_after_a_close_changes_no_state() {
                 harness.command(command);
             }
             harness.command(ModelCommand::CloseSession("s1".into()));
+            // The session leaves at the result of `session/close`.
+            let close = harness.id_of("session/close");
+            harness.respond(close, json!({}));
             let id = harness.id_of(method);
             let events = harness.events.len();
             let response = if success {

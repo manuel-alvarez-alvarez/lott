@@ -36,11 +36,21 @@ pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     output: Arc<Mutex<Vec<u8>>>,
     modes_before_start: String,
+    // The state directory of a test that names none, so that no test
+    // writes the state files of the user.
+    _state: Option<tempfile::TempDir>,
 }
 
 impl Terminal {
     /// Start `command` as the owner of a new terminal of 100x30.
-    pub fn start(command: CommandBuilder) -> Self {
+    pub fn start(mut command: CommandBuilder) -> Self {
+        // A test that sets its own home or state directory keeps it.
+        let inherited = |name: &str| command.get_env(name) == std::env::var_os(name).as_deref();
+        let state = (inherited("HOME") && inherited("XDG_STATE_HOME")).then(|| {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            command.env("XDG_STATE_HOME", dir.path());
+            dir
+        });
         let pty = open_pty();
         let modes_before_start = modes(pty.master.as_ref());
         let mut reader = pty.master.try_clone_reader().expect("the reader opens");
@@ -71,6 +81,7 @@ impl Terminal {
             child,
             output,
             modes_before_start,
+            _state: state,
         }
     }
 

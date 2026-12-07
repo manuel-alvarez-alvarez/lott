@@ -33,4 +33,7 @@ pub trait HostPort {
 
     /// Write the history to its file.
     fn save_history(&self, entries: &[HistoryEntry]);
+
+    /// Write the local session index to its file.
+    fn save_session_index(&self, entries: &[crate::SessionEntry]);
 }

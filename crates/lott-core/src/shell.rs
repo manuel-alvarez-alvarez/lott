@@ -88,6 +88,10 @@ pub enum Dialog {
     LoginCommand,
     /// The confirmation of `agent.logout`.
     Logout,
+    /// A confirmation of `sessions`: a close or a delete. The state holds its text.
+    Confirm,
+    /// The one-line input of `session.rename`. The state holds its text.
+    Rename,
 }
 
 impl Dialog {
@@ -98,8 +102,17 @@ impl Dialog {
             | Dialog::Restart { .. }
             | Dialog::Consent
             | Dialog::LoginCommand
-            | Dialog::Logout => Context::Confirm,
+            | Dialog::Logout
+            | Dialog::Confirm => Context::Confirm,
+            // The input has the `edit` actions of the composer.
+            Dialog::Rename => Context::Composer,
         }
+    }
+
+    /// The user opened the dialog from the view under it. It takes the
+    /// focus also over an open overlay.
+    pub fn is_on_top(self) -> bool {
+        matches!(self, Dialog::Confirm | Dialog::Rename)
     }
 }
 
@@ -147,6 +160,7 @@ impl Views {
     /// The view that has the focus.
     pub fn focus(&self) -> Focus {
         match (self.overlay, self.dialog()) {
+            (_, Some(dialog)) if dialog.is_on_top() => Focus::Dialog(dialog),
             (Some(overlay), _) => Focus::Overlay(overlay),
             (None, Some(dialog)) => Focus::Dialog(dialog),
             (None, None) => Focus::Composer,
@@ -187,6 +201,9 @@ impl Views {
     /// Close the view that has the focus. Return `false` when only the
     /// composer is open.
     pub(crate) fn close_focus(&mut self) -> bool {
+        if self.dialog().is_some_and(Dialog::is_on_top) {
+            return self.dialogs.pop().is_some();
+        }
         if self.overlay.take().is_some() {
             return true;
         }

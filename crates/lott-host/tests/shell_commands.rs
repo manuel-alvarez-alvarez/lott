@@ -57,8 +57,18 @@ fn finish(rx: &Receiver<ShellEvent>) -> Result<Finished, String> {
 }
 
 fn run(runner: &ShellRunner, command: &str, directory: &Path) -> Finished {
-    let rx = start(runner, 1, command, directory);
-    finish(&rx).expect("the command ends")
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let rx = start(runner, 1, command, directory);
+        match finish(&rx) {
+            // A test that just wrote a shell script can race the fork of a
+            // parallel test, which holds the script open for a moment.
+            Err(error) if error.contains("os error 26") && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            outcome => return outcome.expect("the command ends"),
+        }
+    }
 }
 
 fn waits_for(claim: &str, holds: impl Fn() -> bool) {

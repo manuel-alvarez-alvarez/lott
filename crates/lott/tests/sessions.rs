@@ -68,6 +68,10 @@ fn main() -> ExitCode {
             "session_list_error_stays_and_retries_on_enter",
             session_list_error_stays_and_retries_on_enter,
         ),
+        (
+            "an_added_directory_goes_to_the_session_and_the_index_file_has_it",
+            an_added_directory_goes_to_the_session_and_the_index_file_has_it,
+        ),
     ];
     let trials = tests
         .iter()
@@ -102,10 +106,20 @@ impl Fixture {
 
     /// Start `lott -- <dir>/bin/fake-agent` in the directory of the fixture.
     fn lott(&self) -> Terminal {
+        self.lott_with(&[], &[])
+    }
+
+    /// Start `lott <options> -- <dir>/bin/fake-agent` with the environment
+    /// entries `env`.
+    fn lott_with(&self, options: &[&OsStr], env: &[(&str, &Path)]) -> Terminal {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        command.args(options);
         command.args(args);
+        for (name, value) in env {
+            command.env(name, value);
+        }
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));
         let terminal = Terminal::start(command);
@@ -459,5 +473,55 @@ fn session_list_error_stays_and_retries_on_enter() {
 
     terminal.press(b"\x1b");
     wait_for_text_gone(&terminal, "Sessions · this directory");
+    quit(&mut terminal);
+}
+
+// Scenario: sessions > Additional directories > Agent takes more directories
+// Scenario: sessions > Local session index > New session is in the index
+fn an_added_directory_goes_to_the_session_and_the_index_file_has_it() {
+    let capabilities = json!({ "sessionCapabilities": { "additionalDirectories": {} } });
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(initialize_result_with(capabilities))
+            .new_session("s1", Some("new.jsonl".into())),
+    );
+    let lib = fixture.path("lib");
+    std::fs::create_dir(&lib).unwrap();
+    let state = fixture.path("state");
+    let mut terminal = fixture.lott_with(
+        &["--add-dir".as_ref(), lib.as_os_str()],
+        &[("XDG_STATE_HOME", &state)],
+    );
+
+    let request: Value = serde_json::from_str(&fixture.wait_for_lines("new.jsonl")[0]).unwrap();
+    let directories = request["params"]["additionalDirectories"]
+        .as_array()
+        .expect("a list of directories");
+    assert_eq!(directories.len(), 1);
+    let directory = PathBuf::from(directories[0].as_str().unwrap());
+    assert_eq!(
+        directory.canonicalize().unwrap(),
+        lib.canonicalize().unwrap()
+    );
+
+    let index = state.join("lott/sessions.json");
+    let start = Instant::now();
+    let file: Value = loop {
+        if let Ok(text) = std::fs::read_to_string(&index)
+            && let Ok(file) = serde_json::from_str::<Value>(&text)
+        {
+            break file;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no index file");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(file["version"], 1);
+    let entry = &file["sessions"][0];
+    assert_eq!(entry["sessionId"], "s1");
+    let cwd = PathBuf::from(entry["cwd"].as_str().unwrap());
+    assert_eq!(
+        cwd.canonicalize().unwrap(),
+        fixture.dir.path().canonicalize().unwrap()
+    );
     quit(&mut terminal);
 }
