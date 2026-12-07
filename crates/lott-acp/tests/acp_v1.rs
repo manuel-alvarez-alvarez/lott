@@ -2784,6 +2784,11 @@ fn update_times(harness: &Harness, mark: usize) -> Vec<bool> {
     harness.events[mark..]
         .iter()
         .filter_map(|event| match event {
+            // The end of a load also marks the open tool calls of the history.
+            AgentEvent::Session(SessionEvent::Update {
+                update: SessionUpdate::StaleToolCalls,
+                ..
+            }) => None,
             AgentEvent::Session(SessionEvent::Update { time, .. }) => Some(time.is_some()),
             _ => None,
         })
@@ -3216,7 +3221,16 @@ fn a_private_meta_key_changes_nothing() {
         json!({ "status": "completed", "_meta": { "claudeCode": { "toolName": "Bash" } } }),
     );
     call.status = ToolStatus::Completed;
-    assert_eq!(*harness.tool("s1", "call_1"), call);
+    let after_call = harness.tool("s1", "call_1");
+    assert_eq!(after_call.status, call.status);
+    assert_eq!(after_call.title, call.title);
+    assert_eq!(after_call.name, call.name);
+    assert_eq!(after_call.kind, call.kind);
+    assert_eq!(after_call.content, call.content);
+    assert_eq!(after_call.locations, call.locations);
+    assert_eq!(after_call.raw_input, call.raw_input);
+    assert_eq!(after_call.raw_output, call.raw_output);
+    assert_eq!(after_call.can_cancel, call.can_cancel);
     // Besides the tool call, only the time of the last activity changed.
     let after = harness.get("s1");
     expected.last_activity = after.last_activity;

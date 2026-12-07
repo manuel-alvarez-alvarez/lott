@@ -17,7 +17,8 @@ use super::field::Field;
 use super::shell::ShellCommand;
 use super::timeline::{
     Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, NoteKind,
-    Notice, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent, ToolKind, ToolStatus,
+    Notice, PermissionOutcome, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent,
+    ToolKind, ToolStatus,
 };
 
 /// One conversation with the agent.
@@ -61,6 +62,8 @@ pub struct Session {
     /// The token use of the last turn that had a token report.
     pub last_usage: Option<TokenUse>,
     pub terminals: HashMap<TerminalId, Terminal>,
+    /// The tool call that shows each display terminal.
+    terminal_calls: HashMap<TerminalId, ToolCallId>,
     /// The permission requests and the questions that wait for the user.
     pub requests: Vec<PendingRequest>,
     pub queue: Vec<PromptContent>,
@@ -271,6 +274,7 @@ impl Session {
             cost: None,
             last_usage: None,
             terminals: HashMap::new(),
+            terminal_calls: HashMap::new(),
             requests: Vec::new(),
             queue: Vec::new(),
             queue_drafts: Vec::new(),
@@ -378,6 +382,8 @@ impl Session {
         self.turn_clock = None;
         self.turn_usage = None;
         self.requests.clear();
+        self.stop_open_tool_calls(false);
+        self.end_running_terminals();
         self.interrupting = false;
         self.send_on_end = false;
         self.deferred_turn_end = None;
@@ -399,6 +405,22 @@ impl Session {
                 && !call.status.is_final()
             {
                 call.status = ToolStatus::Cancelled;
+                call.timing.duration = None;
+            }
+        }
+        let closed: Vec<ToolCallId> = self
+            .requests
+            .iter()
+            .filter_map(|request| match &request.kind {
+                RequestKind::Permission { tool_call, .. } => tool_call.clone(),
+                RequestKind::Question(_) => None,
+            })
+            .collect();
+        for id in closed {
+            if let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(id))
+                && let Item::ToolCall(call) = self.timeline.at_mut(place)
+            {
+                call.permission = Some(PermissionOutcome::Cancelled);
             }
         }
         self.requests.retain(|request| {
@@ -407,6 +429,65 @@ impl Session {
                 RequestKind::Permission { .. } | RequestKind::Question(_)
             )
         });
+    }
+
+    /// Whether a tool call of the timeline is in progress.
+    pub fn has_in_progress_tool_call(&self) -> bool {
+        self.timeline.items().iter().any(
+            |item| matches!(item, Item::ToolCall(call) if call.status == ToolStatus::InProgress),
+        )
+    }
+
+    /// Each open tool call gets the status `stopped`, or `cancelled` after an
+    /// interrupt of the turn. The agent did not report an end, so `lott` sets
+    /// the status and shows no duration. A later update changes it again.
+    pub(crate) fn stop_open_tool_calls(&mut self, interrupted: bool) {
+        let status = if interrupted {
+            ToolStatus::Cancelled
+        } else {
+            ToolStatus::Stopped
+        };
+        let open: Vec<usize> = self
+            .timeline
+            .items()
+            .iter()
+            .enumerate()
+            .filter_map(|(place, item)| match item {
+                Item::ToolCall(call) if call.status.is_open() => Some(place),
+                _ => None,
+            })
+            .collect();
+        for place in open {
+            if let Item::ToolCall(call) = self.timeline.at_mut(place) {
+                call.status = status;
+                call.timing.duration = None;
+            }
+        }
+    }
+
+    /// Each display terminal that runs shows that it ended.
+    fn end_running_terminals(&mut self) {
+        let ended: Vec<TerminalId> = self
+            .terminals
+            .values_mut()
+            .filter(|terminal| terminal.exit.is_none())
+            .map(|terminal| {
+                terminal.exit = Some(TerminalExit::default());
+                terminal.id.clone()
+            })
+            .collect();
+        for id in ended {
+            self.touch_terminal_call(&id);
+        }
+    }
+
+    /// The tool call that shows the terminal changes, so its row is drawn again.
+    fn touch_terminal_call(&mut self, id: &TerminalId) {
+        if let Some(call) = self.terminal_calls.get(id)
+            && let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(call.clone()))
+        {
+            self.timeline.at_mut(place);
+        }
     }
 
     /// The place of the user message of the current turn.
@@ -542,15 +623,29 @@ impl Session {
             SessionUpdate::PromptAccepted { prompt, message_id } => {
                 self.prompt_accepted(prompt, message_id)
             }
-            SessionUpdate::ToolCall(update) => self.tool_call(*update),
+            SessionUpdate::ToolCall(update) => self.tool_call(*update, time.is_none(), now),
             SessionUpdate::ToolCallContentChunk { id, content } => {
+                if let ToolContent::Terminal(terminal) = &content {
+                    self.terminal_calls.insert(terminal.clone(), id.clone());
+                }
                 let (place, call) = self.tool_call_mut_place(id);
                 call.content.push(content);
                 self.newest_item = Some(place);
             }
+            SessionUpdate::StaleToolCalls => self.stop_open_tool_calls(self.interrupting),
+            SessionUpdate::PermissionAnswered { tool_call, outcome } => {
+                if let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(tool_call))
+                    && let Item::ToolCall(call) = self.timeline.at_mut(place)
+                {
+                    call.permission = Some(outcome);
+                }
+            }
             SessionUpdate::Terminal(update) => self.terminal(update),
             SessionUpdate::TerminalOutput { id, data } => {
-                self.terminal_mut(id).output.extend(data);
+                let terminal = self.terminal_mut(id.clone());
+                terminal.output.extend(data);
+                terminal.limit_output();
+                self.touch_terminal_call(&id);
             }
             SessionUpdate::Plan { id, plan } => {
                 self.plan_recent.retain(|plan_id| *plan_id != id);
@@ -647,8 +742,22 @@ impl Session {
                     self.suggestions = suggestions;
                 }
             }
-            SessionUpdate::RequestWaiting(request) => self.requests.push(request),
-            SessionUpdate::RequestEnded(id) => self.requests.retain(|request| request.id != id),
+            SessionUpdate::RequestWaiting(request) => {
+                self.wait_for_user(&request, now);
+                self.requests.push(request);
+            }
+            SessionUpdate::RequestEnded(id) => {
+                let ended: Vec<PendingRequest> = self
+                    .requests
+                    .iter()
+                    .filter(|request| request.id == id)
+                    .cloned()
+                    .collect();
+                for request in &ended {
+                    self.stop_waiting_for_user(request, now);
+                }
+                self.requests.retain(|request| request.id != id);
+            }
             SessionUpdate::QuestionComplete(id) => complete_question(&mut self.requests, &id),
             SessionUpdate::TurnUsage(usage) => {
                 self.last_usage = Some(usage);
@@ -756,14 +865,30 @@ impl Session {
         self.timeline.index();
     }
 
-    fn tool_call(&mut self, update: ToolCallUpdate) {
+    fn tool_call(&mut self, update: ToolCallUpdate, replay: bool, now: Instant) {
+        if let Field::Value(content) = &update.content {
+            for item in content {
+                if let ToolContent::Terminal(terminal) = item {
+                    self.terminal_calls
+                        .insert(terminal.clone(), update.id.clone());
+                }
+            }
+        }
         let (place, call) = self.tool_call_mut_place(update.id);
+        if call.timing.first.is_none() {
+            call.timing.first = Some(now);
+            call.timing.replayed = replay;
+        }
+        let status = update.status.clone();
         update.title.apply(&mut call.title);
         update.name.apply(&mut call.name);
         update.kind.apply_or(&mut call.kind, ToolKind::Other);
         update
             .status
             .apply_or(&mut call.status, ToolStatus::Pending);
+        if !matches!(status, Field::Keep) {
+            call.timing.record_status(call.status, now);
+        }
         update.content.apply_list(&mut call.content);
         update.locations.apply_list(&mut call.locations);
         update.raw_input.apply(&mut call.raw_input);
@@ -784,13 +909,46 @@ impl Session {
     }
 
     fn terminal(&mut self, update: TerminalUpdate) {
+        let id = update.id.clone();
         let terminal = self.terminal_mut(update.id);
         update.command.apply(&mut terminal.command);
         update.cwd.apply(&mut terminal.cwd);
         update.size.apply(&mut terminal.size);
+        if !matches!(update.output, Field::Keep) {
+            terminal.dropped = false;
+        }
         update.output.apply_list(&mut terminal.output);
+        terminal.limit_output();
         update.exit.apply(&mut terminal.exit);
         update.can_cancel.apply_or(&mut terminal.can_cancel, false);
+        self.touch_terminal_call(&id);
+    }
+
+    /// A permission request of a tool call starts to wait for the user.
+    fn wait_for_user(&mut self, request: &PendingRequest, now: Instant) {
+        if let RequestKind::Permission {
+            tool_call: Some(id),
+            ..
+        } = &request.kind
+            && let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(id.clone()))
+            && let Item::ToolCall(call) = self.timeline.at_mut(place)
+        {
+            call.timing.waiting_since.get_or_insert(now);
+        }
+    }
+
+    /// A permission request of a tool call got its answer. The wait does not count.
+    fn stop_waiting_for_user(&mut self, request: &PendingRequest, now: Instant) {
+        if let RequestKind::Permission {
+            tool_call: Some(id),
+            ..
+        } = &request.kind
+            && let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(id.clone()))
+            && let Item::ToolCall(call) = self.timeline.at_mut(place)
+            && let Some(since) = call.timing.waiting_since.take()
+        {
+            call.timing.waited += now.saturating_duration_since(since);
+        }
     }
 
     fn terminal_mut(&mut self, id: TerminalId) -> &mut Terminal {
@@ -1164,7 +1322,12 @@ pub struct Terminal {
     /// `None`: the terminal runs.
     pub exit: Option<TerminalExit>,
     pub can_cancel: bool,
+    /// The oldest output was dropped, to keep the output within its limit.
+    pub dropped: bool,
 }
+
+/// The most output that `lott` keeps for one display terminal.
+pub const TERMINAL_OUTPUT_LIMIT: usize = 1024 * 1024;
 
 impl Terminal {
     fn new(id: TerminalId) -> Self {
@@ -1176,7 +1339,25 @@ impl Terminal {
             output: Vec::new(),
             exit: None,
             can_cancel: false,
+            dropped: false,
         }
+    }
+
+    /// Drop the oldest output, up to the end of a line, when it is over the limit.
+    /// It drops more than needed, so that a stream of small chunks does not copy
+    /// the whole output for each chunk.
+    fn limit_output(&mut self) {
+        if self.output.len() <= TERMINAL_OUTPUT_LIMIT {
+            return;
+        }
+        let keep = TERMINAL_OUTPUT_LIMIT - TERMINAL_OUTPUT_LIMIT / 16;
+        let from = self.output.len() - keep;
+        let cut = match self.output[from..].iter().position(|&byte| byte == b'\n') {
+            Some(newline) => from + newline + 1,
+            None => self.output.len(),
+        };
+        self.output.drain(..cut);
+        self.dropped = true;
     }
 
     /// The characters of the output.
@@ -1368,6 +1549,14 @@ pub enum SessionUpdate {
     ToolCallContentChunk {
         id: ToolCallId,
         content: ToolContent,
+    },
+    /// The turn ended or the load ended in v1. Each open tool call gets the
+    /// local status `stopped`, or `cancelled` after an interrupt.
+    StaleToolCalls,
+    /// The user answered a permission request of a tool call.
+    PermissionAnswered {
+        tool_call: ToolCallId,
+        outcome: PermissionOutcome,
     },
     Terminal(TerminalUpdate),
     /// Output that appends to a display terminal.

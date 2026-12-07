@@ -11,6 +11,10 @@ pub enum RowBg {
     User,
     /// `code_background` on each code row of a code block.
     Code,
+    /// `diff_added_background` on an added line of a diff.
+    DiffAdded,
+    /// `diff_removed_background` on a removed line of a diff.
+    DiffRemoved,
 }
 
 /// Semantic colour role of a span, matching the role table of `themes`.
@@ -40,6 +44,23 @@ pub enum SpanRole {
     SyntaxPunctuation,
     /// A shell command of the user and its mark (`shell`).
     Shell,
+    /// The text of an added line of a diff.
+    DiffAdded,
+    /// The text of a removed line of a diff.
+    DiffRemoved,
+    /// The text of a diff line without a change.
+    DiffContext,
+}
+
+/// The word background of a changed word in a changed line of a diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordBg {
+    #[default]
+    None,
+    /// `diff_added_word_background`.
+    Added,
+    /// `diff_removed_word_background`.
+    Removed,
 }
 
 /// Inline style attributes of one span.
@@ -60,6 +81,8 @@ pub struct SpanStyle {
     /// The span is the spinner of a command that runs. The terminal layer
     /// draws the frame of the time in place of its text.
     pub spinner: bool,
+    /// The background of a changed word of a diff.
+    pub word_bg: WordBg,
 }
 
 impl SpanStyle {
@@ -76,6 +99,7 @@ impl SpanStyle {
             bg: None,
             reverse: false,
             spinner: false,
+            word_bg: WordBg::None,
         }
     }
 
@@ -92,6 +116,7 @@ impl SpanStyle {
             bg: None,
             reverse: false,
             spinner: false,
+            word_bg: WordBg::None,
         }
     }
 
@@ -181,8 +206,12 @@ pub(crate) struct RenderOptions {
     pub width: usize,
     pub ascii: bool,
     pub syntax_highlight: bool,
-    /// The lines of command output that compact detail shows.
+    /// `transcript.diff_lines`.
+    pub diff_lines: usize,
+    /// `transcript.tool_output_lines`. The lines of command output that compact detail shows.
     pub tool_output_lines: usize,
+    /// The step of the spinner of an in-progress tool call. `None`: no motion.
+    pub spinner: Option<usize>,
 }
 
 impl RenderOptions {

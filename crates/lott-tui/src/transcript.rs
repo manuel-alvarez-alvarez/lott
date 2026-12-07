@@ -6,7 +6,7 @@ use std::time::Instant;
 use lott_core::State;
 use lott_core::safety::{AnsiColor, TerminalColor};
 use lott_core::settings::{Background, Colors};
-use lott_core::transcript::{RowBg, SpanRole, SpanStyle, TranscriptRow};
+use lott_core::transcript::{RowBg, SpanRole, SpanStyle, TranscriptRow, WordBg};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -132,7 +132,8 @@ fn span_style(
     if s.strike {
         mods |= Modifier::CROSSED_OUT;
     }
-    if s.reverse {
+    // The theme `terminal` shows a changed word with reverse video.
+    if s.reverse || (colors_enabled && s.word_bg != WordBg::None) {
         mods |= Modifier::REVERSED;
     }
     if !mods.is_empty() {
@@ -145,6 +146,8 @@ struct ThemePalette {
     light_bg: bool,
     user_bg: Option<Color>,
     code_bg: Option<Color>,
+    diff_added_bg: Option<Color>,
+    diff_removed_bg: Option<Color>,
 }
 
 impl ThemePalette {
@@ -170,10 +173,22 @@ impl ThemePalette {
                 (Some(ubg), None)
             }
         };
+        let (diff_added_bg, diff_removed_bg) = match name {
+            "dark" | "dark-colorblind" => {
+                (Some(Color::Rgb(20, 56, 28)), Some(Color::Rgb(72, 24, 28)))
+            }
+            "light" | "light-colorblind" => (
+                Some(Color::Rgb(218, 244, 222)),
+                Some(Color::Rgb(250, 222, 224)),
+            ),
+            _ => (None, None),
+        };
         ThemePalette {
             light_bg,
             user_bg,
             code_bg,
+            diff_added_bg,
+            diff_removed_bg,
         }
     }
 
@@ -182,6 +197,8 @@ impl ThemePalette {
             RowBg::None => None,
             RowBg::User => self.user_bg,
             RowBg::Code => self.code_bg,
+            RowBg::DiffAdded => self.diff_added_bg,
+            RowBg::DiffRemoved => self.diff_removed_bg,
         }
     }
 
@@ -192,13 +209,15 @@ impl ThemePalette {
             | SpanRole::User
             | SpanRole::Agent
             | SpanRole::Thought
+            | SpanRole::DiffContext
             | SpanRole::Border
             | SpanRole::SyntaxComment
             | SpanRole::SyntaxOperator
             | SpanRole::SyntaxPunctuation => None,
             SpanRole::Accent | SpanRole::Link => Some(Color::Cyan),
             SpanRole::Shell => Some(Color::Magenta),
-            SpanRole::Success => Some(Color::Green),
+            SpanRole::Success | SpanRole::DiffAdded => Some(Color::Green),
+            SpanRole::DiffRemoved => Some(Color::Red),
             SpanRole::Warning => Some(Color::Yellow),
             SpanRole::Error => Some(Color::Red),
             SpanRole::Info => Some(Color::Blue),

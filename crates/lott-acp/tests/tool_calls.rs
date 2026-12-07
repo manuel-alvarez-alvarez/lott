@@ -1,0 +1,120 @@
+//! The `tool-calls` capability on the whole path of a v1 agent: the machine
+//! reads the lines of the agent, and the state of `lott-core` shows the rows.
+
+use std::time::{Duration, Instant};
+
+use lott_acp::v1::{Machine, Output};
+use lott_core::model::SessionId;
+use lott_core::{Event, ModelCommand, State};
+use lott_fake_agent::{initialize_result_with, tool_call_message, tool_call_update_message};
+use serde_json::{Value, json};
+
+struct Loop {
+    machine: Machine,
+    state: State,
+    lines: Vec<Value>,
+    clock: Instant,
+}
+
+impl Loop {
+    /// A connected agent that can load sessions.
+    fn new() -> Self {
+        let mut machine = Machine::new("fake-agent");
+        let start = machine.start();
+        let mut this = Loop {
+            machine,
+            state: State::default(),
+            lines: Vec::new(),
+            clock: Instant::now(),
+        };
+        this.absorb(start);
+        this.respond(1, initialize_result_with(json!({ "loadSession": true })));
+        this
+    }
+
+    fn absorb(&mut self, outputs: Vec<Output>) {
+        for output in outputs {
+            match output {
+                Output::Line(line) => self.lines.push(serde_json::from_str(&line).unwrap()),
+                Output::Event(event) => self.state.update_at(Event::Agent(event), self.clock),
+                Output::Ignored(_) => {}
+                Output::HandshakeFailed(cause) => panic!("the handshake failed: {cause}"),
+            }
+        }
+    }
+
+    fn line(&mut self, line: &str) {
+        let outputs = self.machine.receive(line);
+        self.absorb(outputs);
+    }
+
+    fn respond(&mut self, id: u64, result: Value) {
+        self.line(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+    }
+
+    fn id_of(&self, method: &str) -> u64 {
+        self.lines
+            .iter()
+            .rev()
+            .find(|line| line["method"] == method)
+            .and_then(|line| line["id"].as_u64())
+            .unwrap_or_else(|| panic!("no {method} was sent"))
+    }
+
+    fn wait(&mut self, seconds: u64) {
+        self.clock += Duration::from_secs(seconds);
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.state
+            .transcript_frame(80, 20)
+            .rows
+            .iter()
+            .map(|row| row.plain_text())
+            .collect()
+    }
+}
+
+/// A loop with the session `s1` that the agent loads.
+fn loading() -> Loop {
+    let mut run = Loop::new();
+    let outputs = run.machine.command(ModelCommand::OpenSession {
+        id: SessionId::from("s1"),
+        cwd: "/work".into(),
+        additional_directories: Vec::new(),
+    });
+    run.absorb(outputs);
+    run
+}
+
+// Scenario: tool-calls > Tool calls of a session that loads > Replay with an open tool call
+#[test]
+fn a_replayed_open_tool_call_is_stopped_with_no_duration_when_the_load_ends() {
+    let mut run = loading();
+    run.line(&tool_call_message("s1", "t1", "Work", "in_progress"));
+    assert_eq!(run.rows(), ["● Work"]);
+
+    let id = run.id_of("session/load");
+    run.wait(9);
+    run.respond(id, json!({}));
+
+    assert_eq!(run.rows(), ["◌ Work"]);
+}
+
+// Scenario: tool-calls > Tool calls of a session that loads > Replay with a completed tool call
+#[test]
+fn a_replayed_completed_tool_call_shows_a_check_and_no_duration() {
+    let mut run = loading();
+    run.line(&tool_call_message("s1", "t2", "Work", "pending"));
+    run.wait(4);
+    run.line(&tool_call_update_message(
+        "s1",
+        "t2",
+        json!({ "status": "completed" }),
+    ));
+
+    let id = run.id_of("session/load");
+    run.respond(id, json!({}));
+
+    assert_eq!(run.rows(), ["✓ Work"]);
+}

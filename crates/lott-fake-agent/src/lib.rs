@@ -313,6 +313,39 @@ impl Script {
             .then(Step::Respond { result: json!({}) })
     }
 
+    /// Send a `tool_call` update of `session`.
+    #[must_use]
+    pub fn tool_call(self, session: &str, id: &str, title: &str, status: &str) -> Self {
+        self.then(Step::Write {
+            line: tool_call_message(session, id, title, status),
+        })
+    }
+
+    /// Send a `tool_call_update` of `session` with the fields `fields`.
+    #[must_use]
+    pub fn tool_call_update(self, session: &str, id: &str, fields: Value) -> Self {
+        self.then(Step::Write {
+            line: tool_call_update_message(session, id, fields),
+        })
+    }
+
+    /// Send the output of the display terminal `terminal` of the tool call
+    /// `id`, as the v1 extension `terminal_output` tells.
+    #[must_use]
+    pub fn terminal_output(self, session: &str, id: &str, terminal: &str, data: &str) -> Self {
+        self.tool_call_update(
+            session,
+            id,
+            json!({ "_meta": { "terminal_output": { "terminal_id": terminal, "data": data } } }),
+        )
+    }
+
+    /// Wait until the test creates the file `path`.
+    #[must_use]
+    pub fn wait_for(self, path: &str) -> Self {
+        self.then(Step::WaitForFile { path: path.into() })
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -434,6 +467,31 @@ fn plan_update(session: &str, plan: Value) -> String {
         session,
         json!({ "sessionUpdate": "plan_update", "plan": plan }),
     )
+}
+
+/// A `tool_call` update for `session`, as one line.
+pub fn tool_call_message(session: &str, id: &str, title: &str, status: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": title,
+            "status": status,
+        }),
+    )
+}
+
+/// A `tool_call_update` for `session`, as one line. `fields` are the fields
+/// of the update besides its type and its ID.
+pub fn tool_call_update_message(session: &str, id: &str, fields: Value) -> String {
+    let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id });
+    if let (Some(update), Some(fields)) = (update.as_object_mut(), fields.as_object()) {
+        for (key, value) in fields {
+            update.insert(key.clone(), value.clone());
+        }
+    }
+    session_update(session, update)
 }
 
 /// A `config_option_update` notification for `session`, as one line.

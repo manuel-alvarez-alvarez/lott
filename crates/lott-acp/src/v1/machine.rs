@@ -826,6 +826,7 @@ impl Machine {
                 }
                 // The response ends the history of this session and its children only.
                 for member in self.family(session) {
+                    self.update(&member, SessionUpdate::StaleToolCalls);
                     if let Some(known) = self.sessions.get_mut(&member) {
                         known.history = false;
                     }
@@ -970,6 +971,8 @@ impl Machine {
             return false;
         };
         known.prompt = None;
+        // The agent need not report the end of each tool call of the turn.
+        self.update(session, SessionUpdate::StaleToolCalls);
         let mut login_required = false;
         match outcome {
             Ok(result) => {

@@ -2253,7 +2253,12 @@ impl State {
             "session.previous" => self.switch_session_previous(),
             "session.next_waiting" => self.switch_session_next_waiting(),
             "session.list" => self.open_session_list(),
-            "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
+            "transcript.view" => {
+                if let Some(session) = self.sessions.visible_mut() {
+                    transcript::viewer_open(session);
+                }
+                self.views.open_overlay(Overlay::TranscriptViewer);
+            }
             "plan.toggle" => self.toggle_plan(),
             "plan.view" => self.open_plan_view(),
             "transcript.thoughts_toggle" => self.toggle_thoughts(),
@@ -2312,6 +2317,9 @@ impl State {
                 self.close_overlay();
             }
             id if self.focus() == Focus::Overlay(Overlay::PlanView) => self.run_plan_view(id),
+            id if self.focus() == Focus::Overlay(Overlay::TranscriptViewer) => {
+                self.run_viewer(id);
+            }
             "view.close" if self.focus() == Focus::Overlay(Overlay::Status) => {
                 self.views.close_focus();
             }
@@ -3751,6 +3759,16 @@ impl State {
             .filter(|session| session.has_active_compaction())
             .map(|_| self.clock() + SPINNER_FRAME);
         let message = self.footer_since.map(|since| since + FOOTER_MESSAGE_TIME);
+        // The spinner of an in-progress tool call moves on time.
+        let tools = self
+            .visible()
+            .filter(|session| {
+                self.settings.ui.animations
+                    && !session.is_loading()
+                    && session.has_in_progress_tool_call()
+            })
+            .map(|_| self.clock() + SPINNER_FRAME);
+        let status = [status, tools].into_iter().flatten().min();
         let kill = self.shell_kills.values().copied().min();
         // The spinner of a `!` command changes on time.
         let command = self
@@ -5140,6 +5158,8 @@ impl State {
             width: transcript::effective_text_width(width, self.settings.ui.max_width),
             ascii: self.settings.ui.ascii,
             syntax_highlight: self.settings.transcript.syntax_highlight,
+            diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
+            spinner: None,
         }
     }
 
@@ -5172,6 +5192,7 @@ impl State {
         };
         session.transcript.detail = next;
         session.transcript.item_detail.clear();
+        session.transcript.ungrouped.clear();
         transcript::reanchor_on_resize(session, viewport, opts);
         self.footer_message = Some(msg.to_owned());
     }
@@ -5232,7 +5253,17 @@ impl State {
                 let elapsed = now.saturating_duration_since(origin);
                 let step =
                     usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
-                transcript::render_session_frame(session, &self.settings, width, height, step)
+                let child_title = |id: &model::SessionId| {
+                    self.sessions.get(id).and_then(|child| child.title.clone())
+                };
+                transcript::render_session_frame(
+                    session,
+                    &self.settings,
+                    &child_title,
+                    width,
+                    height,
+                    step,
+                )
             }
             None => transcript::TranscriptFrame::default(),
         }
@@ -5292,6 +5323,35 @@ impl State {
         let (_, rows) = self.status_area();
         let last = self.status_rows().len().saturating_sub(usize::from(rows));
         self.status_scroll.min(last)
+    }
+
+    /// The item of the cursor of the viewer of the visible session.
+    pub fn viewer_cursor(&self) -> Option<usize> {
+        transcript::viewer_cursor(self.visible()?)
+    }
+
+    /// A key of the transcript viewer.
+    fn run_viewer(&mut self, id: &str) {
+        let viewport = usize::from(self.transcript_height());
+        let half = (viewport / 2).max(1);
+        let opts = self.transcript_render_options(self.screen.columns);
+        let Some(session) = self.sessions.visible_mut() else {
+            return;
+        };
+        match id {
+            "view.up" => transcript::viewer_move(session, transcript::CursorMove::Up(1)),
+            "view.down" => transcript::viewer_move(session, transcript::CursorMove::Down(1)),
+            "view.half_up" => transcript::viewer_move(session, transcript::CursorMove::Up(half)),
+            "view.half_down" => {
+                transcript::viewer_move(session, transcript::CursorMove::Down(half));
+            }
+            "view.top" => transcript::viewer_move(session, transcript::CursorMove::Top),
+            "view.bottom" => transcript::viewer_move(session, transcript::CursorMove::Bottom),
+            "view.toggle_item" => transcript::viewer_toggle_item(session),
+            "view.toggle_all" => transcript::viewer_toggle_all(session),
+            _ => return,
+        }
+        transcript::reanchor_on_resize(session, viewport, opts);
     }
 
     fn run_protocol_log(&mut self, id: &str) {

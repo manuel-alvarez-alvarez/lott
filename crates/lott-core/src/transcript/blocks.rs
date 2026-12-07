@@ -1,10 +1,11 @@
 //! Rendering of timeline items and non-text content blocks.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::model::{
     Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message, MessageKind, Note,
-    NoteKind, Notice, ResourceBody, Severity, ShellCommand, ToolCall, ToolStatus,
+    NoteKind, Notice, ResourceBody, SessionId, Severity, ShellCommand, Terminal, TerminalId,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
@@ -14,8 +15,11 @@ use crate::settings::{Detail, Thoughts};
 use crate::spinner_frame;
 
 use super::markdown::render_markdown;
-use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
+use super::style::{
+    RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
+};
 use super::syntax::{Language, highlight_code};
+use super::tool::{GroupRole, render_tool_call};
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
 use crate::safety::{StyledSpan, TerminalStyle};
 
@@ -35,13 +39,20 @@ pub fn format_binary_size(bytes: u64) -> String {
     }
 }
 
-/// Per-item rendering inputs that vary independently of layout cache keys.
+/// Per-item rendering inputs: the frame, the view of the item and its place in a group.
 #[derive(Clone, Copy)]
 pub(crate) struct ItemContext<'a> {
     pub session_cwd: Option<&'a Path>,
+    pub terminals: &'a HashMap<TerminalId, Terminal>,
+    /// The title of a child session.
+    pub child_title: &'a dyn Fn(&SessionId) -> Option<String>,
     pub thoughts: Thoughts,
     pub detail: Detail,
+    /// The place of a tool call in a group of reads and searches.
+    pub role: GroupRole,
+    /// The item is a thought that still streams.
     pub thought_streams: bool,
+    /// The agent dropped the item from its context.
     pub dimmed: bool,
     pub spinner_step: usize,
     pub options: RenderOptions,
@@ -73,7 +84,7 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
         Item::Compaction(compaction) => {
             render_compaction(compaction, ctx.detail, ctx.spinner_step, ctx.options)
         }
-        Item::ToolCall(call) => render_tool_call(call, ctx.options),
+        Item::ToolCall(call) => render_tool_call(call, ctx, ctx.detail, ctx.role, ctx.options),
         Item::ShellCommand(command) => render_shell_command(command, ctx.detail, ctx.options),
         // Subagents (8.2) and session messages (8.2) gain their full views in later tasks.
         Item::Subagent(_) | Item::SessionMessage(_) => Vec::new(),
@@ -365,7 +376,7 @@ fn render_rich_message_at(
     (out, cursor)
 }
 
-fn render_non_text_block(
+pub(super) fn render_non_text_block(
     block: &ContentBlock,
     detail: Detail,
     options: RenderOptions,
@@ -722,39 +733,6 @@ fn render_compaction(
     rows
 }
 
-fn render_tool_call(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptRow> {
-    if options.width == 0 {
-        return Vec::new();
-    }
-    let display = options.display();
-    let clean_label = clean_single_line_with(
-        call.label(),
-        TextPlace::for_tool_call_title(&call.kind),
-        display,
-    );
-    let (mark, mark_role) = match call.status {
-        ToolStatus::Pending => (if options.ascii { "o" } else { "○" }, SpanRole::TextDim),
-        ToolStatus::InProgress => (if options.ascii { "*" } else { "●" }, SpanRole::Accent),
-        ToolStatus::Completed => (if options.ascii { "+" } else { "✓" }, SpanRole::Success),
-        ToolStatus::Failed => (if options.ascii { "x" } else { "✗" }, SpanRole::Error),
-        ToolStatus::Cancelled => (if options.ascii { "-" } else { "⊘" }, SpanRole::TextDim),
-        ToolStatus::Stopped => (if options.ascii { "." } else { "◌" }, SpanRole::TextDim),
-        ToolStatus::Paused => (if options.ascii { "=" } else { "‖" }, SpanRole::Warning),
-    };
-    let full = format!("{mark} {clean_label}");
-    let cut = truncate_to_width_ellipsis(&full, options.width, display);
-    let mark_len = mark.len();
-    let spans = if cut.len() > mark_len {
-        vec![
-            TranscriptSpan::new(&cut[..mark_len], SpanStyle::role(mark_role)),
-            TranscriptSpan::plain(&cut[mark_len..]),
-        ]
-    } else {
-        vec![TranscriptSpan::new(cut, SpanStyle::role(mark_role))]
-    };
-    vec![TranscriptRow::from_spans(spans, RowBg::None, 0)]
-}
-
 /// The rows of a Shell command item: the command with its state, then the
 /// output. The `shell-commands` capability owns the rules.
 fn render_shell_command(
@@ -893,6 +871,7 @@ fn terminal_span(span: &StyledSpan) -> TranscriptSpan {
             bg: colour(bg),
             reverse,
             spinner: false,
+            word_bg: WordBg::None,
         },
     )
 }

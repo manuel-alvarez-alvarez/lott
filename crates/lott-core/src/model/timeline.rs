@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::content::{
     CompactionId, ContentBlock, MessageId, PromptId, SessionId, TerminalId, ToolCallId,
@@ -228,6 +229,47 @@ pub struct ToolCall {
     pub can_cancel: bool,
     /// The newest outcome of a permission request for the tool call.
     pub permission: Option<PermissionOutcome>,
+    /// The clock of the tool call.
+    pub(crate) timing: ToolTiming,
+}
+
+/// The clock of one tool call. `lott` measures the work with its own clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToolTiming {
+    /// The first update of the tool call.
+    pub first: Option<Instant>,
+    /// The first status that is not `pending`.
+    pub started: Option<Instant>,
+    /// The time that permission requests of the tool call waited for the user.
+    pub waited: Duration,
+    /// The start of the wait of the open permission request.
+    pub waiting_since: Option<Instant>,
+    /// The duration from the agent, when it gave a final status.
+    pub duration: Option<Duration>,
+    /// The tool call is from a replay.
+    pub replayed: bool,
+}
+
+impl ToolTiming {
+    /// The agent gave a status. The first status that is not `pending` starts
+    /// the work. A final status ends it.
+    pub(crate) fn record_status(&mut self, status: ToolStatus, now: Instant) {
+        if status.is_final() {
+            // With no earlier status of work, the work started at the first update.
+            self.duration = match self.started.or(self.first) {
+                Some(start) if !self.replayed => Some(
+                    now.saturating_duration_since(start)
+                        .saturating_sub(self.waited),
+                ),
+                _ => None,
+            };
+        } else {
+            self.duration = None;
+        }
+        if status != ToolStatus::Pending && self.started.is_none() {
+            self.started = Some(now);
+        }
+    }
 }
 
 impl ToolCall {
@@ -244,7 +286,14 @@ impl ToolCall {
             raw_output: None,
             can_cancel: false,
             permission: None,
+            timing: ToolTiming::default(),
         }
+    }
+
+    /// How long the work took. It is known only for a final status that the
+    /// agent gave to a tool call that is not from a replay.
+    pub fn duration(&self) -> Option<Duration> {
+        self.timing.duration
     }
 
     /// The title, or the name of the tool, or `Tool call`.
@@ -288,6 +337,14 @@ pub enum ToolStatus {
 }
 
 impl ToolStatus {
+    /// `pending`, `in progress` and `paused` are open.
+    pub fn is_open(self) -> bool {
+        matches!(
+            self,
+            ToolStatus::Pending | ToolStatus::InProgress | ToolStatus::Paused
+        )
+    }
+
     /// `completed`, `failed` and `cancelled` are final.
     pub fn is_final(self) -> bool {
         matches!(
@@ -306,10 +363,39 @@ pub enum ToolContent {
     Terminal(TerminalId),
     /// The session with this ID.
     Session(SessionId),
+    /// The changes of a v2 diff: file operations and an optional patch.
+    Patch(PatchDiff),
     /// An item of a type that `lott` does not know. It keeps the type name.
     Unsupported {
         type_name: String,
     },
+}
+
+/// A v2 diff: one change for each file, and a patch of all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PatchDiff {
+    pub changes: Vec<FileChange>,
+    pub patch: Option<Patch>,
+}
+
+/// One change of a v2 diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    /// The operation as the agent sent it, such as `add`, `modify` or `move`.
+    pub operation: String,
+    pub path: PathBuf,
+    /// The old path of a `move` or a `copy`.
+    pub old_path: Option<PathBuf>,
+    /// `binary`, `directory` or `symlink`, as the agent sent it.
+    pub file_type: Option<String>,
+}
+
+/// The patch of a v2 diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    /// The format, such as `git_patch`.
+    pub format: String,
+    pub text: String,
 }
 
 /// A change of one file.
@@ -331,9 +417,26 @@ pub struct Location {
 /// The outcome of a permission request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PermissionOutcome {
-    /// The user selected the option with this name.
-    Selected(String),
+    /// The user selected the option with this name and kind.
+    Selected {
+        name: String,
+        kind: super::session::OptionKind,
+    },
     Cancelled,
+}
+
+impl PermissionOutcome {
+    /// The user selected an option that rejects the tool call.
+    pub fn is_rejection(&self) -> bool {
+        use super::session::OptionKind;
+        matches!(
+            self,
+            PermissionOutcome::Selected {
+                kind: OptionKind::RejectOnce | OptionKind::RejectAlways,
+                ..
+            }
+        )
+    }
 }
 
 /// A message between sessions.

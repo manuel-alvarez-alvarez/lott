@@ -1,0 +1,217 @@
+//! The `tool-calls` capability, proved on the `lott` binary in a
+//! pseudo-terminal, with the fake agent.
+//!
+//! This test binary is also the fake agent. When the script variable is set,
+//! `main` runs the script of the fake agent in place of the tests.
+
+// Other test files use the parts of the module that this file does not use.
+#[allow(dead_code)]
+mod common;
+
+use std::ffi::OsStr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use common::{QUIT, Terminal};
+use libtest_mimic::{Arguments, Trial};
+use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result, tool_call_update_message};
+use portable_pty::CommandBuilder;
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    if std::env::var_os(SCRIPT_VARIABLE).is_some() {
+        return lott_fake_agent::run_from_env();
+    }
+    let tests: &[(&str, fn())] = &[
+        (
+            "a_tool_call_in_progress_at_the_turn_end_is_stopped",
+            a_tool_call_in_progress_at_the_turn_end_is_stopped,
+        ),
+        (
+            "an_interrupted_turn_cancels_the_open_tool_call",
+            an_interrupted_turn_cancels_the_open_tool_call,
+        ),
+        (
+            "an_update_after_the_end_of_the_turn_changes_the_tool_call_again",
+            an_update_after_the_end_of_the_turn_changes_the_tool_call_again,
+        ),
+        (
+            "the_agent_exit_stops_the_tool_call_and_ends_the_terminal",
+            the_agent_exit_stops_the_tool_call_and_ends_the_terminal,
+        ),
+    ];
+    let trials = tests
+        .iter()
+        .map(|&(name, test)| {
+            Trial::test(name, move || {
+                test();
+                Ok(())
+            })
+        })
+        .collect();
+    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+}
+
+/// A directory for one test, with the link `bin/fake-agent` and the script.
+struct Fixture {
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(script: Script) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        let test = std::env::current_exe().expect("the test has a path");
+        std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
+        script.write_to(&dir.path().join("script.json"));
+        Fixture { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Start `lott -- <dir>/bin/fake-agent` in the directory of the fixture,
+    /// and wait until the session is ready.
+    fn lott(&self) -> Terminal {
+        let agent = self.path("bin/fake-agent");
+        let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        command.args(args);
+        command.cwd(self.dir.path());
+        command.env(SCRIPT_VARIABLE, self.path("script.json"));
+        let terminal = Terminal::start(command);
+        terminal.wait_until("the session is ready", |terminal| {
+            let screen = terminal.screen().contents();
+            screen.contains("Fake Agent") && !screen.contains("Starting session")
+        });
+        terminal
+    }
+}
+
+fn wait_for_text(terminal: &Terminal, text: &str) {
+    terminal.wait_until(&format!("the screen shows {text:?}"), |terminal| {
+        terminal.screen().contents().contains(text)
+    });
+}
+
+/// Wait until the row of `title` has shown two frames of the spinner.
+fn wait_for_spinner(terminal: &Terminal, title: &str) {
+    const FRAMES: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+    let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+    terminal.wait_until(
+        &format!("the row {title:?} has a moving spinner"),
+        |terminal| {
+            let screen = terminal.screen().contents();
+            for frame in FRAMES.chars() {
+                if screen.contains(&format!("{frame} {title}")) {
+                    seen.borrow_mut().insert(frame);
+                }
+            }
+            seen.borrow().len() >= 2
+        },
+    );
+}
+
+fn quit(terminal: &mut Terminal) {
+    terminal.press(QUIT);
+    terminal.wait_for_exit();
+}
+
+fn agent() -> Value {
+    initialize_result(Some("fake"), Some("Fake Agent"))
+}
+
+/// A script with a turn that has one tool call in progress.
+fn working() -> Script {
+    Script::new()
+        .handshake(agent())
+        .new_session("s1", None)
+        .read_prompt(None)
+        .tool_call("s1", "t1", "Work", "in_progress")
+}
+
+// Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Turn ends with a tool call in progress
+fn a_tool_call_in_progress_at_the_turn_end_is_stopped() {
+    let fixture = Fixture::new(working().wait_for("gate").end_turn("end_turn"));
+    let mut terminal = fixture.lott();
+    terminal.press(b"go\r");
+    wait_for_spinner(&terminal, "Work");
+
+    std::fs::write(fixture.path("gate"), "").unwrap();
+
+    wait_for_text(&terminal, "◌ Work");
+    quit(&mut terminal);
+}
+
+// Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Interrupted turn
+fn an_interrupted_turn_cancels_the_open_tool_call() {
+    let fixture = Fixture::new(
+        working()
+            .then(Step::Read { save: None })
+            .end_turn("cancelled"),
+    );
+    let mut terminal = fixture.lott();
+    terminal.press(b"go\r");
+    wait_for_spinner(&terminal, "Work");
+
+    terminal.press(b"\x1b");
+
+    wait_for_text(&terminal, "⊘ Work");
+    // The turn ends after the interrupt; quit then, when no session still works.
+    wait_for_text(&terminal, "Done in");
+    quit(&mut terminal);
+}
+
+// Scenario: tool-calls > Stale tool calls at the end of a v1 turn > Update after the end of the turn
+fn an_update_after_the_end_of_the_turn_changes_the_tool_call_again() {
+    let fixture = Fixture::new(
+        working()
+            .end_turn("end_turn")
+            .wait_for("gate")
+            .tool_call_update("s1", "t1", json!({ "status": "completed" })),
+    );
+    let mut terminal = fixture.lott();
+    terminal.press(b"go\r");
+    wait_for_text(&terminal, "◌ Work");
+
+    std::fs::write(fixture.path("gate"), "").unwrap();
+
+    wait_for_text(&terminal, "✓ Work");
+    quit(&mut terminal);
+}
+
+// Scenario: tool-calls > Tool calls when the agent exits > Agent exits during a command
+fn the_agent_exit_stops_the_tool_call_and_ends_the_terminal() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .read_prompt(None)
+            .then(Step::Write {
+                line: tool_call_update_message(
+                    "s1",
+                    "t1",
+                    json!({
+                        "title": "Run",
+                        "status": "in_progress",
+                        "content": [{ "type": "terminal", "terminalId": "term1" }],
+                        "_meta": { "terminal_info": { "terminal_id": "term1" } },
+                    }),
+                ),
+            })
+            .wait_for("gate")
+            .then(Step::Exit { status: 1 }),
+    );
+    let mut terminal = fixture.lott();
+    terminal.press(b"go\r");
+    wait_for_spinner(&terminal, "Run");
+
+    std::fs::write(fixture.path("gate"), "").unwrap();
+
+    wait_for_text(&terminal, "◌ Run");
+    // Ctrl+O shows the full detail, where the terminal shows its end.
+    terminal.press(b"\x0f");
+    wait_for_text(&terminal, "ended");
+    quit(&mut terminal);
+}

@@ -37,9 +37,9 @@ pub use shell::{
     ShellRequest, ShellState, format_duration,
 };
 pub use timeline::{
-    Compaction, CompactionStatus, Diff, Item, ItemKey, Location, Message, MessageKind, Note,
-    NoteKind, Notice, PermissionOutcome, SentPrompt, SessionMessage, Severity, Timeline, ToolCall,
-    ToolContent, ToolKind, ToolStatus,
+    Compaction, CompactionStatus, Diff, FileChange, Item, ItemKey, Location, Message, MessageKind,
+    Note, NoteKind, Notice, Patch, PatchDiff, PermissionOutcome, SentPrompt, SessionMessage,
+    Severity, Timeline, ToolCall, ToolContent, ToolKind, ToolStatus,
 };
 
 /// A change of the sessions.

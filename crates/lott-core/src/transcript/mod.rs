@@ -2,25 +2,30 @@
 //! thoughts, notes, follow, scroll and resize anchoring.
 
 mod blocks;
+mod diff;
 pub(crate) mod markdown;
 pub(crate) mod style;
 mod syntax;
 mod table;
+mod tool;
 pub(crate) mod wrap;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use crate::model::{Activity, Item, MessageKind, Session};
+use crate::model::{Activity, Item, MessageKind, Session, SessionId, ToolKind, ToolStatus};
 use crate::settings::{Detail, Settings, Thoughts};
 
 pub use blocks::format_binary_size;
-pub use style::{RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan};
+pub use style::{
+    RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan, WordBg,
+};
 pub use syntax::Language;
 pub use wrap::effective_text_width;
 
 use blocks::{ItemContext, item_shows_row, render_item, render_sticky_prompt};
 use style::RenderOptions;
+use tool::{GroupRole, can_group};
 
 /// Hint shown in the transcript while the visible session has no items.
 pub const EMPTY_SESSION_HINT: &str = "Type a prompt. ? for help.";
@@ -32,6 +37,10 @@ pub struct TranscriptView {
     pub thoughts: Thoughts,
     pub detail: Detail,
     pub item_detail: HashMap<usize, Detail>,
+    /// The tool calls of the groups that the viewer opened. They show their own rows.
+    pub(crate) ungrouped: HashSet<usize>,
+    /// The item of the cursor of the viewer.
+    pub(crate) viewer_cursor: usize,
     scroll: ScrollState,
     cache: Mutex<LayoutCache>,
 }
@@ -42,6 +51,8 @@ impl Default for TranscriptView {
             thoughts: Thoughts::Folded,
             detail: Detail::Compact,
             item_detail: HashMap::new(),
+            ungrouped: HashSet::new(),
+            viewer_cursor: 0,
             scroll: ScrollState::Follow,
             cache: Mutex::new(LayoutCache::default()),
         }
@@ -54,6 +65,8 @@ impl Clone for TranscriptView {
             thoughts: self.thoughts,
             detail: self.detail,
             item_detail: self.item_detail.clone(),
+            ungrouped: self.ungrouped.clone(),
+            viewer_cursor: self.viewer_cursor,
             scroll: self.scroll.clone(),
             cache: Mutex::new(LayoutCache::default()),
         }
@@ -65,6 +78,8 @@ impl PartialEq for TranscriptView {
         self.thoughts == other.thoughts
             && self.detail == other.detail
             && self.item_detail == other.item_detail
+            && self.ungrouped == other.ungrouped
+            && self.viewer_cursor == other.viewer_cursor
             && self.scroll == other.scroll
     }
 }
@@ -131,6 +146,9 @@ struct CachedItem {
     streaming: bool,
     dimmed: bool,
     override_detail: Option<Detail>,
+    role: GroupRole,
+    /// The spinner step of an in-progress tool call.
+    spinner: Option<usize>,
     spacing: SpacingKind,
     /// `source_offset` of each rendered row of this item.
     row_offsets: Vec<usize>,
@@ -148,9 +166,18 @@ struct LayoutCache {
 }
 
 impl LayoutCache {
-    fn refresh(&mut self, session: &Session, view: &TranscriptView, options: RenderOptions) {
+    fn refresh(
+        &mut self,
+        session: &Session,
+        view: &TranscriptView,
+        ctx: &ItemContext<'_>,
+        options: RenderOptions,
+    ) {
         let params = CacheParams {
-            options,
+            options: RenderOptions {
+                spinner: None,
+                ..options
+            },
             thoughts: view.thoughts,
             detail: view.detail,
         };
@@ -165,9 +192,9 @@ impl LayoutCache {
             self.items.truncate(timeline_items.len());
         }
 
-        let cwd = session.cwd.as_deref();
         let running = session.activity() == Activity::Running;
         let newest = session.newest_item();
+        let roles = all_roles(timeline_items, view);
 
         for (idx, item) in timeline_items.iter().enumerate() {
             let rev = session.timeline.revision_of(idx);
@@ -176,28 +203,31 @@ impl LayoutCache {
                 && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
             let dimmed = session.is_dimmed(idx);
             let override_detail = view.item_detail.get(&idx).copied();
+            let role = roles[idx];
+            let spinner = options.spinner.filter(
+                |_| matches!(item, Item::ToolCall(call) if call.status == ToolStatus::InProgress),
+            );
 
             let up_to_date = self.items.get(idx).is_some_and(|cached| {
                 cached.revision == rev
                     && cached.streaming == streaming
                     && cached.dimmed == dimmed
                     && cached.override_detail == override_detail
+                    && cached.role == role
+                    && cached.spinner == spinner
             });
 
             if !up_to_date {
                 let eff_detail = override_detail.unwrap_or(view.detail);
-                let rows = render_item(
-                    item,
-                    ItemContext {
-                        session_cwd: cwd,
-                        thoughts: view.thoughts,
-                        detail: eff_detail,
-                        thought_streams: streaming,
-                        dimmed,
-                        spinner_step: 0,
-                        options,
-                    },
-                );
+                let item_ctx = ItemContext {
+                    thoughts: view.thoughts,
+                    detail: eff_detail,
+                    role,
+                    thought_streams: streaming,
+                    dimmed,
+                    ..*ctx
+                };
+                let rows = render_item(item, item_ctx);
                 let spacing = spacing_kind(item, rows.len());
                 let row_offsets = rows.iter().map(|r| r.source_offset).collect();
                 let entry = CachedItem {
@@ -205,6 +235,8 @@ impl LayoutCache {
                     streaming,
                     dimmed,
                     override_detail,
+                    role,
+                    spinner,
                     spacing,
                     row_offsets,
                 };
@@ -325,7 +357,8 @@ pub(crate) fn scroll_up(session: &mut Session, viewport_height: usize, options: 
     let viewport = viewport_height.max(1);
     let view_snapshot = session.transcript.clone();
     let mut cache = session.transcript.cache.lock().unwrap();
-    cache.refresh(session, &view_snapshot, options);
+    let ctx = layout_context(session, options);
+    cache.refresh(session, &view_snapshot, &ctx, options);
     let total = cache.total_rows;
     let max_top = total.saturating_sub(viewport);
     let cur_top = match view_snapshot.scroll {
@@ -360,7 +393,8 @@ pub(crate) fn scroll_down(session: &mut Session, viewport_height: usize, options
     let viewport = viewport_height.max(1);
     let view_snapshot = session.transcript.clone();
     let mut cache = session.transcript.cache.lock().unwrap();
-    cache.refresh(session, &view_snapshot, options);
+    let ctx = layout_context(session, options);
+    cache.refresh(session, &view_snapshot, &ctx, options);
     let max_top = cache.total_rows.saturating_sub(viewport);
     let step = (viewport / 2).max(1);
     let new_top = top.saturating_add(step);
@@ -382,7 +416,8 @@ pub(crate) fn scroll_top(session: &mut Session, viewport_height: usize, options:
     let viewport = viewport_height.max(1);
     let view_snapshot = session.transcript.clone();
     let mut cache = session.transcript.cache.lock().unwrap();
-    cache.refresh(session, &view_snapshot, options);
+    let ctx = layout_context(session, options);
+    cache.refresh(session, &view_snapshot, &ctx, options);
     let max_top = cache.total_rows.saturating_sub(viewport);
     let cur_top = match view_snapshot.scroll {
         ScrollState::Follow => max_top,
@@ -422,7 +457,8 @@ pub(crate) fn reanchor_on_resize(
     let viewport = viewport_height.max(1);
     let view_snapshot = session.transcript.clone();
     let mut cache = session.transcript.cache.lock().unwrap();
-    cache.refresh(session, &view_snapshot, options);
+    let ctx = layout_context(session, options);
+    cache.refresh(session, &view_snapshot, &ctx, options);
     let max_top = cache.total_rows.saturating_sub(viewport);
     let new_top = cache.row_for_anchor(anchor).min(max_top);
     let refreshed_anchor = cache.anchor_at(new_top);
@@ -438,6 +474,7 @@ pub(crate) fn reanchor_on_resize(
 pub(crate) fn render_session_frame(
     session: &Session,
     settings: &Settings,
+    child_title: &dyn Fn(&SessionId) -> Option<String>,
     width: u16,
     height: u16,
     spinner_step: usize,
@@ -455,9 +492,28 @@ pub(crate) fn render_session_frame(
         width: text_width,
         ascii: settings.ui.ascii,
         syntax_highlight: settings.transcript.syntax_highlight,
+        diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
+        // A session that loads shows no motion.
+        spinner: settings
+            .ui
+            .animations
+            .then_some(spinner_step)
+            .filter(|_| !session.is_loading()),
     };
 
+    let ctx = ItemContext {
+        session_cwd: session.cwd.as_deref(),
+        terminals: &session.terminals,
+        child_title,
+        thoughts: session.transcript.thoughts,
+        detail: session.transcript.detail,
+        role: GroupRole::Single,
+        thought_streams: false,
+        dimmed: false,
+        spinner_step,
+        options,
+    };
     let items = session.timeline.items();
     if items.is_empty() {
         let cut = crate::safety::truncate_to_width_ellipsis(
@@ -476,19 +532,11 @@ pub(crate) fn render_session_frame(
     }
 
     match session.transcript.scroll {
-        ScrollState::Follow => {
-            render_following(session, viewport, spinner_step, options, text_width)
-        }
+        ScrollState::Follow => render_following(session, &ctx, viewport, options, text_width),
         ScrollState::At {
             top, seen_items, ..
         } => render_scrolled(
-            session,
-            top,
-            seen_items,
-            viewport,
-            spinner_step,
-            options,
-            text_width,
+            session, &ctx, top, seen_items, viewport, options, text_width,
         ),
     }
 }
@@ -498,13 +546,12 @@ pub(crate) fn render_session_frame(
 /// 10 000-item timeline.
 fn render_following(
     session: &Session,
+    ctx: &ItemContext<'_>,
     viewport: usize,
-    spinner_step: usize,
     options: RenderOptions,
     text_width: usize,
 ) -> TranscriptFrame {
     let items = session.timeline.items();
-    let cwd = session.cwd.as_deref();
     let running = session.activity() == Activity::Running;
     let newest = session.newest_item();
     let view = &session.transcript;
@@ -520,18 +567,15 @@ fn render_following(
             && newest == Some(idx)
             && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
         let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
-        let item_rows = render_item(
-            item,
-            ItemContext {
-                session_cwd: cwd,
-                thoughts: view.thoughts,
-                detail: eff_detail,
-                thought_streams: streaming,
-                dimmed: session.is_dimmed(idx),
-                spinner_step,
-                options,
-            },
-        );
+        let item_ctx = ItemContext {
+            thoughts: view.thoughts,
+            detail: eff_detail,
+            role: role_at(items, idx, view),
+            thought_streams: streaming,
+            dimmed: session.is_dimmed(idx),
+            ..*ctx
+        };
+        let item_rows = render_item(item, item_ctx);
         if item_rows.is_empty() {
             continue;
         }
@@ -591,21 +635,20 @@ fn render_following(
 /// Render `viewport` rows starting at `top` using the incremental layout cache.
 fn render_scrolled(
     session: &Session,
+    ctx: &ItemContext<'_>,
     top: usize,
     seen_items: usize,
     viewport: usize,
-    spinner_step: usize,
     options: RenderOptions,
     text_width: usize,
 ) -> TranscriptFrame {
     let items = session.timeline.items();
-    let cwd = session.cwd.as_deref();
     let running = session.activity() == Activity::Running;
     let newest = session.newest_item();
     let view = &session.transcript;
 
     let mut cache = view.cache.lock().unwrap();
-    cache.refresh(session, view, options);
+    cache.refresh(session, view, ctx, options);
     let total = cache.total_rows;
     let max_top = total.saturating_sub(viewport);
     let effective_top = top.min(max_top);
@@ -656,18 +699,15 @@ fn render_scrolled(
             && newest == Some(idx)
             && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
         let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
-        let rendered = render_item(
-            item,
-            ItemContext {
-                session_cwd: cwd,
-                thoughts: view.thoughts,
-                detail: eff_detail,
-                thought_streams: streaming,
-                dimmed: session.is_dimmed(idx),
-                spinner_step,
-                options,
-            },
-        );
+        let item_ctx = ItemContext {
+            thoughts: view.thoughts,
+            detail: eff_detail,
+            role: cache.items[idx].role,
+            thought_streams: streaming,
+            dimmed: session.is_dimmed(idx),
+            ..*ctx
+        };
+        let rendered = render_item(item, item_ctx);
         for (r_i, row) in rendered.into_iter().enumerate() {
             let global_row = item_start + r_i;
             if global_row < effective_top {
@@ -751,4 +791,214 @@ fn newest_user_message_at_or_before(
         }
     }
     None
+}
+
+/// The context of a layout that counts rows only. The row count of an item
+/// does not depend on the title of a child session.
+fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> {
+    ItemContext {
+        session_cwd: session.cwd.as_deref(),
+        terminals: &session.terminals,
+        child_title: &|_| None,
+        thoughts: session.transcript.thoughts,
+        detail: session.transcript.detail,
+        role: GroupRole::Single,
+        thought_streams: false,
+        dimmed: false,
+        spinner_step: 0,
+        options,
+    }
+}
+
+/// Whether the item at `idx` is a tool call that a group can hold.
+fn is_member(items: &[Item], idx: usize, view: &TranscriptView) -> bool {
+    matches!(&items[idx], Item::ToolCall(call) if can_group(call))
+        && view.item_detail.get(&idx).copied().unwrap_or(view.detail) == Detail::Compact
+        && !view.ungrouped.contains(&idx)
+}
+
+/// The members of the group that starts at the member `first`: the members
+/// after it up to an item that shows a row and is not a member.
+fn run_from(items: &[Item], first: usize, view: &TranscriptView) -> Vec<usize> {
+    let mut run = vec![first];
+    for idx in first + 1..items.len() {
+        if is_member(items, idx, view) {
+            run.push(idx);
+        } else if item_shows_row(&items[idx], view.thoughts) {
+            break;
+        }
+    }
+    run
+}
+
+fn group_counts(items: &[Item], run: &[usize]) -> GroupRole {
+    let kind = |idx: usize| match &items[idx] {
+        Item::ToolCall(call) => call.kind.clone(),
+        _ => ToolKind::Other,
+    };
+    GroupRole::Leader {
+        reads: run
+            .iter()
+            .filter(|&&idx| kind(idx) == ToolKind::Read)
+            .count(),
+        searches: run
+            .iter()
+            .filter(|&&idx| kind(idx) == ToolKind::Search)
+            .count(),
+    }
+}
+
+/// The place of the item `idx` in a group.
+fn role_at(items: &[Item], idx: usize, view: &TranscriptView) -> GroupRole {
+    if !is_member(items, idx, view) {
+        return GroupRole::Single;
+    }
+    let mut first = idx;
+    let mut back = idx;
+    while back > 0 {
+        back -= 1;
+        if is_member(items, back, view) {
+            first = back;
+        } else if item_shows_row(&items[back], view.thoughts) {
+            break;
+        }
+    }
+    let run = run_from(items, first, view);
+    if run.len() < 2 {
+        GroupRole::Single
+    } else if idx == first {
+        group_counts(items, &run)
+    } else {
+        GroupRole::Member
+    }
+}
+
+/// The place of each item in a group.
+fn all_roles(items: &[Item], view: &TranscriptView) -> Vec<GroupRole> {
+    let mut roles = vec![GroupRole::Single; items.len()];
+    let mut idx = 0;
+    while idx < items.len() {
+        if !is_member(items, idx, view) {
+            idx += 1;
+            continue;
+        }
+        let run = run_from(items, idx, view);
+        if run.len() >= 2 {
+            roles[idx] = group_counts(items, &run);
+            for &member in &run[1..] {
+                roles[member] = GroupRole::Member;
+            }
+        }
+        idx = run.last().map_or(idx + 1, |last| last + 1);
+    }
+    roles
+}
+
+/// Where the cursor of the viewer goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CursorMove {
+    Up(usize),
+    Down(usize),
+    Top,
+    Bottom,
+}
+
+/// The items that the cursor of the viewer can stand on: the items with a
+/// row, but not the members of a group. A group stands for its members.
+fn viewer_stops(session: &Session) -> Vec<usize> {
+    let view = &session.transcript;
+    let items = session.timeline.items();
+    let roles = all_roles(items, view);
+    (0..items.len())
+        .filter(|&idx| {
+            roles[idx] != GroupRole::Member && item_shows_row(&items[idx], view.thoughts)
+        })
+        .collect()
+}
+
+/// The item of the cursor of the viewer. It is always an item that shows a row.
+pub(crate) fn viewer_cursor(session: &Session) -> Option<usize> {
+    let stops = viewer_stops(session);
+    let at = session.transcript.viewer_cursor;
+    stops
+        .iter()
+        .copied()
+        .rev()
+        .find(|&idx| idx <= at)
+        .or_else(|| stops.first().copied())
+}
+
+/// Move the cursor of the viewer.
+pub(crate) fn viewer_move(session: &mut Session, movement: CursorMove) {
+    let stops = viewer_stops(session);
+    let Some(current) = viewer_cursor(session) else {
+        return;
+    };
+    let place = stops.iter().position(|&idx| idx == current).unwrap_or(0);
+    let target = match movement {
+        CursorMove::Up(count) => place.saturating_sub(count),
+        CursorMove::Down(count) => (place + count).min(stops.len() - 1),
+        CursorMove::Top => 0,
+        CursorMove::Bottom => stops.len() - 1,
+    };
+    session.transcript.viewer_cursor = stops[target];
+}
+
+/// `view.toggle_item`: on a group row, show the rows of its tool calls. On
+/// another row, open or fold that item.
+pub(crate) fn viewer_toggle_item(session: &mut Session) {
+    let Some(cursor) = viewer_cursor(session) else {
+        return;
+    };
+    let view = &session.transcript;
+    let items = session.timeline.items();
+    if matches!(role_at(items, cursor, view), GroupRole::Leader { .. }) {
+        let run = run_from(items, cursor, view);
+        session.transcript.ungrouped.extend(run);
+        return;
+    }
+    let view = &mut session.transcript;
+    let current = view
+        .item_detail
+        .get(&cursor)
+        .copied()
+        .unwrap_or(view.detail);
+    let next = match current {
+        Detail::Compact => Detail::Full,
+        Detail::Full => Detail::Compact,
+    };
+    view.item_detail.insert(cursor, next);
+}
+
+/// `view.toggle_all`: open each tool call when one shows folded detail. If
+/// not, fold each tool call, and the groups show again.
+pub(crate) fn viewer_toggle_all(session: &mut Session) {
+    let calls: Vec<usize> = session
+        .timeline
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches!(item, Item::ToolCall(_)))
+        .map(|(idx, _)| idx)
+        .collect();
+    let view = &mut session.transcript;
+    let folded = calls
+        .iter()
+        .any(|idx| view.item_detail.get(idx).copied().unwrap_or(view.detail) == Detail::Compact);
+    view.ungrouped.clear();
+    let next = if folded {
+        Detail::Full
+    } else {
+        Detail::Compact
+    };
+    for idx in calls {
+        view.item_detail.insert(idx, next);
+    }
+}
+
+/// Put the cursor of the viewer on the last item that shows a row.
+pub(crate) fn viewer_open(session: &mut Session) {
+    if let Some(&last) = viewer_stops(session).last() {
+        session.transcript.viewer_cursor = last;
+    }
 }
