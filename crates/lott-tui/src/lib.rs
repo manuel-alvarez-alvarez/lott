@@ -1084,6 +1084,11 @@ fn status_context(
 ) -> StatusContext {
     let mut context = state.status_context().clone();
     context.command = command.clone();
+    // The view names each entry that `lott` adds for the agent, never its value.
+    context.environment = command
+        .as_ref()
+        .map(|command| command.env.keys().cloned().collect())
+        .unwrap_or_default();
     context.terminal = [
         (probes.extended_keyboard, "extended keyboard"),
         (probes.synchronized_output, "synchronized output"),
