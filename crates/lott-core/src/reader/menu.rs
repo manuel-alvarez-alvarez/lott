@@ -209,7 +209,7 @@ impl State {
             Overlay::SubagentList => {
                 let view = self.subagent_list()?;
                 lines.push("Subagents".to_owned());
-                filter = String::new();
+                filter = view.filter.clone();
                 for row in &view.rows {
                     steps.push(choices.len());
                     choices.push(row.text(ascii));

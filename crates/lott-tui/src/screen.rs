@@ -289,8 +289,13 @@ fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
         return;
     };
     let width = usize::from(area.width);
+    let title = if list.filter.is_empty() {
+        "Subagents".to_owned()
+    } else {
+        format!("Subagents: {}", list.filter)
+    };
     frame.render_widget(
-        Line::from("Subagents").style(pal.text(Role::Accent)),
+        Line::from(title).style(pal.text(Role::Accent)),
         Rect::new(area.x, area.y, area.width, 1),
     );
     if area.height < 2 {

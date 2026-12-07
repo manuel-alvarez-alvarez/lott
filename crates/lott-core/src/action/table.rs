@@ -585,7 +585,9 @@ pub(super) static ACTIONS: &[Action] = &[
         slash: None,
         argument: None,
         command: false,
-        defaults: &[(Composer, &["alt+_"])],
+        // A terminal without the extended keyboard protocol sends `ESC _` for
+        // `alt+_`, and the decoder reads it as the start of an APC string.
+        defaults: &[(Composer, &["alt+_", "alt+shift+z"])],
     },
     Action {
         id: "list.up",

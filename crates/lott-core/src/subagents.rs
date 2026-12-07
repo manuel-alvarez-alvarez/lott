@@ -25,6 +25,8 @@ pub(crate) const CHILD_ACTIONS: [&str; 6] = [
 #[derive(Debug, Default)]
 pub(crate) struct SubagentListState {
     pub selected: usize,
+    /// The text of the filter. The rows show only the matches.
+    pub filter: String,
 }
 
 /// One row of the subagent list.
@@ -61,6 +63,7 @@ impl SubagentRow {
 /// The subagent list overlay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentListView {
+    pub filter: String,
     pub rows: Vec<SubagentRow>,
     pub selected: usize,
 }
@@ -103,15 +106,40 @@ impl State {
             .collect()
     }
 
+    /// The rows of the subagent list that match its filter text.
+    fn subagent_list_rows(&self) -> Vec<SubagentRow> {
+        let needle = self.subagent_list.filter.to_lowercase();
+        let ascii = self.settings.ui.ascii;
+        let mut rows = self.subagent_rows();
+        rows.retain(|row| row.text(ascii).to_lowercase().contains(&needle));
+        rows
+    }
+
+    /// Put `text` in the filter of the subagent list, or remove its last
+    /// character when `text` is `None`.
+    pub(crate) fn subagent_list_filter(&mut self, text: Option<char>) {
+        match text {
+            Some(c) => self.subagent_list.filter.push(c),
+            None => {
+                self.subagent_list.filter.pop();
+            }
+        }
+        self.subagent_list.selected = 0;
+    }
+
     /// The subagent list, while its overlay is open.
     pub fn subagent_list(&self) -> Option<SubagentListView> {
         (self.views.overlay() == Some(Overlay::SubagentList)).then(|| {
-            let rows = self.subagent_rows();
+            let rows = self.subagent_list_rows();
             let selected = self
                 .subagent_list
                 .selected
                 .min(rows.len().saturating_sub(1));
-            SubagentListView { rows, selected }
+            SubagentListView {
+                filter: self.subagent_list.filter.clone(),
+                rows,
+                selected,
+            }
         })
     }
 
@@ -178,7 +206,7 @@ impl State {
 
     /// A key of the subagent list.
     pub(crate) fn run_subagent_list(&mut self, id: &str) {
-        let rows = self.subagent_rows();
+        let rows = self.subagent_list_rows();
         let last = rows.len().saturating_sub(1);
         let selected = self.subagent_list.selected.min(last);
         match id {

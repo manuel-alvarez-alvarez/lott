@@ -831,6 +831,9 @@ impl State {
                             self.queue_overlay.filter.push(text);
                             self.queue_overlay.selected = 0;
                         }
+                        Focus::Overlay(Overlay::SubagentList) => {
+                            self.subagent_list_filter(Some(text));
+                        }
                         Focus::Dialog(Dialog::Rename) => self.rename_insert(&text.to_string()),
                         Focus::Overlay(Overlay::SessionList) => {
                             self.session_list.filter.push(text);
@@ -872,6 +875,9 @@ impl State {
                             Focus::Overlay(Overlay::Queue) => {
                                 self.queue_overlay.filter.pop();
                                 self.queue_overlay.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::SubagentList) => {
+                                self.subagent_list_filter(None);
                             }
                             Focus::Overlay(Overlay::SessionList) => {
                                 self.session_list.filter.pop();
