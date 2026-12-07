@@ -79,12 +79,12 @@ pub(crate) struct Refreshed {
 
 impl Look {
     /// The name of the theme that the user or the settings gave, else the
-    /// default theme of `depth`.
-    pub(crate) fn wanted<'a>(&'a self, settings: &'a Settings, depth: Depth) -> &'a str {
+    /// default theme.
+    pub(crate) fn wanted<'a>(&'a self, settings: &'a Settings) -> &'a str {
         self.chosen
             .as_deref()
             .or(settings.ui.theme.as_deref())
-            .unwrap_or_else(|| default_name(depth))
+            .unwrap_or(default_name())
     }
 
     /// Build the theme again from `settings`.
@@ -99,12 +99,12 @@ impl Look {
             self.environment.colorterm.as_deref(),
             self.environment.term.as_deref(),
         );
-        let name = self.wanted(settings, depth).to_owned();
+        let name = self.wanted(settings).to_owned();
         let mut notes = Vec::new();
         let theme = match self.catalog.theme_at(&name, tone, depth) {
             Some(theme) => theme,
             None => {
-                let fallback = default_name(depth);
+                let fallback = default_name();
                 if self.files_read && !self.catalog.is_broken(&name) {
                     notes.push(format!("Unknown theme {name}. Using {fallback}."));
                 }

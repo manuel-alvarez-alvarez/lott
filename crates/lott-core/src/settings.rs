@@ -137,7 +137,7 @@ pub enum Switch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ui {
-    /// `None`: the default theme of the colour depth.
+    /// `None`: the default theme, `terminal` at each colour depth.
     pub theme: Option<String>,
     pub background: Background,
     pub colors: Colors,

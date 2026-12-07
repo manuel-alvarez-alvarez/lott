@@ -206,13 +206,9 @@ pub(crate) fn builtin_reference(name: &str, tone: Tone) -> (u8, u8, u8) {
 }
 
 /// The theme that `lott` uses with no `ui.theme`, and for a name that no
-/// theme has: `duet` at the colour depth `truecolor`, else `terminal`.
-pub fn default_name(depth: Depth) -> &'static str {
-    if depth == Depth::TrueColor {
-        "duet"
-    } else {
-        "terminal"
-    }
+/// theme has: `terminal` at each colour depth.
+pub fn default_name() -> &'static str {
+    "terminal"
 }
 
 /// The reference background of a built-in theme: `#1e1e1e` for a dark one,

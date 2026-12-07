@@ -1015,7 +1015,7 @@ fn an_empty_configuration_on_a_truecolor_terminal_has_the_defaults_of_the_look()
     connect(&mut state);
     open(&mut state, "s1", "/work/app");
 
-    assert_eq!(state.theme().name(), "duet");
+    assert_eq!(state.theme().name(), "terminal");
     assert_eq!(state.settings().ui.icons, lott_core::settings::Icons::Auto);
     assert_eq!(
         state.settings().transcript.thoughts,

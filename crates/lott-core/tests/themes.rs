@@ -889,6 +889,18 @@ fn moving_the_selection_shows_the_theme_at_once() {
     assert_eq!(state.theme().name(), "light");
 }
 
+// Scenario: themes > Theme picker > Duet in the theme picker
+#[test]
+fn the_picker_lists_duet_first_and_shows_duet_when_selected() {
+    let mut state = picker_state();
+    assert_eq!(state.theme().name(), "terminal");
+    press(&mut state, "up");
+    let picker = state.theme_picker().expect("the picker stays open");
+    assert_eq!(picker.names[0], "duet");
+    assert_eq!(picker.names[picker.selected], "duet");
+    assert_eq!(state.theme().name(), "duet");
+}
+
 // Scenario: themes > Theme picker > Cancel the picker
 #[test]
 fn escape_restores_the_theme_from_before_the_picker() {
@@ -1042,10 +1054,11 @@ fn truecolor_state(edit: impl FnOnce(&mut Settings)) -> State {
 
 // Scenario: themes > Built-in themes > Default theme on a truecolor terminal
 #[test]
-fn the_default_theme_on_a_truecolor_terminal_is_duet() {
+fn the_default_theme_on_a_truecolor_terminal_is_terminal() {
     let state = truecolor_state(|_| {});
-    assert_eq!(state.colour_depth(), Depth::TrueColor);
-    assert_eq!(state.theme().name(), "duet");
+    assert_eq!(state.theme().name(), "terminal");
+    // The output writes no colour above the 16 ANSI colours.
+    assert_eq!(state.colour_depth(), Depth::Ansi16);
 }
 
 // Scenario: themes > Built-in themes > Default theme at 256 colours
@@ -1057,15 +1070,15 @@ fn the_default_theme_at_256_colours_is_terminal() {
 
 // Scenario: themes > Theme setting > Unknown theme on a truecolor terminal
 #[test]
-fn an_unknown_theme_on_a_truecolor_terminal_gives_duet() {
+fn an_unknown_theme_on_a_truecolor_terminal_gives_terminal() {
     let state = truecolor_state(|settings| settings.ui.theme = Some("solar".into()));
     assert!(
         state
             .notes()
             .iter()
-            .any(|note| note.text == "Unknown theme solar. Using duet.")
+            .any(|note| note.text == "Unknown theme solar. Using terminal.")
     );
-    assert_eq!(state.theme().name(), "duet");
+    assert_eq!(state.theme().name(), "terminal");
 }
 
 // Scenario: themes > Theme setting > Terminal theme on a truecolor terminal
@@ -1075,6 +1088,14 @@ fn the_terminal_theme_wins_over_the_default_on_a_truecolor_terminal() {
     assert_eq!(state.theme().name(), "terminal");
     // The output writes no colour above the 16 ANSI colours.
     assert_eq!(state.colour_depth(), Depth::Ansi16);
+}
+
+// Scenario: themes > Theme setting > Duet theme on a truecolor terminal
+#[test]
+fn the_duet_theme_on_a_truecolor_terminal_is_duet() {
+    let state = truecolor_state(|settings| settings.ui.theme = Some("duet".into()));
+    assert_eq!(state.colour_depth(), Depth::TrueColor);
+    assert_eq!(state.theme().name(), "duet");
 }
 
 // Scenario: themes > Theme setting > Duet theme on a 16-colour terminal
@@ -1095,7 +1116,7 @@ fn the_duet_theme_on_a_16_colour_terminal_has_its_16_colour_values() {
 
 // Scenario: themes > Faults of a custom theme > Broken theme file on a truecolor terminal
 #[test]
-fn a_broken_theme_file_on_a_truecolor_terminal_gives_duet() {
+fn a_broken_theme_file_on_a_truecolor_terminal_gives_terminal() {
     let mut state = truecolor_state(|settings| settings.ui.theme = Some("sea".into()));
     state.set_theme_files(vec![ThemeFile {
         name: "sea".into(),
@@ -1107,7 +1128,7 @@ fn a_broken_theme_file_on_a_truecolor_terminal_gives_duet() {
         .find(|note| note.text.contains("themes/sea.toml"))
         .expect("a note");
     assert!(note.text.contains("line 2"));
-    assert_eq!(state.theme().name(), "duet");
+    assert_eq!(state.theme().name(), "terminal");
 }
 
 /// The Duet table: the swatch, its dark and light values, and its roles.

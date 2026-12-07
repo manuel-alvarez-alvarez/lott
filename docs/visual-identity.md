@@ -7,7 +7,7 @@ It is the owner page of the identity. The specs own each exact value, and this p
 
 `lott` shows a conversation on one calm column.
 The user selected this direction, Duet, in round four of the [UI identity research](research/ui-identity.md#selected-direction).
-Decision [0011](decisions/0011-shape-of-the-tui-with-duet.md) records the shape, and decision [0010](decisions/0010-signature-default-theme.md) records the default theme.
+Decision [0011](decisions/0011-shape-of-the-tui-with-duet.md) records the shape, and decision [0012](decisions/0012-terminal-default-theme-and-live-background.md) records the default theme.
 
 ## What has the most weight
 
@@ -31,7 +31,7 @@ Each hue has one meaning:
 | Green and red | A good result and a failure, and the lines of a diff |
 
 The signature theme `duet` has a dark and a light variant. `lott` selects the variant from the background of the terminal.
-`duet` is the default theme on a truecolor terminal. On each other terminal, the theme `terminal` stays the default, with the colours of the user. A theme that the user sets wins.
+`terminal` is the default theme at each colour depth. It follows the colours of the user's terminal and paints no canvas. The theme `duet` stays a choice with `ui.theme` and the theme picker. A theme that the user sets wins.
 The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role.
 
 ## Structure

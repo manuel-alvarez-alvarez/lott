@@ -426,6 +426,37 @@ fn the_terminal_theme_writes_no_rgb_and_no_palette_sequence() {
     assert!(colour_sequences > 0, "the frames have ANSI colours");
 }
 
+// Scenario: themes > Built-in themes > Default theme on a truecolor terminal
+#[test]
+fn with_no_theme_setting_a_truecolor_terminal_gets_no_rgb_and_no_canvas() {
+    let mut state = state_with(|_| {});
+    state.set_colour_environment(ColourEnvironment {
+        colorterm: Some("truecolor".into()),
+        ..ColourEnvironment::default()
+    });
+    agent(&mut state, "A reply with no colour of its own.");
+    terminal_call(&mut state, b"\x1b[38;2;255;0;0mX\x1b[0m\n");
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+
+    assert_eq!(state.theme().name(), "terminal");
+    for cell in buffer.content() {
+        assert!(
+            !matches!(cell.fg, Color::Rgb(..) | Color::Indexed(_)),
+            "no RGB or palette foreground: {:?}",
+            cell.fg
+        );
+        assert!(
+            !matches!(cell.bg, Color::Rgb(..) | Color::Indexed(_)),
+            "no RGB or palette background: {:?}",
+            cell.bg
+        );
+    }
+    // The terminal output of 24-bit red is drawn in the ANSI red.
+    let (x, y) = find(buffer, "X");
+    assert_eq!(buffer[(x, y)].fg, Color::LightRed);
+}
+
 // Scenario: themes > No colour > No colour sequence
 #[test]
 fn no_colour_writes_no_colour_parameter_and_keeps_reverse_video() {
