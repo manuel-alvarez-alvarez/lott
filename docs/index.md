@@ -7,6 +7,7 @@
 | [spec-workflow.md](spec-workflow.md) | Tells how to write and change specs. |
 | [guardrails.md](guardrails.md) | Tells what each check does and how to repair a failure. |
 | [references.md](references.md) | Links the outside sources of truth. |
+| [visual-identity.md](visual-identity.md) | Tells what makes the look of `lott` its own, and why. |
 
 ## Decision records
 
@@ -19,8 +20,10 @@
 | [0005-platforms.md](decisions/0005-platforms.md) | Records why the platforms are Linux and macOS. |
 | [0006-layered-architecture.md](decisions/0006-layered-architecture.md) | Records why the architecture has layered crates. |
 | [0007-acp-v1-default-v2-opt-in.md](decisions/0007-acp-v1-default-v2-opt-in.md) | Records why ACP v1 is the default and v2 is an option. |
-| [0008-shape-of-the-tui.md](decisions/0008-shape-of-the-tui.md) | Records the shape of the terminal UI. |
-| [0009-scope-of-the-first-tui.md](decisions/0009-scope-of-the-first-tui.md) | Records the scope of the first terminal UI. |
+| [0008-shape-of-the-tui.md](decisions/0008-shape-of-the-tui.md) | Records the shape of the terminal UI. Record 0011 replaces it. |
+| [0009-scope-of-the-first-tui.md](decisions/0009-scope-of-the-first-tui.md) | Records the scope of the first terminal UI. Record 0010 replaces it. |
+| [0010-signature-default-theme.md](decisions/0010-signature-default-theme.md) | Records the scope of the first terminal UI, with the signature theme `duet` as the default on truecolor terminals. |
+| [0011-shape-of-the-tui-with-duet.md](decisions/0011-shape-of-the-tui-with-duet.md) | Records the shape of the terminal UI with the structure of Duet: icon gutter, run rows, request bands and sheets. |
 
 ## Research
 

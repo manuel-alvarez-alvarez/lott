@@ -1,6 +1,6 @@
 # 0008: The shape of the terminal UI
 
-- Status: accepted
+- Status: replaced by [0011](0011-shape-of-the-tui-with-duet.md)
 - Date: 2026-12-06
 
 ## Decision

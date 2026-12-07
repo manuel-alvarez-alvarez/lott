@@ -1,6 +1,6 @@
 # 0009: The scope of the first terminal UI
 
-- Status: accepted
+- Status: replaced by [0010](0010-signature-default-theme.md)
 - Date: 2026-12-06
 
 ## Decision
