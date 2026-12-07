@@ -710,7 +710,7 @@ An unknown value MUST NOT end the connection and MUST NOT show as an error.
 | `state` of a `state_update` | The activity `busy`. |
 | `stopReason` of an `idle` state | The stop reason is the value as text. |
 | `type` of a background item | The item stays with its type name. |
-| `outcome`, `severity`, `category`, `fileType` | The value stays as text. |
+| `kind` of a permission option, `severity`, `category`, `fileType` | The value stays as text. |
 | `type` of an auth method | `lott` does not offer the method. The protocol log has a mark. |
 
 #### Scenario: Unknown stop reason
