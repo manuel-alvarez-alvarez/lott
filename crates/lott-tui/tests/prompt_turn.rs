@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use lott_core::model::{ReportedState, SessionEvent, SessionUpdate, StateReport, StopReason};
+use lott_core::model::{
+    BackgroundWork, ReportedState, SessionEvent, SessionUpdate, StateReport, StopReason,
+};
 use lott_core::{Abilities, AgentEvent, Chip, Event, Key, KeyCode, Settings, State, action};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -129,6 +131,47 @@ fn type_and_enter(state: &mut State, text: &str, at: Instant) {
         state.update_at(Event::Key(Key::plain(KeyCode::Char(c))), at);
     }
     state.update_at(Event::Key(Key::parse("enter").unwrap()), at);
+}
+
+// Scenario: prompt-turn > Background work row > Three types of background work
+#[test]
+fn the_live_area_draws_the_background_row() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    let report = |background| {
+        Event::Agent(AgentEvent::Session(SessionEvent::Update {
+            session: "s1".into(),
+            time: None,
+            update: SessionUpdate::State(StateReport {
+                state: ReportedState::Idle,
+                stop_reason: None,
+                background,
+            }),
+        }))
+    };
+    state.update_at(
+        report(Some(vec![
+            BackgroundWork::Terminal("t1".into()),
+            BackgroundWork::Terminal("t2".into()),
+            BackgroundWork::ToolCall("c1".into()),
+            BackgroundWork::Subagent("c2".into()),
+        ])),
+        base,
+    );
+
+    let rows = render(&state, 60, 12, base);
+    assert!(
+        rows.iter()
+            .any(|row| row == "Background: 2 terminals, 1 tool call, 1 subagent"),
+        "{rows:#?}"
+    );
+
+    state.update_at(report(Some(Vec::new())), base);
+    let rows = render(&state, 60, 12, base);
+    assert!(
+        !rows.iter().any(|row| row.contains("Background")),
+        "{rows:#?}"
+    );
 }
 
 // Scenario: prompt-turn > Queue rows > Two queued prompts

@@ -71,6 +71,16 @@ impl State {
         }
     }
 
+    /// The live session `id` reported a state that needs the user.
+    pub(crate) fn notify_needs_user(&mut self, id: &SessionId) {
+        let options = self.display_options();
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let title = session_title(session, options);
+        self.notify(NotifyEvent::NeedsYou, &title, "needs you");
+    }
+
     /// The agent process exited while `lott` runs.
     pub(crate) fn notify_agent_failure(&mut self, name: &str, kind: &FailureKind) {
         if matches!(kind, FailureKind::Exit(_)) {

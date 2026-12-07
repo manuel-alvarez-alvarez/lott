@@ -218,6 +218,14 @@ fn render_user_message(
     if logical_lines.is_empty() {
         logical_lines.push(vec![TranscriptSpan::new("", user_style)]);
     }
+    // A prompt that the agent did not take (v2) shows the mark and its cause.
+    if let Some(cause) = &msg.not_sent {
+        let mark = clean_multiline_with(&format!("not sent: {cause}"), TextPlace::Plain, display);
+        logical_lines.push(vec![TranscriptSpan::new(
+            mark.replace('\n', " "),
+            SpanStyle::role(SpanRole::Warning),
+        )]);
+    }
 
     let mut out = Vec::new();
     let mut cursor = 0usize;

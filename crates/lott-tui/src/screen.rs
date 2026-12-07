@@ -1144,11 +1144,11 @@ fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
     let queue = state.queue_rows();
     LiveArea {
         subagents: state.subagents_row(),
+        background: state.background_row(),
         status,
         plan,
         plan_styled,
         queue,
-        ..LiveArea::default()
     }
 }
 
