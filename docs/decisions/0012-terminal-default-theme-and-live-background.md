@@ -1,6 +1,6 @@
 # 0012: The scope of the first terminal UI, with the terminal colours as the default
 
-- Status: accepted
+- Status: replaced by [0013](0013-remove-the-duet-theme.md)
 - Date: 2026-12-07
 - Replaces: [0010](0010-signature-default-theme.md)
 

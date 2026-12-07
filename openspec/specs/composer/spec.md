@@ -789,7 +789,7 @@ The label SHALL give the state without the colour.
 - **THEN** the footer shows `Plan`
 
 #### Scenario: Composer without the keys
-- **WHEN** `ui.theme` is `duet`, the background is `dark` and the session list is open
+- **WHEN** a custom theme sets `border = "#90959d"` and the session list is open
 - **THEN** the rule of the composer has the colour `#90959d`
 
 ### Requirement: Composer under a dialog

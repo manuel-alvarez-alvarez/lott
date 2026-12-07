@@ -99,16 +99,10 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The built-in theme `name` for the background `tone`, at the colour
-    /// depth `truecolor`.
+    /// The built-in theme `name` for the background `tone`. A built-in
+    /// theme has the same values at each colour depth.
     pub fn builtin(name: &str, tone: Tone) -> Option<Theme> {
-        Theme::builtin_at(name, tone, Depth::TrueColor)
-    }
-
-    /// The built-in theme `name` for the background `tone` at `depth`.
-    /// Only `duet` has other values at a lower depth.
-    pub fn builtin_at(name: &str, tone: Tone, depth: Depth) -> Option<Theme> {
-        let values = builtin_values(name, tone, depth)?;
+        let values = builtin_values(name, tone)?;
         let reference = builtin_reference(name, tone);
         Some(Theme::new(name, values, reference, name != "terminal"))
     }
@@ -182,7 +176,7 @@ impl Theme {
     }
 }
 
-fn builtin_values(name: &str, tone: Tone, depth: Depth) -> Option<[Value; Role::COUNT]> {
+fn builtin_values(name: &str, tone: Tone) -> Option<[Value; Role::COUNT]> {
     let parse = |text: &str| Value::parse(text).unwrap_or(Value::DEFAULT);
     let fixed = |table: &[&str; Role::COUNT]| table.map(parse);
     Some(match name {
@@ -192,7 +186,6 @@ fn builtin_values(name: &str, tone: Tone, depth: Depth) -> Option<[Value; Role::
                 Tone::Light => light,
             })
         }),
-        "duet" => builtin::duet(tone, depth),
         "dark" => fixed(&builtin::DARK),
         "light" => fixed(&builtin::LIGHT),
         "dark-colorblind" => fixed(&builtin::DARK_COLORBLIND),
@@ -202,12 +195,8 @@ fn builtin_values(name: &str, tone: Tone, depth: Depth) -> Option<[Value; Role::
 }
 
 /// The reference background of a built-in theme or of a custom theme with
-/// this base: the canvas of the variant for `duet`, else the reference of
-/// [`builtin_tone`].
+/// this base: the reference of [`builtin_tone`].
 pub(crate) fn builtin_reference(name: &str, tone: Tone) -> (u8, u8, u8) {
-    if name == "duet" {
-        return builtin::duet_canvas(tone);
-    }
     builtin_tone(name, tone).reference()
 }
 

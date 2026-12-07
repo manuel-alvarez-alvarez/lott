@@ -68,9 +68,9 @@ A theme SHALL give each role one colour and zero or more styles. The styles SHAL
 - **THEN** the status icon of the tool call has the colour `#ff00ff`
 
 ### Requirement: Built-in themes
-`lott` SHALL have the built-in themes `duet`, `terminal`, `dark`, `light`, `dark-colorblind` and `light-colorblind`.
+`lott` SHALL have the built-in themes `terminal`, `dark`, `light`, `dark-colorblind` and `light-colorblind`.
 With no `ui.theme`, the theme SHALL be `terminal` at each colour depth.
-The reason is that the user prefers the colours of the terminal. The theme `duet` stays a choice through `ui.theme` and the theme picker.
+The reason is that the user prefers the colours of the terminal.
 Each built-in theme SHALL define each role of the role table.
 
 #### Scenario: Default theme
@@ -86,7 +86,7 @@ Each built-in theme SHALL define each role of the role table.
 - **THEN** `lott` uses the theme `terminal`
 
 #### Scenario: Complete built-in themes
-- **WHEN** a test reads each of the six built-in themes
+- **WHEN** a test reads each of the five built-in themes
 - **THEN** each role of the role table has a value in each theme
 
 ### Requirement: Colours of the terminal theme
@@ -214,12 +214,14 @@ A theme that the configuration names SHALL win over the default at each colour d
 - **AND** the terminal receives no RGB colour sequence
 
 #### Scenario: Duet theme on a 16-colour terminal
-- **WHEN** the colour depth is `16` and the configuration has `ui.theme = "duet"`
-- **THEN** `lott` uses the theme `duet` with its 16-colour values
+- **WHEN** the colour depth is `16`, the configuration has `ui.theme = "duet"` and no file `themes/duet.toml` exists
+- **THEN** a note shows `Unknown theme duet. Using terminal.`
+- **AND** `lott` uses the theme `terminal`
 
 #### Scenario: Duet theme on a truecolor terminal
-- **WHEN** the colour depth is `truecolor` and the configuration has `ui.theme = "duet"`
-- **THEN** `lott` uses the theme `duet`
+- **WHEN** the colour depth is `truecolor`, the configuration has `ui.theme = "duet"` and no file `themes/duet.toml` exists
+- **THEN** a note shows `Unknown theme duet. Using terminal.`
+- **AND** the terminal receives no RGB colour sequence
 
 ### Requirement: Custom theme files
 A custom theme SHALL be a file `themes/<name>.toml` in the directory of the configuration file.
@@ -330,7 +332,6 @@ With no usable variable, the background SHALL be `dark`.
 ### Requirement: Use of the background
 For the theme `terminal`, the background SHALL select the column of the terminal theme table. The same SHALL apply to a custom theme with the base `terminal`.
 The background SHALL also select the reference background of such a custom theme: `#1e1e1e` for `dark`, `#ffffff` for `light`.
-The requirement `Variant of the Duet theme` gives the use of the background for `duet`.
 The background MUST NOT change a role of a fixed theme or of a custom theme with a fixed base.
 
 #### Scenario: Tint on a light terminal
@@ -405,9 +406,9 @@ The capability `accessibility` owns the marks that carry each meaning without co
 - **AND** the selected row of a list has the style reverse
 
 ### Requirement: Contrast
-For a fixed theme, for the theme `duet` and for a custom theme, `lott` SHALL check each pair of the contrast pair table.
+For a fixed theme and for a custom theme, `lott` SHALL check each pair of the contrast pair table.
 A pair SHALL count only when its two colours are RGB values or indexes above 15.
-The reference background SHALL be the one of the base of the theme. For `duet`, it SHALL be the canvas of the variant in effect.
+The reference background SHALL be the one of the base of the theme.
 Each such pair SHALL show with a contrast ratio of 4.5 to 1 or more. The ratio SHALL be the contrast ratio of WCAG.
 
 #### Scenario: Contrast pair table
@@ -431,8 +432,9 @@ Each such pair SHALL show with a contrast ratio of 4.5 to 1 or more. The ratio S
 - **THEN** `lott` draws `accent` as `#00aaff`
 
 #### Scenario: Duet needs no correction
-- **WHEN** a test reads the dark and the light values of the theme `duet`
-- **THEN** each pair of the contrast pair table has a ratio of 4.5 or more against the canvas of its variant
+- **WHEN** the colour depth is `truecolor` and the configuration has `ui.theme = "duet"`
+- **THEN** `lott` uses the theme `terminal`
+- **AND** each role has the value of the terminal theme table, with no correction
 
 ### Requirement: Contrast correction
 For a pair with a ratio under 4.5 to 1, `lott` SHALL mix the text colour with white or with black.
@@ -481,9 +483,9 @@ Each time the selection moves, the full screen SHALL show the selected theme at 
 - **AND** the footer shows `Set ui.theme = "light" in the configuration to keep it`
 
 #### Scenario: Duet in the theme picker
-- **WHEN** the theme is `terminal` and the user opens the theme picker and moves the selection to `duet`
-- **THEN** the picker lists `duet` first
-- **AND** the full screen shows the theme `duet`
+- **WHEN** the configuration has `ui.theme = "duet"`, no custom theme exists, and the user opens the theme picker
+- **THEN** the picker lists `terminal`, `dark`, `light`, `dark-colorblind` and `light-colorblind`, in this order, and no `duet`
+- **AND** the selection is on `terminal`
 
 ### Requirement: Theme by name
 With an argument, the action `theme.pick` SHALL set the theme of that name and SHALL open no overlay.
@@ -555,117 +557,6 @@ Each change of the theme, of the background or of the colour depth SHALL draw th
 - **WHEN** the user changes `ui.theme` in the file to `light` and runs `config.reload`
 - **THEN** each cell of the screen has a colour of the theme `light`
 
-### Requirement: Duet theme
-The theme `duet` SHALL give each role the value of its swatch in the Duet table, from the column of the background in effect.
-At the colour depth `truecolor` and `256`, `duet` SHALL use the RGB columns. The rule `Colours at a lower depth` applies at `256`.
-The styles of the Duet style table SHALL apply at each depth.
-The values come from the direction Duet that the user selected.
-
-#### Scenario: Duet table
-- **WHEN** `ui.theme` is `duet` and the colour depth is `truecolor`
-- **THEN** each role of a row has the RGB value of that row, from the column of the background in effect
-
-| Swatch | Dark | Light | Roles |
-| --- | --- | --- | --- |
-| `canvas` | `#111214` | `#fcfcfb` | `canvas_background` |
-| `fg` | `#e4e6e9` | `#1b1d20` | `text`, `agent`, `syntax_operator` |
-| `strong` | `#ffffff` | `#000000` | `user`, `selection_text` |
-| `thought` | `#bcc1c8` | `#454a52` | `thought` |
-| `dim` | `#90959d` | `#5e636b` | `text_dim`, `diff_context`, `mode_default`, `syntax_comment`, `syntax_punctuation`, `border`, `gutter`, `tool_text` |
-| `jade` | `#3fd6a0` | `#0a7350` | `accent`, `border_focus`, `avatar` |
-| `amber` | `#ffb02e` | `#8a5300` | `attention`, `warning`, `mode_other` |
-| `user_bg` | `#1f2227` | `#eef0f2` | `user_background` |
-| `thought_bg` | `#18191c` | `#f3f4f5` | `thought_background` |
-| `attn_bg` | `#201a10` | `#fff5e3` | `attention_background` |
-| `sel_bg` | `#24272c` | `#e9ebee` | `selection_background` |
-| `green` | `#7fd896` | `#1d6b35` | `success` |
-| `red` | `#f58a84` | `#a8302b` | `error` |
-| `info` | `#8fc0ef` | `#235f96` | `info`, `link`, `syntax_function` |
-| `match_bg` | `#4f4318` | `#f5e3a3` | `match_background` |
-| `match_cur_bg` | `#15573f` | `#a8e8cf` | `match_current_background` |
-| `add` | `#9ae0ad` | `#1f6436` | `diff_added` |
-| `del` | `#f5a3a3` | `#9b2a2e` | `diff_removed` |
-| `add_bg` | `#15281d` | `#e7f4ea` | `diff_added_background` |
-| `del_bg` | `#2f1a1c` | `#fbeaea` | `diff_removed_background` |
-| `add_word` | `#234a32` | `#c9e9d1` | `diff_added_word_background` |
-| `del_word` | `#552a2d` | `#f3cfd0` | `diff_removed_word_background` |
-| `code_bg` | `#18191c` | `#f3f4f5` | `code_background` |
-| `kw` | `#c9b2f5` | `#5e3fa3` | `syntax_keyword`, `shell` |
-| `str` | `#a9d6a0` | `#2d6a1b` | `syntax_string` |
-| `num` | `#e9c48a` | `#6e5220` | `syntax_number`, `syntax_constant` |
-| `type` | `#8fd9c4` | `#0d6650` | `syntax_type` |
-
-#### Scenario: Duet style table
-- **WHEN** `ui.theme` is `duet`
-- **THEN** each role of this table has the styles of its row, and each other role has no style
-
-| Role | Styles |
-| --- | --- |
-| `accent` | `bold` |
-| `border_focus` | `bold` |
-| `avatar` | `bold` |
-| `attention` | `bold` |
-| `thought` | `italic` |
-| `link` | `underline` |
-
-### Requirement: Variant of the Duet theme
-For the theme `duet`, and for a custom theme with the base `duet`, the background SHALL select the dark or the light values of the Duet tables.
-The reference background of a custom theme with the base `duet` SHALL be the canvas of that variant.
-
-#### Scenario: Duet on a light terminal
-- **WHEN** `ui.theme` is `duet`, the colour depth is `truecolor` and the background is `light`
-- **THEN** `canvas_background` is `#fcfcfb`
-- **AND** `avatar` is `#0a7350`
-
-#### Scenario: Duet on a dark terminal
-- **WHEN** `ui.theme` is `duet`, the colour depth is `truecolor` and the background is `dark`
-- **THEN** `canvas_background` is `#111214`
-- **AND** `avatar` is `#3fd6a0`
-
-### Requirement: Duet at 16 colours
-At the colour depth `16`, the theme `duet` SHALL give each swatch the value of the Duet 16-colour table, from the column of the background in effect.
-On `match_background` and on `match_current_background`, `duet` SHALL then draw the text in `black`.
-The structure of the screen SHALL stay the same at this depth: gutter, planes, bands and sheets. A plane with the value `default` SHALL keep its icon and its words.
-
-#### Scenario: Duet 16-colour table
-- **WHEN** `ui.theme` is `duet` and the colour depth is `16`
-- **THEN** each swatch of the Duet table has the value of its row, from the column of the background in effect
-
-| Swatch | Dark background | Light background |
-| --- | --- | --- |
-| `canvas` | `default` | `default` |
-| `fg` | `default` | `default` |
-| `strong` | `default bold` | `default bold` |
-| `thought` | `default` | `default` |
-| `dim` | `default dim` | `default dim` |
-| `jade` | `bright_green` | `green` |
-| `amber` | `yellow` | `yellow` |
-| `user_bg` | `bright_black` | `white` |
-| `thought_bg` | `default` | `default` |
-| `attn_bg` | `default` | `default` |
-| `sel_bg` | `bright_black` | `white` |
-| `green` | `green` | `green` |
-| `red` | `red` | `red` |
-| `info` | `blue` | `blue` |
-| `match_bg` | `yellow` | `yellow` |
-| `match_cur_bg` | `green` | `green` |
-| `add` | `green` | `green` |
-| `del` | `red` | `red` |
-| `add_bg` | `default` | `default` |
-| `del_bg` | `default` | `default` |
-| `add_word` | `default reverse` | `default reverse` |
-| `del_word` | `default reverse` | `default reverse` |
-| `code_bg` | `default` | `default` |
-| `kw` | `magenta` | `magenta` |
-| `str` | `green` | `green` |
-| `num` | `yellow` | `yellow` |
-| `type` | `cyan` | `cyan` |
-
-#### Scenario: No RGB at 16 colours
-- **WHEN** `ui.theme` is `duet`, the colour depth is `16`, and the screen shows a user message, a thought and a permission band
-- **THEN** the terminal receives no sequence that starts with `CSI 38 ; 2`, `CSI 48 ; 2`, `CSI 38 ; 5` or `CSI 48 ; 5`
-- **AND** the screen shows the user icon, the thought icon and the bar of the band
-
 ### Requirement: New roles in the fixed themes
 In the themes `dark`, `light`, `dark-colorblind` and `light-colorblind`, each role of the new role table SHALL have the value of its row, from the same theme.
 The three background roles SHALL be `default`, because these themes paint no canvas.
@@ -690,7 +581,7 @@ A cell with a different background role SHALL have that role. The canvas SHALL a
 At the colour depth `none`, `lott` SHALL paint no canvas.
 
 #### Scenario: Empty rows on the canvas
-- **WHEN** `ui.theme` is `duet`, the colour depth is `truecolor`, the background is `dark` and the transcript has empty rows
+- **WHEN** a custom theme sets `canvas_background = "#111214"`, the colour depth is `truecolor` and the transcript has empty rows
 - **THEN** each cell of those rows has the background `#111214`
 
 #### Scenario: Terminal theme paints no canvas
@@ -699,7 +590,7 @@ At the colour depth `none`, `lott` SHALL paint no canvas.
 
 ### Requirement: Live background change
 With `ui.background` `auto`, a light or dark report of the terminal during a session SHALL replace the background in effect.
-The change SHALL apply to each theme that has a dark column and a light column: `terminal`, `duet` and a custom theme with the base `terminal` or `duet`.
+The change SHALL apply to each theme that has a dark column and a light column: `terminal` and a custom theme with the base `terminal`.
 The screen SHALL be drawn again with the values of the new background, as the requirement `Redraw after a theme change` says.
 A report that equals the background in effect SHALL change nothing.
 
@@ -709,12 +600,12 @@ A report that equals the background in effect SHALL change nothing.
 - **AND** `user_background` is the ANSI colour white
 
 #### Scenario: Duet turns dark
-- **WHEN** `ui.background` is `auto`, `ui.theme` is `duet`, the colour depth is `truecolor`, the background is `light`, and the terminal sends `CSI ? 997 ; 1 n`
+- **WHEN** `ui.background` is `auto`, the configuration has `ui.theme = "duet"`, the background is `light`, and the terminal sends `CSI ? 997 ; 1 n`
 - **THEN** the background is `dark`
-- **AND** `canvas_background` is `#111214`
+- **AND** `lott` uses the theme `terminal`, with `user_background` the ANSI colour bright black
 
 #### Scenario: Custom theme with a base
-- **WHEN** `ui.background` is `auto`, the theme is a custom theme with the base `duet`, and the terminal sends a report that changes the background
+- **WHEN** `ui.background` is `auto`, the theme is a custom theme with the base `terminal`, and the terminal sends a report that changes the background
 - **THEN** the custom theme takes the values of the new background
 
 #### Scenario: Same report again
@@ -739,6 +630,6 @@ A fixed theme MUST NOT change after a palette report.
 - **AND** the screen does not change
 
 #### Scenario: Light setting wins over the report
-- **WHEN** `ui.background` is `light`, `ui.theme` is `duet`, and the terminal sends `CSI ? 997 ; 1 n`
+- **WHEN** `ui.background` is `light`, `ui.theme` is `terminal`, and the terminal sends `CSI ? 997 ; 1 n`
 - **THEN** the background is `light`
 - **AND** the screen does not change

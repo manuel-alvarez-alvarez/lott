@@ -161,10 +161,8 @@ impl<'a> Palette<'a> {
         } else {
             Role::MatchBackground
         };
-        let sixteen = self.depth == Depth::Ansi16;
-        if self.theme.name() == "terminal" || (self.theme.name() == "duet" && sixteen) {
-            // The theme `terminal`, and the theme `duet` at 16 colours, draw
-            // the text of a match in black.
+        if self.theme.name() == "terminal" {
+            // The theme `terminal` draws the text of a match in black.
             return self.fill(role).fg(Color::Black);
         }
         self.on(Role::Text, role)

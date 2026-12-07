@@ -105,14 +105,14 @@ impl Look {
         );
         let name = self.wanted(settings).to_owned();
         let mut notes = Vec::new();
-        let theme = match self.catalog.theme_at(&name, tone, depth) {
+        let theme = match self.catalog.theme(&name, tone) {
             Some(theme) => theme,
             None => {
                 let fallback = default_name();
                 if self.files_read && !self.catalog.is_broken(&name) {
                     notes.push(format!("Unknown theme {name}. Using {fallback}."));
                 }
-                Theme::builtin_at(fallback, tone, depth).unwrap_or_else(|| unreachable!())
+                Theme::builtin(fallback, tone).unwrap_or_else(|| unreachable!())
             }
         };
         let icons = find_form(settings.ui.icons, settings.ui.ascii, &self.icon_environment);

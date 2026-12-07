@@ -185,7 +185,6 @@ fn each_built_in_theme_gives_a_value_to_each_role() {
         [
             "dark",
             "dark-colorblind",
-            "duet",
             "light",
             "light-colorblind",
             "terminal"
@@ -202,7 +201,7 @@ fn each_built_in_theme_gives_a_value_to_each_role() {
         let theme = Theme::builtin(name, Tone::Dark).expect("a built-in theme");
         for role in Role::ALL {
             let value = theme.given(*role);
-            if name == "duet" || (name != "terminal" && painted(*role)) {
+            if name != "terminal" && painted(*role) {
                 assert!(
                     matches!(value.colour, Colour::Rgb(..)),
                     "{name} {} has an RGB colour",
@@ -486,7 +485,6 @@ fn the_picker_reads_the_theme_files_again_each_time_it_opens() {
     assert_eq!(
         picker.names,
         [
-            "duet",
             "terminal",
             "dark",
             "light",
@@ -506,7 +504,7 @@ fn a_file_name_that_does_not_match_the_pattern_is_ignored() {
         file("sea_x", "[colors]\naccent = \"magenta\""),
     ]);
     assert!(notes.is_empty());
-    assert_eq!(catalog.names().len(), 6);
+    assert_eq!(catalog.names().len(), 5);
 }
 
 // Scenario: themes > Custom theme format > One role on a base
@@ -880,8 +878,8 @@ fn picker_state() -> State {
 #[test]
 fn moving_the_selection_shows_the_theme_at_once() {
     let mut state = picker_state();
-    // The theme in effect is `terminal`, the second row after `duet`.
-    assert_eq!(state.theme_picker().expect("open").selected, 1);
+    // The theme in effect is `terminal`, the first row.
+    assert_eq!(state.theme_picker().expect("open").selected, 0);
     press(&mut state, "down");
     press(&mut state, "down");
     let picker = state.theme_picker().expect("the picker stays open");
@@ -891,14 +889,23 @@ fn moving_the_selection_shows_the_theme_at_once() {
 
 // Scenario: themes > Theme picker > Duet in the theme picker
 #[test]
-fn the_picker_lists_duet_first_and_shows_duet_when_selected() {
-    let mut state = picker_state();
-    assert_eq!(state.theme().name(), "terminal");
-    press(&mut state, "up");
-    let picker = state.theme_picker().expect("the picker stays open");
-    assert_eq!(picker.names[0], "duet");
-    assert_eq!(picker.names[picker.selected], "duet");
-    assert_eq!(state.theme().name(), "duet");
+fn the_picker_has_no_duet_and_starts_on_terminal() {
+    let mut state = state_of(|settings| settings.ui.theme = Some("duet".into()));
+    send(&mut state, "/theme");
+    assert!(state.take_theme_scan());
+    state.set_theme_files(Vec::new());
+    let picker = state.theme_picker().expect("the picker is open");
+    assert_eq!(
+        picker.names,
+        [
+            "terminal",
+            "dark",
+            "light",
+            "dark-colorblind",
+            "light-colorblind"
+        ]
+    );
+    assert_eq!(picker.names[picker.selected], "terminal");
 }
 
 // Scenario: themes > Theme picker > Cancel the picker
@@ -1092,26 +1099,35 @@ fn the_terminal_theme_wins_over_the_default_on_a_truecolor_terminal() {
 
 // Scenario: themes > Theme setting > Duet theme on a truecolor terminal
 #[test]
-fn the_duet_theme_on_a_truecolor_terminal_is_duet() {
+fn duet_on_a_truecolor_terminal_is_unknown_and_gives_terminal() {
     let state = truecolor_state(|settings| settings.ui.theme = Some("duet".into()));
-    assert_eq!(state.colour_depth(), Depth::TrueColor);
-    assert_eq!(state.theme().name(), "duet");
+    assert!(
+        state
+            .notes()
+            .iter()
+            .any(|note| note.text == "Unknown theme duet. Using terminal.")
+    );
+    assert_eq!(state.theme().name(), "terminal");
+    // The output writes no colour above the 16 ANSI colours.
+    assert_eq!(state.colour_depth(), Depth::Ansi16);
 }
 
 // Scenario: themes > Theme setting > Duet theme on a 16-colour terminal
 #[test]
-fn the_duet_theme_on_a_16_colour_terminal_has_its_16_colour_values() {
+fn duet_on_a_16_colour_terminal_is_unknown_and_gives_terminal() {
     let state = state_in(
         |settings| settings.ui.theme = Some("duet".into()),
         None,
         None,
     );
     assert_eq!(state.colour_depth(), Depth::Ansi16);
-    assert_eq!(state.theme().name(), "duet");
-    assert_eq!(
-        state.theme().value(Role::Avatar),
-        Value::parse("bright_green bold").unwrap()
+    assert!(
+        state
+            .notes()
+            .iter()
+            .any(|note| note.text == "Unknown theme duet. Using terminal.")
     );
+    assert_eq!(state.theme().name(), "terminal");
 }
 
 // Scenario: themes > Faults of a custom theme > Broken theme file on a truecolor terminal
@@ -1131,319 +1147,31 @@ fn a_broken_theme_file_on_a_truecolor_terminal_gives_terminal() {
     assert_eq!(state.theme().name(), "terminal");
 }
 
-/// The Duet table: the swatch, its dark and light values, and its roles.
-const DUET_TABLE: [(&str, &str, &str, &[&str]); 27] = [
-    ("canvas", "#111214", "#fcfcfb", &["canvas_background"]),
-    (
-        "fg",
-        "#e4e6e9",
-        "#1b1d20",
-        &["text", "agent", "syntax_operator"],
-    ),
-    ("strong", "#ffffff", "#000000", &["user", "selection_text"]),
-    ("thought", "#bcc1c8", "#454a52", &["thought"]),
-    (
-        "dim",
-        "#90959d",
-        "#5e636b",
-        &[
-            "text_dim",
-            "diff_context",
-            "mode_default",
-            "syntax_comment",
-            "syntax_punctuation",
-            "border",
-            "gutter",
-            "tool_text",
-        ],
-    ),
-    (
-        "jade",
-        "#3fd6a0",
-        "#0a7350",
-        &["accent", "border_focus", "avatar"],
-    ),
-    (
-        "amber",
-        "#ffb02e",
-        "#8a5300",
-        &["attention", "warning", "mode_other"],
-    ),
-    ("user_bg", "#1f2227", "#eef0f2", &["user_background"]),
-    ("thought_bg", "#18191c", "#f3f4f5", &["thought_background"]),
-    ("attn_bg", "#201a10", "#fff5e3", &["attention_background"]),
-    ("sel_bg", "#24272c", "#e9ebee", &["selection_background"]),
-    ("green", "#7fd896", "#1d6b35", &["success"]),
-    ("red", "#f58a84", "#a8302b", &["error"]),
-    (
-        "info",
-        "#8fc0ef",
-        "#235f96",
-        &["info", "link", "syntax_function"],
-    ),
-    ("match_bg", "#4f4318", "#f5e3a3", &["match_background"]),
-    (
-        "match_cur_bg",
-        "#15573f",
-        "#a8e8cf",
-        &["match_current_background"],
-    ),
-    ("add", "#9ae0ad", "#1f6436", &["diff_added"]),
-    ("del", "#f5a3a3", "#9b2a2e", &["diff_removed"]),
-    ("add_bg", "#15281d", "#e7f4ea", &["diff_added_background"]),
-    ("del_bg", "#2f1a1c", "#fbeaea", &["diff_removed_background"]),
-    (
-        "add_word",
-        "#234a32",
-        "#c9e9d1",
-        &["diff_added_word_background"],
-    ),
-    (
-        "del_word",
-        "#552a2d",
-        "#f3cfd0",
-        &["diff_removed_word_background"],
-    ),
-    ("code_bg", "#18191c", "#f3f4f5", &["code_background"]),
-    ("kw", "#c9b2f5", "#5e3fa3", &["syntax_keyword", "shell"]),
-    ("str", "#a9d6a0", "#2d6a1b", &["syntax_string"]),
-    (
-        "num",
-        "#e9c48a",
-        "#6e5220",
-        &["syntax_number", "syntax_constant"],
-    ),
-    ("type", "#8fd9c4", "#0d6650", &["syntax_type"]),
-];
-
-/// The Duet 16-colour table: the swatch and its dark and light values.
-const DUET_16_TABLE: [(&str, &str, &str); 27] = [
-    ("canvas", "default", "default"),
-    ("fg", "default", "default"),
-    ("strong", "default bold", "default bold"),
-    ("thought", "default", "default"),
-    ("dim", "default dim", "default dim"),
-    ("jade", "bright_green", "green"),
-    ("amber", "yellow", "yellow"),
-    ("user_bg", "bright_black", "white"),
-    ("thought_bg", "default", "default"),
-    ("attn_bg", "default", "default"),
-    ("sel_bg", "bright_black", "white"),
-    ("green", "green", "green"),
-    ("red", "red", "red"),
-    ("info", "blue", "blue"),
-    ("match_bg", "yellow", "yellow"),
-    ("match_cur_bg", "green", "green"),
-    ("add", "green", "green"),
-    ("del", "red", "red"),
-    ("add_bg", "default", "default"),
-    ("del_bg", "default", "default"),
-    ("add_word", "default reverse", "default reverse"),
-    ("del_word", "default reverse", "default reverse"),
-    ("code_bg", "default", "default"),
-    ("kw", "magenta", "magenta"),
-    ("str", "green", "green"),
-    ("num", "yellow", "yellow"),
-    ("type", "cyan", "cyan"),
-];
-
-/// The Duet style table.
-const DUET_STYLES: [(&str, &str); 6] = [
-    ("accent", "bold"),
-    ("border_focus", "bold"),
-    ("avatar", "bold"),
-    ("attention", "bold"),
-    ("thought", "italic"),
-    ("link", "underline"),
-];
-
-fn duet(tone: Tone, depth: Depth) -> Theme {
-    Theme::builtin_at("duet", tone, depth).expect("the theme duet")
-}
-
-/// The roles of the swatch `name` of the Duet table.
-fn swatch_roles(name: &str) -> Vec<Role> {
-    let row = DUET_TABLE
-        .iter()
-        .find(|row| row.0 == name)
-        .expect("a swatch");
-    row.3
-        .iter()
-        .map(|role| Role::from_name(role).expect("a role"))
-        .collect()
-}
-
-// Scenario: themes > Duet theme > Duet table
-#[test]
-fn each_role_of_duet_has_the_rgb_value_of_its_swatch() {
-    let mut covered = 0;
-    for (tone, light) in [(Tone::Dark, false), (Tone::Light, true)] {
-        let theme = duet(tone, Depth::TrueColor);
-        for (swatch, dark_value, light_value, _) in DUET_TABLE {
-            let text = if light { light_value } else { dark_value };
-            let expected = Value::parse(text).expect("a colour").colour;
-            for role in swatch_roles(swatch) {
-                assert_eq!(
-                    theme.given(role).colour,
-                    expected,
-                    "{swatch} {}",
-                    role.name()
-                );
-                covered += 1;
-            }
-        }
-    }
-    assert_eq!(covered, 2 * Role::COUNT, "the table names each role once");
-}
-
-// Scenario: themes > Duet theme > Duet style table
-#[test]
-fn the_roles_of_the_duet_style_table_have_their_styles() {
-    let theme = duet(Tone::Dark, Depth::TrueColor);
-    for role in Role::ALL {
-        let styles = theme.given(*role).styles;
-        let expected = DUET_STYLES
-            .iter()
-            .find(|(name, _)| *name == role.name())
-            .map(|(_, style)| *style);
-        let shown = [
-            (styles.bold, "bold"),
-            (styles.italic, "italic"),
-            (styles.underline, "underline"),
-            (styles.dim, "dim"),
-            (styles.reverse, "reverse"),
-        ]
-        .into_iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, name)| name)
-        .collect::<Vec<_>>();
-        assert_eq!(
-            shown,
-            expected.into_iter().collect::<Vec<_>>(),
-            "{}",
-            role.name()
-        );
-    }
-}
-
-// Scenario: themes > Variant of the Duet theme > Duet on a light terminal
-#[test]
-fn duet_on_a_light_terminal_has_the_light_values() {
-    let mut state = truecolor_state(|settings| settings.ui.theme = Some("duet".into()));
-    state.set_colour_environment(ColourEnvironment {
-        reported_background: Some((255, 255, 255)),
-        colorterm: Some("truecolor".into()),
-        ..ColourEnvironment::default()
-    });
-    let theme = state.theme();
-    assert_eq!(
-        theme.given(Role::CanvasBackground).colour,
-        Colour::Rgb(0xfc, 0xfc, 0xfb)
-    );
-    assert_eq!(
-        theme.value(Role::Avatar).colour,
-        Colour::Rgb(0x0a, 0x73, 0x50)
-    );
-}
-
-// Scenario: themes > Variant of the Duet theme > Duet on a dark terminal
-#[test]
-fn duet_on_a_dark_terminal_has_the_dark_values() {
-    let mut state = truecolor_state(|settings| settings.ui.theme = Some("duet".into()));
-    state.set_colour_environment(ColourEnvironment {
-        reported_background: Some((0, 0, 0)),
-        colorterm: Some("truecolor".into()),
-        ..ColourEnvironment::default()
-    });
-    let theme = state.theme();
-    assert_eq!(
-        theme.given(Role::CanvasBackground).colour,
-        Colour::Rgb(0x11, 0x12, 0x14)
-    );
-    assert_eq!(
-        theme.value(Role::Avatar).colour,
-        Colour::Rgb(0x3f, 0xd6, 0xa0)
-    );
-}
-
-// Scenario: themes > Duet at 16 colours > Duet 16-colour table
-#[test]
-fn each_swatch_of_duet_at_16_colours_has_the_value_of_its_row() {
-    for (tone, light) in [(Tone::Dark, false), (Tone::Light, true)] {
-        let theme = duet(tone, Depth::Ansi16);
-        for (swatch, dark_value, light_value) in DUET_16_TABLE {
-            let text = if light { light_value } else { dark_value };
-            let expected = Value::parse(text).expect("a value");
-            for role in swatch_roles(swatch) {
-                let given = theme.given(role);
-                assert_eq!(given.colour, expected.colour, "{swatch} {}", role.name());
-                // The styles of the row stay, under the Duet style table.
-                let styles = given.styles;
-                assert!(
-                    !expected.styles.bold || styles.bold,
-                    "{swatch} {} is bold",
-                    role.name()
-                );
-                assert!(!expected.styles.dim || styles.dim, "{swatch} dim");
-                assert!(
-                    !expected.styles.reverse || styles.reverse,
-                    "{swatch} reverse"
-                );
-            }
-        }
-    }
-}
-
 // Scenario: themes > Contrast > Duet needs no correction
 #[test]
-fn each_pair_of_duet_has_a_ratio_of_4_5_or_more_on_its_canvas() {
-    let mut pairs: Vec<(Role, Role)> = vec![
-        (Role::User, Role::UserBackground),
-        (Role::SelectionText, Role::SelectionBackground),
-        (Role::TextDim, Role::SelectionBackground),
-        (Role::Text, Role::MatchBackground),
-        (Role::Text, Role::MatchCurrentBackground),
-        (Role::DiffAdded, Role::DiffAddedBackground),
-        (Role::DiffAdded, Role::DiffAddedWordBackground),
-        (Role::DiffRemoved, Role::DiffRemovedBackground),
-        (Role::DiffRemoved, Role::DiffRemovedWordBackground),
-        (Role::Text, Role::CodeBackground),
-        (Role::Thought, Role::ThoughtBackground),
-        (Role::Text, Role::AttentionBackground),
-        (Role::TextDim, Role::AttentionBackground),
-        (Role::User, Role::AttentionBackground),
-        (Role::Attention, Role::AttentionBackground),
-    ];
-    pairs.extend(
-        Role::ALL
-            .iter()
-            .copied()
-            .filter(|role| role.name().starts_with("syntax_"))
-            .map(|role| (role, Role::CodeBackground)),
+fn duet_gives_the_terminal_theme_with_no_correction() {
+    let state = truecolor_state(|settings| settings.ui.theme = Some("duet".into()));
+    assert_eq!(state.theme().name(), "terminal");
+    // The dark column of the terminal theme table, as the spec gives it.
+    assert_eq!(
+        state.theme().value(Role::Text),
+        Value::parse("default").unwrap()
     );
-    for (tone, canvas) in [
-        (Tone::Dark, (0x11, 0x12, 0x14)),
-        (Tone::Light, (0xfc, 0xfc, 0xfb)),
-    ] {
-        let theme = duet(tone, Depth::TrueColor);
-        assert_eq!(theme.reference(), canvas);
-        for role in Role::ALL.iter().filter(|role| !role.is_background()) {
-            let given = theme.given(*role).colour.rgb().expect("RGB");
-            let ratio = contrast(given, canvas);
-            assert!(ratio >= 4.5, "{tone:?} {} has {ratio}", role.name());
-            assert_eq!(theme.value(*role), theme.given(*role), "no correction");
-        }
-        for (text, background) in &pairs {
-            let fg = theme.given(*text).colour.rgb().expect("RGB");
-            let bg = theme.given(*background).colour.rgb().expect("RGB");
-            let ratio = contrast(fg, bg);
-            assert!(
-                ratio >= 4.5,
-                "{tone:?}: {} on {} has {ratio}",
-                text.name(),
-                background.name()
-            );
-        }
+    assert_eq!(
+        state.theme().value(Role::TextDim),
+        Value::parse("default dim").unwrap()
+    );
+    assert_eq!(
+        state.theme().value(Role::Accent),
+        Value::parse("cyan").unwrap()
+    );
+    for role in Role::ALL {
+        assert_eq!(
+            state.theme().value(*role),
+            state.theme().given(*role),
+            "{} has no correction",
+            role.name()
+        );
     }
 }
 
@@ -1483,10 +1211,6 @@ fn all_values(state: &State) -> Vec<Value> {
         .collect()
 }
 
-fn canvas(state: &State) -> Colour {
-    state.theme().value(Role::CanvasBackground).colour
-}
-
 /// A state on a truecolor terminal that reported `background` at the start.
 fn reported_state(edit: impl FnOnce(&mut Settings), background: (u8, u8, u8)) -> State {
     let mut state = state_of(edit);
@@ -1522,19 +1246,24 @@ fn a_light_report_gives_the_terminal_theme_its_light_column() {
 
 // Scenario: themes > Live background change > Duet turns dark
 #[test]
-fn a_dark_report_gives_duet_its_dark_canvas() {
+fn a_dark_report_with_duet_gives_the_dark_column_of_terminal() {
     let mut state = reported_state(
-        |settings| {
-            settings.ui.theme = Some("duet".into());
-            settings.ui.colors = Colors::TrueColor;
-        },
+        |settings| settings.ui.theme = Some("duet".into()),
         (255, 255, 255),
     );
-    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    assert_eq!(state.theme().name(), "terminal");
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
 
     state.update(Event::PaletteReport(Tone::Dark));
 
-    assert_eq!(canvas(&state), Colour::Rgb(0x11, 0x12, 0x14));
+    assert_eq!(state.theme().name(), "terminal");
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(8)
+    );
 }
 
 // Scenario: themes > Live background change > Custom theme with a base
@@ -1549,17 +1278,29 @@ fn a_report_gives_a_custom_theme_with_a_base_the_values_of_the_new_background() 
     );
     state.set_theme_files(vec![file(
         "sea",
-        "base = \"duet\"\n[colors]\naccent = \"#00aaff\"",
+        "base = \"terminal\"\n[colors]\naccent = \"#00aaff\"",
     )]);
-    assert_eq!(canvas(&state), Colour::Rgb(0x11, 0x12, 0x14));
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(8)
+    );
 
     state.update(Event::PaletteReport(Tone::Light));
 
     assert_eq!(state.theme().name(), "sea");
-    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
-    let duet = Theme::builtin("duet", Tone::Light).expect("duet");
-    assert_eq!(state.theme().value(Role::Text), duet.value(Role::Text));
-    assert_ne!(state.theme().value(Role::Accent), duet.value(Role::Accent));
+    // The light column of the terminal theme table.
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
+    assert_eq!(
+        state.theme().value(Role::SyntaxKeyword).colour,
+        Colour::Ansi(5)
+    );
+    assert_eq!(
+        state.theme().given(Role::Accent).colour,
+        Colour::Rgb(0x00, 0xaa, 0xff)
+    );
 }
 
 // Scenario: themes > Live background change > Same report again
@@ -1642,19 +1383,20 @@ fn the_dark_setting_wins_over_a_light_report() {
 fn the_light_setting_wins_over_a_dark_report() {
     let mut state = state_of(|settings| {
         settings.ui.background = Background::Light;
-        settings.ui.theme = Some("duet".into());
-        settings.ui.colors = Colors::TrueColor;
+        settings.ui.theme = Some("terminal".into());
     });
-    state.set_colour_environment(ColourEnvironment {
-        colorterm: Some("truecolor".into()),
-        ..ColourEnvironment::default()
-    });
-    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
     let before = state.redraws();
 
     state.update(Event::PaletteReport(Tone::Dark));
 
-    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
     assert_eq!(state.redraws(), before, "the screen does not change");
 }
 

@@ -18,6 +18,9 @@ use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
+#[path = "support/rgb_theme.rs"]
+mod rgb_theme;
+
 fn session_event(event: SessionEvent) -> Event {
     Event::Agent(AgentEvent::Session(event))
 }
@@ -1798,15 +1801,15 @@ fn folded_thoughts() -> State {
 
 // ---- The identity of the transcript: the planes, the gutter, the roles. ----
 
-/// A session with the theme `duet` at the depth `truecolor`.
-fn duet_with(edit: impl FnOnce(&mut Settings)) -> State {
+/// A session with the custom theme `rgb` at the depth `truecolor`.
+fn rgb_with(edit: impl FnOnce(&mut Settings)) -> State {
     let mut settings = Settings::default();
-    settings.ui.theme = Some("duet".into());
+    settings.ui.theme = Some(rgb_theme::NAME.into());
     settings.ui.colors = lott_core::settings::Colors::TrueColor;
     settings.ui.animations = false;
     edit(&mut settings);
     let mut state = State::new(settings, Vec::new());
-    state.set_theme_files(Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     state.update(opened("s1"));
     state
 }
@@ -1869,7 +1872,7 @@ fn each_row_of_a_user_message_has_the_plane_of_its_own_text() {
 // Scenario: transcript > Shown and hidden thoughts > Shown thought
 #[test]
 fn the_card_of_a_thought_is_a_plane_as_wide_as_its_widest_row() {
-    let mut state = duet_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
+    let mut state = rgb_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
     state.update(update("s1", thought_chunk(None, "one\n\nthree words")));
 
     let terminal = draw(&state, 80, 12);
@@ -2022,7 +2025,7 @@ fn the_gutter_shows_only_ascii_with_ui_ascii() {
 // Requirement: themes > Colour roles: each style of the transcript comes from a role.
 #[test]
 fn each_part_of_the_transcript_takes_its_colour_from_its_role() {
-    let mut state = duet_with(|settings| settings.transcript.detail = Detail::Full);
+    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Full);
     typed(&mut state, "hi");
     state.update(key("enter"));
     state.update(update("s1", thought_chunk(None, "plan")));
@@ -2118,7 +2121,7 @@ fn the_plane_of_a_long_user_message_stops_before_the_time() {
     }
 }
 
-// ---- The run row of the Duet identity ----
+// ---- The run row of the identity ----
 
 const SUCCESS: Color = Color::Rgb(0x7f, 0xd8, 0x96);
 const ERROR: Color = Color::Rgb(0xf5, 0x8a, 0x84);
@@ -2162,7 +2165,7 @@ fn column_of(buffer: &Buffer, y: u16, symbol: &str) -> u16 {
 // Requirement: themes > Colour roles: the style of a run row comes from a role.
 #[test]
 fn a_folded_run_row_takes_its_styles_from_the_roles_gutter_tool_text_and_success() {
-    let mut state = duet_with(|_| {});
+    let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
         "Read a",
@@ -2190,7 +2193,7 @@ fn a_folded_run_row_takes_its_styles_from_the_roles_gutter_tool_text_and_success
 // Scenario: tool-calls > Status of a run > Run status table
 #[test]
 fn a_failed_run_row_has_the_failed_icon_with_the_role_error() {
-    let mut state = duet_with(|_| {});
+    let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
         "Read a",
@@ -2206,7 +2209,7 @@ fn a_failed_run_row_has_the_failed_icon_with_the_role_error() {
 // Scenario: tool-calls > Words of a run row > Present verb
 #[test]
 fn a_run_row_that_works_has_the_present_words_in_the_role_text_and_the_accent_mark() {
-    let mut state = duet_with(|_| {});
+    let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
         "Read a",
@@ -2228,7 +2231,7 @@ fn a_run_row_that_works_has_the_present_words_in_the_role_text_and_the_accent_ma
 // Scenario: tool-calls > Run that waits for the user > Waiting run
 #[test]
 fn a_run_row_that_waits_has_the_bar_and_the_words_in_the_role_attention() {
-    let mut state = duet_with(|_| {});
+    let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
         "Edit a",
@@ -2250,7 +2253,7 @@ fn a_run_row_that_waits_has_the_bar_and_the_words_in_the_role_attention() {
 // Scenario: tool-calls > Opened run > Run opened with Enter
 #[test]
 fn an_opened_run_has_the_open_icon_in_the_accent_and_the_hairline_in_the_role_border() {
-    let mut state = duet_with(|settings| settings.transcript.detail = Detail::Full);
+    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Full);
     state.update(call_of(
         "a",
         "Read a",

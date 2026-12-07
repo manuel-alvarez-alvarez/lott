@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::role::Role;
-use super::{BUILTIN_NAMES, Depth, Theme, Tone, Value, builtin_reference, builtin_values};
+use super::{BUILTIN_NAMES, Theme, Tone, Value, builtin_reference, builtin_values};
 
 /// One entry of the table `[colors]`, as TOML gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,19 +92,13 @@ impl Catalog {
         self.broken.contains(name)
     }
 
-    /// The theme `name` for the background `tone`, at the colour depth
-    /// `truecolor`.
+    /// The theme `name` for the background `tone`.
     pub fn theme(&self, name: &str, tone: Tone) -> Option<Theme> {
-        self.theme_at(name, tone, Depth::TrueColor)
-    }
-
-    /// The theme `name` for the background `tone` at `depth`.
-    pub fn theme_at(&self, name: &str, tone: Tone, depth: Depth) -> Option<Theme> {
-        if let Some(theme) = Theme::builtin_at(name, tone, depth) {
+        if let Some(theme) = Theme::builtin(name, tone) {
             return Some(theme);
         }
         let custom = self.custom.get(name)?;
-        let mut values = builtin_values(&custom.base, tone, depth)?;
+        let mut values = builtin_values(&custom.base, tone)?;
         for (role, value) in &custom.overrides {
             values[role.index()] = *value;
         }

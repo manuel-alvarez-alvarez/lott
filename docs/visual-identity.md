@@ -7,32 +7,33 @@ It is the owner page of the identity. The specs own each exact value, and this p
 
 `lott` shows a conversation on one calm column.
 The user selected this direction, Duet, in round four of the [UI identity research](research/ui-identity.md#selected-direction).
-Decision [0011](decisions/0011-shape-of-the-tui-with-duet.md) records the shape, and decision [0012](decisions/0012-terminal-default-theme-and-live-background.md) records the default theme.
+Decision [0011](decisions/0011-shape-of-the-tui-with-duet.md) records the shape, and decision [0013](decisions/0013-remove-the-duet-theme.md) records the themes.
 
 ## What has the most weight
 
 From the most weight to the least:
 
-1. A permission request and a question of the agent. Each one is an amber band in the flow of the conversation.
-2. The user message, on its own plane, and the agent message, with a jade agent icon.
+1. A permission request and a question of the agent. Each one is a band in the role `attention`, in the flow of the conversation.
+2. The user message, on its own plane, and the agent message, with the agent icon in the role `avatar`.
 3. The thought, on a tinted card.
 4. The tool calls. All tool calls between two messages fold into one row in words, such as `explored 2 files · edited parser.rs +1 −1 · ran cargo test`. The row opens when the user selects it.
-5. The chrome: rules, hints and footer items, in grey.
+5. The chrome: rules, hints and footer items, in dim text.
 
 ## Colour
 
-Each hue has one meaning:
+Each colour role has one meaning:
 
-| Hue | Meaning |
+| Role | Meaning |
 | --- | --- |
-| Graphite greys | The canvas, the text and the chrome |
-| Jade | The agent icon, the composer while it has the keys, and the selection bar |
-| Amber | A request of the agent, and the run row that waits for the user |
-| Green and red | A good result and a failure, and the lines of a diff |
+| `text`, `text_dim` and `canvas_background` | The text, the chrome and the canvas |
+| `accent` and `border_focus` | The composer while it has the keys, and the selection bar |
+| `attention` | A request of the agent, and the run row that waits for the user |
+| `success`, `error` and the diff roles | A good result and a failure, and the lines of a diff |
 
-The signature theme `duet` has a dark and a light variant. `lott` selects the variant from the background of the terminal.
+`terminal` is the default theme at each colour depth. It follows the colours of the user's terminal and paints no canvas. Its dark or light column follows the background of the terminal.
 With `ui.background = "auto"`, it also follows a light or dark change of the terminal during a session. It asks for the reports with mode 2031, as [record 0012](decisions/0012-terminal-default-theme-and-live-background.md) says.
-`terminal` is the default theme at each colour depth. It follows the colours of the user's terminal and paints no canvas. The theme `duet` stays a choice with `ui.theme` and the theme picker. A theme that the user sets wins.
+The fixed themes `dark`, `light`, `dark-colorblind` and `light-colorblind` are also built in. A theme file can set each role, the canvas included. A theme that the user sets wins.
+`lott` has no signature theme. [Record 0013](decisions/0013-remove-the-duet-theme.md) says why.
 The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role.
 
 ## Structure

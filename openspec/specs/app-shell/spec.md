@@ -385,7 +385,7 @@ The band of a permission request and of a question SHALL have the bar and the ic
 The band of each other dialog SHALL have the bar in the role `border_focus`, on `canvas_background`, and SHALL have no icon.
 
 #### Scenario: Colours of a request band
-- **WHEN** `ui.theme` is `duet`, the background is `dark` and a question of the agent opens
+- **WHEN** a custom theme sets `attention = "#ffb02e"` and `attention_background = "#201a10"`, and a question of the agent opens
 - **THEN** the bar of the band has the colour `#ffb02e`
 - **AND** the cells of the band have the background `#201a10`
 

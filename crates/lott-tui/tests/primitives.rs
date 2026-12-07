@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lott_core::icons::{Icon, IconEnvironment};
 use lott_core::model::{
-    CompactionStatus, ContentBlock, Field, MessageKind, NoteKind, ReportedState, SessionEvent,
-    SessionUpdate, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
+    CompactionStatus, Field, NoteKind, ReportedState, SessionEvent, SessionUpdate, StateReport,
+    ToolCallId, ToolCallUpdate, ToolStatus,
 };
 use lott_core::settings::{Colors, Icons, Settings};
 use lott_core::{AgentEvent, Event, State};
@@ -21,6 +21,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
+#[path = "support/rgb_theme.rs"]
+mod rgb_theme;
+
 fn state_with(edit: impl FnOnce(&mut Settings)) -> State {
     let mut settings = Settings::default();
     edit(&mut settings);
@@ -29,12 +32,19 @@ fn state_with(edit: impl FnOnce(&mut Settings)) -> State {
     state
 }
 
-/// The theme `duet` at the depth `truecolor` on a dark background.
-fn duet() -> State {
-    state_with(|settings| {
-        settings.ui.theme = Some("duet".into());
-        settings.ui.colors = Colors::TrueColor;
-    })
+/// The custom theme `rgb` at the depth `truecolor` on a dark background.
+fn rgb() -> State {
+    rgb_with(|settings| settings.ui.colors = Colors::TrueColor)
+}
+
+/// A state with the custom theme `rgb` and the settings of `edit`.
+fn rgb_with(edit: impl FnOnce(&mut Settings)) -> State {
+    let mut state = state_with(|settings| {
+        settings.ui.theme = Some(rgb_theme::NAME.into());
+        edit(settings);
+    });
+    state.set_theme_files(vec![rgb_theme::file()]);
+    state
 }
 
 fn ascii() -> State {
@@ -217,7 +227,7 @@ fn palette_rows(state: &State, selected: usize, width: u16) -> Vec<Line<'static>
 // Scenario: app-shell > Selected row > Selected row of the palette
 #[test]
 fn only_the_selected_row_has_the_selection_bar() {
-    let state = duet();
+    let state = rgb();
     let drawn = buffer(&palette_rows(&state, 1, 60), 60);
     let bars: Vec<u16> = (0..3).filter(|y| cells(&drawn, *y)[0] == "▌").collect();
     assert_eq!(bars, [1]);
@@ -348,7 +358,7 @@ fn the_title_row_of_a_band_has_the_bar_the_icon_the_title_and_the_position() {
 // Scenario: app-shell > Dialog bands > Band of a confirmation
 #[test]
 fn a_confirmation_band_has_a_bar_in_the_role_border_focus_and_no_icon() {
-    let state = duet();
+    let state = rgb();
     let band = Band {
         kind: BandKind::Other,
         title: "Close session".into(),
@@ -362,7 +372,7 @@ fn a_confirmation_band_has_a_bar_in_the_role_border_focus_and_no_icon() {
         4
     );
     assert_eq!(cells(&drawn, 0)[1], " ", "no icon");
-    // The role `border_focus` of duet is jade, on the canvas.
+    // The role `border_focus` of the theme `rgb` is jade, on the canvas.
     assert_eq!(drawn[(0, 0)].fg, Color::Rgb(0x3f, 0xd6, 0xa0));
     assert_eq!(drawn[(0, 0)].bg, Color::Rgb(0x11, 0x12, 0x14));
 }
@@ -370,7 +380,7 @@ fn a_confirmation_band_has_a_bar_in_the_role_border_focus_and_no_icon() {
 // Scenario: app-shell > Colours of a band > Colours of a request band
 #[test]
 fn a_request_band_is_amber_on_its_background() {
-    let state = duet();
+    let state = rgb();
     let band = Band {
         kind: BandKind::Request(Icon::Question),
         title: "Question".into(),
@@ -450,7 +460,7 @@ fn a_note_has_the_mark_of_its_kind_in_column_1_and_its_text_from_column_4() {
 // Scenario: app-shell > Fade in > Fade of an agent message
 #[test]
 fn a_fade_reaches_the_final_colour_after_150_ms_and_not_before() {
-    let state = duet();
+    let state = rgb();
     let final_style = Style::new().fg(Color::Rgb(0xe4, 0xe6, 0xe9));
     let mut seen = Vec::new();
     for ms in [0, 49, 50, 100, 149] {
@@ -472,8 +482,7 @@ fn a_fade_reaches_the_final_colour_after_150_ms_and_not_before() {
 #[test]
 fn no_fade_without_motion_or_below_truecolor() {
     let final_style = Style::new().fg(Color::Rgb(0xe4, 0xe6, 0xe9));
-    let still = state_with(|settings| {
-        settings.ui.theme = Some("duet".into());
+    let still = rgb_with(|settings| {
         settings.ui.colors = Colors::TrueColor;
         settings.ui.animations = false;
     });
@@ -481,8 +490,7 @@ fn no_fade_without_motion_or_below_truecolor() {
         lott_tui::fade(&still, final_style, Duration::ZERO),
         final_style
     );
-    let sixteen = state_with(|settings| {
-        settings.ui.theme = Some("duet".into());
+    let sixteen = rgb_with(|settings| {
         settings.ui.colors = Colors::Ansi16;
     });
     assert_eq!(
@@ -529,7 +537,7 @@ fn screen(state: &State, columns: u16, rows: u16, now: Instant) -> Buffer {
 #[test]
 fn each_cell_of_the_empty_rows_has_the_canvas_background() {
     let base = Instant::now();
-    let mut state = duet();
+    let mut state = rgb();
     opened(&mut state, base);
     let drawn = screen(&state, 60, 20, base);
     let canvas = Color::Rgb(0x11, 0x12, 0x14);
@@ -565,43 +573,6 @@ fn the_terminal_theme_sets_no_background_on_an_empty_cell() {
     let bytes = lott_tui::encode_buffer(&drawn);
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("[48;"), "no SGR background: {text:?}");
-}
-
-// Scenario: themes > Duet at 16 colours > No RGB at 16 colours
-#[test]
-fn duet_at_16_colours_writes_no_rgb_and_keeps_the_marks() {
-    let base = Instant::now();
-    let mut state = state_with(|settings| {
-        settings.ui.theme = Some("duet".into());
-        settings.ui.colors = Colors::Ansi16;
-    });
-    opened(&mut state, base);
-    state.update_at(
-        session_update(SessionUpdate::MessageChunk {
-            kind: MessageKind::Thought,
-            id: None,
-            block: ContentBlock::Text("check the port".into()),
-        }),
-        base,
-    );
-    let drawn = screen(&state, 60, 20, base);
-    let band = buffer(&band_lines(&state, &permission_band(), 60), 60);
-    let marks = [
-        Icon::User.glyph(state.icon_form()),
-        Icon::Thought.glyph(state.icon_form()),
-    ];
-    assert_eq!(marks, ["»", "∴"]);
-    assert_eq!(cells(&band, 0)[0], "▌", "the bar of the band");
-    for buffer in [&drawn, &band] {
-        for cell in &buffer.content {
-            for colour in [cell.fg, cell.bg] {
-                assert!(
-                    !matches!(colour, Color::Rgb(..) | Color::Indexed(_)),
-                    "{cell:?}"
-                );
-            }
-        }
-    }
 }
 
 fn running(state: &mut State, now: Instant) {

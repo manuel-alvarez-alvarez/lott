@@ -15,6 +15,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
 
+#[path = "support/rgb_theme.rs"]
+mod rgb_theme;
+
 fn session_event(event: SessionEvent) -> Event {
     Event::Agent(AgentEvent::Session(event))
 }
@@ -731,9 +734,10 @@ fn c_copies_an_indented_code_block() {
 #[test]
 fn the_selected_run_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
     let mut state = state_with(60, 12, |settings| {
-        settings.ui.theme = Some("duet".into());
+        settings.ui.theme = Some(rgb_theme::NAME.into());
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
+    state.set_theme_files(vec![rgb_theme::file()]);
     tool(
         &mut state,
         "a",

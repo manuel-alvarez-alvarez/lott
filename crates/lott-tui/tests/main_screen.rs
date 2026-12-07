@@ -17,6 +17,9 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
+#[path = "support/rgb_theme.rs"]
+mod rgb_theme;
+
 fn draw_at(state: &State, columns: u16, rows: u16, now: Instant) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
     terminal
@@ -113,9 +116,10 @@ fn keyed(context: &str, entries: &[(&str, &[&str])]) -> Settings {
     settings
 }
 
-fn duet() -> Settings {
+/// The settings of the custom theme `rgb` at the depth `truecolor`.
+fn rgb_settings() -> Settings {
     let mut settings = Settings::default();
-    settings.ui.theme = Some("duet".into());
+    settings.ui.theme = Some(rgb_theme::NAME.into());
     settings.ui.background = Background::Dark;
     settings.ui.colors = Colors::TrueColor;
     settings.ui.animations = false;
@@ -244,9 +248,10 @@ fn the_hint_row_has_no_shell_hint_and_no_mode_hint_without_them() {
 #[test]
 fn the_busy_live_area_has_the_spinner_in_column_1_and_a_plan_row_with_two_roles() {
     let base = Instant::now();
-    let mut settings = duet();
+    let mut settings = rgb_settings();
     settings.ui.animations = true;
     let mut state = State::new(settings, Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     open(&mut state, "/work");
     report(&mut state, ReportedState::Running, None, base);
     state.update_at(
@@ -297,7 +302,8 @@ fn the_busy_live_area_has_the_spinner_in_column_1_and_a_plan_row_with_two_roles(
 #[test]
 fn the_paused_row_has_an_empty_gutter_and_the_queue_row_has_the_user_icon() {
     let base = Instant::now();
-    let mut state = State::new(duet(), Vec::new());
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     open(&mut state, "/work");
     report(&mut state, ReportedState::Running, None, base);
     type_text(&mut state, "a");
@@ -374,7 +380,8 @@ fn the_rule_starts_with_the_shell_label_in_shell_mode() {
 // Scenario: composer > Border colour > Composer without the keys
 #[test]
 fn the_rule_has_the_border_colour_while_the_composer_has_no_keys() {
-    let mut state = State::new(duet(), Vec::new());
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     connect(&mut state, "Fake Agent");
     open(&mut state, "/work");
     state.update(Event::Run(
@@ -448,9 +455,10 @@ fn the_protocol_item_names_the_version_of_the_handshake() {
 // Scenario: status-line > Footer items > Mode in its colour
 #[test]
 fn the_mode_item_has_the_role_mode_other_when_it_is_not_the_first_value() {
-    let mut settings = duet();
+    let mut settings = rgb_settings();
     settings.footer.items = vec!["mode".into()];
     let mut state = State::new(settings, Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     open(&mut state, "/work");
     state.update(update(mode_option("Plan")));
 
@@ -562,7 +570,8 @@ fn the_rule_labels_join_with_an_ascii_separator_in_ascii() {
 // Scenario: composer > Border colour > Composer without the keys
 #[test]
 fn the_labels_of_the_rule_have_only_the_style_of_the_composer_role() {
-    let mut state = State::new(duet(), Vec::new());
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     open(&mut state, "/work");
     type_text(&mut state, "!");
 
@@ -626,7 +635,8 @@ fn the_slash_list_keeps_each_name_at_40_by_10() {
 #[test]
 fn a_queue_row_has_the_user_plane_one_cell_around_its_text() {
     let base = Instant::now();
-    let mut state = State::new(duet(), Vec::new());
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     open(&mut state, "/work");
     report(&mut state, ReportedState::Running, None, base);
     type_text(&mut state, "hi");
@@ -651,7 +661,8 @@ fn a_queue_row_has_the_user_plane_one_cell_around_its_text() {
 // Scenario: composer > Border colour > Composer without the keys
 #[test]
 fn the_draft_and_the_rows_of_a_popup_have_the_role_text() {
-    let mut state = State::new(duet(), Vec::new());
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     connect(&mut state, "Fake Agent");
     open(&mut state, "/work");
     type_text(&mut state, "/");

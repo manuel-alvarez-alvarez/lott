@@ -17,6 +17,9 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 
+#[path = "support/rgb_theme.rs"]
+mod rgb_theme;
+
 fn draw(state: &State, columns: u16, rows: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
     terminal
@@ -646,12 +649,12 @@ fn the_close_confirmation_is_a_band_with_the_title_close_session() {
 
 // Scenario: app-shell > Colours of a band > Colours of a request band
 #[test]
-fn a_request_band_has_the_amber_bar_on_the_amber_plane_in_duet() {
+fn a_request_band_has_the_attention_bar_on_the_attention_plane() {
     let mut settings = Settings::default();
-    settings.ui.theme = Some("duet".into());
+    settings.ui.theme = Some(rgb_theme::NAME.into());
     settings.ui.colors = Colors::TrueColor;
     let (mut state, _) = questioning(settings, &["name"], "Which?");
-    state.set_theme_files(Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     let buffer = draw(&state, 80, 24);
     let (_, y) = find(&buffer, "Question from");
     let bar = &buffer[(0, y)];
@@ -876,11 +879,11 @@ fn an_ascii_permission_band_has_the_bar_and_the_icon_in_ascii() {
 #[test]
 fn the_bar_of_a_confirmation_is_not_amber() {
     let mut settings = Settings::default();
-    settings.ui.theme = Some("duet".into());
+    settings.ui.theme = Some(rgb_theme::NAME.into());
     settings.ui.colors = Colors::TrueColor;
     let now = Instant::now();
     let mut state = base_state(settings, 80, 24, now);
-    state.set_theme_files(Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
     state.update_at(
         session_event(SessionUpdate::State(StateReport {
             state: ReportedState::Running,
