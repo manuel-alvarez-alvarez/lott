@@ -58,6 +58,7 @@ fn permission(id: &str) -> SessionUpdate {
     SessionUpdate::RequestWaiting(PendingRequest {
         id: id.into(),
         kind: RequestKind::Permission {
+            details: None,
             tool_call: None,
             options: Vec::new(),
         },
@@ -856,7 +857,8 @@ fn a_queued_prompt_sends_when_the_starting_session_becomes_ready() {
 fn submit_while_the_session_waits_for_the_user_queues_the_draft() {
     let mut state = idle_session();
     state.update(running("s1"));
-    state.update(update("s1", permission("r1")));
+    // A permission dialog takes the keys, so the session waits by its report.
+    state.update(update("s1", report(ReportedState::RequiresAction, None)));
     state.take_commands();
     typed(&mut state, "next");
 

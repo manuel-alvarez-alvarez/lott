@@ -415,6 +415,7 @@ fn the_wait_for_a_permission_request_does_not_count() {
     let request = PendingRequest {
         id: "r1".into(),
         kind: RequestKind::Permission {
+            details: None,
             tool_call: Some("t1".into()),
             options: vec![PermissionOption {
                 id: "yes".into(),
@@ -1594,14 +1595,28 @@ fn a_location_with_no_line_shows_the_full_path() {
 #[test]
 fn the_selected_option_shows_in_full_detail() {
     let mut state = full();
-    send(&mut state, titled("t1", "Run", ToolStatus::Completed));
-    state.update(update(SessionUpdate::PermissionAnswered {
-        tool_call: "t1".into(),
-        outcome: PermissionOutcome::Selected {
-            name: "Yes, and don't ask again".into(),
-            kind: OptionKind::AllowAlways,
-        },
-    }));
+    let base = Instant::now();
+    send_at(&mut state, titled("t1", "Run", ToolStatus::Completed), base);
+    state.update_at(
+        update(SessionUpdate::RequestWaiting(PendingRequest {
+            id: "r1".into(),
+            kind: RequestKind::Permission {
+                details: None,
+                tool_call: Some("t1".into()),
+                options: vec![PermissionOption {
+                    id: "always".into(),
+                    name: "Yes, and don't ask again".into(),
+                    kind: OptionKind::AllowAlways,
+                }],
+            },
+        })),
+        base,
+    );
+    // The user answers after the key guard.
+    state.update_at(
+        Event::Key(Key::plain(lott_core::KeyCode::Char('1'))),
+        base + Duration::from_millis(500),
+    );
     assert_eq!(under(&state), ["Permission: Yes, and don't ask again"]);
 }
 
@@ -1614,6 +1629,7 @@ fn an_interrupt_gives_the_waiting_request_the_cancelled_outcome() {
     state.update(update(SessionUpdate::RequestWaiting(PendingRequest {
         id: "r1".into(),
         kind: RequestKind::Permission {
+            details: None,
             tool_call: Some("t1".into()),
             options: Vec::new(),
         },

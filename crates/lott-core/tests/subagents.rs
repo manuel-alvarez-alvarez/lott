@@ -96,6 +96,14 @@ fn press(state: &mut State, name: &str) {
     state.update(Event::Key(Key::parse(name).expect("valid key name")));
 }
 
+/// Press a key after the key guard of the permission dialog.
+fn press_later(state: &mut State, name: &str) {
+    state.update_at(
+        Event::Key(Key::parse(name).expect("valid key name")),
+        std::time::Instant::now() + std::time::Duration::from_millis(500),
+    );
+}
+
 fn type_text(state: &mut State, text: &str) {
     for c in text.chars() {
         state.update(Event::Key(Key::plain(lott_core::KeyCode::Char(c))));
@@ -738,6 +746,7 @@ fn a_request_of_a_child_gives_its_root_session_the_mark_that_needs_the_user() {
                     name: "Allow".into(),
                     kind: OptionKind::AllowOnce,
                 }],
+                details: None,
             },
         }),
     ));
@@ -859,6 +868,7 @@ fn an_interrupt_of_the_parent_leaves_the_request_of_its_child_waiting() {
             kind: RequestKind::Permission {
                 tool_call: None,
                 options: Vec::new(),
+                details: None,
             },
         }),
     ));
@@ -1157,6 +1167,7 @@ fn child_permission(state: &mut State, child: &str) {
                         kind: OptionKind::RejectOnce,
                     },
                 ],
+                details: None,
             },
         }),
     ));
@@ -1180,12 +1191,13 @@ fn a_permission_request_of_a_child_opens_the_dialog_of_the_root_session() {
 
     child_permission(&mut state, "c1");
 
-    let dialog = state.subagent_request().expect("the dialog shows");
-    assert_eq!(dialog.heading, "Subagent Explore");
-    assert_eq!(dialog.options, ["Allow", "Deny"]);
+    let lines = state.permission_layout().expect("the dialog shows").lines();
+    assert_eq!(lines[0], "Subagent Explore");
+    assert!(lines.iter().any(|line| line.contains("1. [y] Allow")));
+    assert!(lines.iter().any(|line| line.contains("2. [n] Deny")));
     assert_eq!(
         state.focus(),
-        lott_core::shell::Focus::Dialog(lott_core::shell::Dialog::SubagentRequest)
+        lott_core::shell::Focus::Dialog(lott_core::shell::Dialog::Permission)
     );
 }
 
@@ -1197,7 +1209,7 @@ fn the_choice_of_the_user_answers_the_request_of_the_child() {
     child_permission(&mut state, "c1");
     state.take_commands();
 
-    press(&mut state, "enter");
+    press_later(&mut state, "enter");
 
     assert_eq!(answers(&state.take_commands()), [Some("allow".to_owned())]);
 }
@@ -1210,10 +1222,10 @@ fn the_dialog_of_a_child_request_also_shows_in_a_child_view() {
 
     child_permission(&mut state, "c1");
 
-    assert!(state.subagent_request().is_some());
-    press(&mut state, "down");
+    assert!(state.permission_layout().is_some());
+    press_later(&mut state, "down");
     state.take_commands();
-    press(&mut state, "enter");
+    press_later(&mut state, "enter");
     assert_eq!(answers(&state.take_commands()), [Some("deny".to_owned())]);
 }
 
@@ -1227,7 +1239,7 @@ fn no_dialog_shows_for_the_request_of_a_session_that_is_not_visible() {
     state.update(Event::Run(action::action("session.next").unwrap()));
 
     assert_eq!(state.visible().unwrap().id.0, "s2");
-    assert!(state.subagent_request().is_none());
+    assert!(state.permission_layout().is_none());
     assert_eq!(state.focus(), lott_core::shell::Focus::Composer);
     assert_eq!(
         state.sessions().mark(&"s1".into()),
@@ -1241,12 +1253,12 @@ fn the_cancel_of_a_child_closes_the_request_and_the_dialog() {
     let mut state = compact();
     child(&mut state, "c1", "Explore", ReportedState::Running);
     child_permission(&mut state, "c1");
-    assert!(state.subagent_request().is_some());
+    assert!(state.permission_layout().is_some());
 
     // The adapter answers with `cancelled` and ends the request.
     state.update(update_of("c1", SessionUpdate::RequestEnded("r1".into())));
 
-    assert!(state.subagent_request().is_none());
+    assert!(state.permission_layout().is_none());
     assert_eq!(state.focus(), lott_core::shell::Focus::Composer);
 }
 

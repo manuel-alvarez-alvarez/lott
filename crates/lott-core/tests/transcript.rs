@@ -378,6 +378,7 @@ fn page_up_scrolls_while_a_permission_dialog_waits_without_answering_it() {
         SessionUpdate::RequestWaiting(PendingRequest {
             id: "req-1".into(),
             kind: RequestKind::Permission {
+                details: None,
                 tool_call: Some("t1".into()),
                 options: Vec::new(),
             },

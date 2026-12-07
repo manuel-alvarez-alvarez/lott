@@ -607,6 +607,7 @@ fn next_waiting_jumps_to_the_session_with_a_waiting_request() {
         update: lott_core::model::SessionUpdate::RequestWaiting(lott_core::model::PendingRequest {
             id: "r1".into(),
             kind: lott_core::model::RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },
@@ -751,6 +752,7 @@ fn session_mark_table_matches_each_priority_row_and_ascii() {
         update: lott_core::model::SessionUpdate::RequestWaiting(lott_core::model::PendingRequest {
             id: "r1".into(),
             kind: lott_core::model::RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },
@@ -868,6 +870,7 @@ fn waiting_request_wins_over_running_work() {
         update: lott_core::model::SessionUpdate::RequestWaiting(lott_core::model::PendingRequest {
             id: "r1".into(),
             kind: lott_core::model::RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },

@@ -16,6 +16,7 @@ mod editor;
 mod key;
 mod keymap;
 pub mod model;
+pub mod permission;
 pub mod plans;
 pub mod review;
 pub mod safety;
@@ -70,6 +71,7 @@ use model::{
 };
 pub use model::{FormValue, SessionMark};
 pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
+pub use permission::{Notification, PermissionLayout};
 pub use session_index::{INDEX_LIMIT, SessionEntry, SessionIndex};
 use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
 pub use session_list::{SessionListRow, SessionListView, SessionScope};
@@ -81,7 +83,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-pub use subagents::{SubagentListView, SubagentRequestView, SubagentRow};
+pub use subagents::{SubagentListView, SubagentRow};
 pub use viewer::ExportRequest;
 pub use vim_keys::Register;
 
@@ -228,6 +230,12 @@ pub struct State {
     auth_methods: Vec<AuthMethod>,
     /// The requests of the connection that wait for the user.
     requests: Vec<PendingRequest>,
+    /// The requests of the sessions in the order of their arrival.
+    arrivals: Vec<(SessionId, model::RequestId)>,
+    /// The permission dialog that shows.
+    permission: permission::PermissionState,
+    /// The events that `notifications` can tell the user about.
+    notifications: Vec<Notification>,
     login_needed: bool,
     error: Option<String>,
     message: Option<String>,
@@ -287,7 +295,6 @@ pub struct State {
     /// The child session shown in a child view, when one is open.
     child_view: Option<SessionId>,
     subagent_list: subagents::SubagentListState,
-    request_state: subagents::RequestState,
     mention: MentionState,
     /// Pending requests to build the file index or read one directory at the limit.
     index_requests: Vec<IndexRequest>,
@@ -615,6 +622,7 @@ impl State {
         self.update_event(event, now);
         self.sync_plan_view();
         self.sync_review();
+        self.sync_permission(now);
     }
 
     fn update_event(&mut self, event: Event, now: Instant) {
@@ -648,6 +656,11 @@ impl State {
                 self.cancel_install();
             }
             Event::Key(key) if self.review_input_open() => self.review_input_key(key, now),
+            Event::Key(key) if self.full_view_scroll_action(key).is_some() => {
+                if let Some(id) = self.full_view_scroll_action(key) {
+                    self.scroll_permission(id);
+                }
+            }
             Event::Key(key) if !self.in_child_view() && self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) if self.mention_open() => {
@@ -857,7 +870,6 @@ impl State {
             Event::LoginCommand(outcome) => self.login_command_done(outcome),
         }
         self.sync_child_view();
-        self.sync_request_dialog();
         self.sync_slash();
         self.sync_mention();
         self.sync_login_hold();
@@ -1013,6 +1025,26 @@ impl State {
                 }
             }
             AgentEvent::Session(event) => {
+                let ended_request = matches!(
+                    &event,
+                    SessionEvent::Update {
+                        session,
+                        update: SessionUpdate::RequestEnded(id),
+                        ..
+                    } if self.permission_request() == Some(id)
+                        && self
+                            .sessions
+                            .get(session)
+                            .is_some_and(|s| s.requests.iter().any(|r| r.id == *id))
+                );
+                let arrived = match &event {
+                    SessionEvent::Update {
+                        session,
+                        update: SessionUpdate::RequestWaiting(request),
+                        ..
+                    } => Some((session.clone(), request.clone())),
+                    _ => None,
+                };
                 let started_id = match &event {
                     SessionEvent::Started { id, .. } => Some(id.clone()),
                     _ => None,
@@ -1070,6 +1102,23 @@ impl State {
                 };
                 self.sessions
                     .apply(event, self.clock(), &self.settings.transcript);
+                if ended_request {
+                    self.say(permission::WITHDRAWN.to_owned());
+                }
+                if let Some((session, request)) = arrived
+                    && self
+                        .sessions
+                        .get(&session)
+                        .is_some_and(|s| s.requests.iter().any(|r| r.id == request.id))
+                {
+                    self.track_request(&session, &request.id);
+                    if matches!(request.kind, model::RequestKind::Permission { .. }) {
+                        self.notifications.push(Notification {
+                            event: settings::NotifyEvent::NeedsYou,
+                            session,
+                        });
+                    }
+                }
                 if !had_live && let Some(session) = self.sessions.visible_mut() {
                     session.draft = std::mem::take(&mut self.draft);
                     for note in self.pending_session_notes.drain(..) {
@@ -2371,6 +2420,9 @@ impl State {
             self.say(reason.to_owned());
             return;
         }
+        if self.run_permission(action.id, now) {
+            return;
+        }
         match action.id {
             "session.close" => self.close_action(),
             "session.fork" => self.fork_action(),
@@ -2531,9 +2583,6 @@ impl State {
                 self.close_child_view();
             }
             "app.interrupt" => self.interrupt(),
-            id if self.focus() == Focus::Dialog(Dialog::SubagentRequest) => {
-                self.run_subagent_request(id);
-            }
             "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Consent) => {
                 self.consent_yes(now);
             }
@@ -3982,7 +4031,10 @@ impl State {
 
     /// The view that has the focus.
     pub fn focus(&self) -> Focus {
-        self.views.focus()
+        match self.views.focus() {
+            Focus::Composer if self.permission.is_shown() => Focus::Dialog(Dialog::Permission),
+            focus => focus,
+        }
     }
 
     /// The active draft of the composer: the draft of the visible session, or
@@ -4071,6 +4123,8 @@ impl State {
     /// Open or close a child view for `id` (used by `subagents` and tests).
     pub fn set_child_view(&mut self, id: Option<SessionId>) {
         self.child_view = id;
+        let now = self.clock();
+        self.sync_permission(now);
     }
 
     fn in_child_view(&self) -> bool {
@@ -5262,6 +5316,11 @@ impl State {
         self.footer_since = Some(self.now.unwrap_or_else(Instant::now));
     }
 
+    /// Take the events that the user can ask to be told about.
+    pub fn take_notifications(&mut self) -> Vec<Notification> {
+        std::mem::take(&mut self.notifications)
+    }
+
     /// Take a pending clipboard copy request, if any.
     pub fn take_copy(&mut self) -> Option<CopyRequest> {
         self.pending_copy.take()
@@ -5364,9 +5423,19 @@ impl State {
         };
 
         let mut transcript_h = left.saturating_sub(live_rows).max(1.min(total));
-        if self.views.overlay().is_none() && self.views.dialog().is_some() {
+        let permission_rows = self.permission_layout().map(|layout| {
+            let rows = u16::try_from(layout.rows.len()).unwrap_or(u16::MAX);
+            if layout.full {
+                total
+            } else {
+                rows.saturating_add(2)
+            }
+        });
+        if self.views.overlay().is_none()
+            && (self.views.dialog().is_some() || permission_rows.is_some())
+        {
             // Confirm dialogs have 2 text rows + 2 border rows = 4 rows.
-            let dialog_rows = 4u16.max(composer_box);
+            let dialog_rows = permission_rows.unwrap_or_else(|| 4u16.max(composer_box));
             let bottom = total.saturating_sub(footer);
             let top = 1.min(transcript_h);
             let used_by_dialog = dialog_rows.min(bottom.saturating_sub(top));

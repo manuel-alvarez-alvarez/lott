@@ -195,6 +195,7 @@ fn session_list_renders_header_marks_titles_directories_and_times() {
         update: lott_core::model::SessionUpdate::RequestWaiting(lott_core::model::PendingRequest {
             id: "r1".into(),
             kind: lott_core::model::RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },

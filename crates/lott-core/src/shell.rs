@@ -98,8 +98,9 @@ pub enum Dialog {
     Confirm,
     /// The one-line input of `session.rename`. The state holds its text.
     Rename,
-    /// A permission request of a child session, in the dialog of its root.
-    SubagentRequest,
+    /// A permission request of `permissions`. The state of the request
+    /// holds its rows.
+    Permission,
 }
 
 impl Dialog {
@@ -111,10 +112,10 @@ impl Dialog {
             | Dialog::Consent
             | Dialog::LoginCommand
             | Dialog::Logout
-            | Dialog::Confirm
-            | Dialog::SubagentRequest => Context::Confirm,
+            | Dialog::Confirm => Context::Confirm,
             // The input has the `edit` actions of the composer.
             Dialog::Rename => Context::Composer,
+            Dialog::Permission => Context::Dialog,
         }
     }
 

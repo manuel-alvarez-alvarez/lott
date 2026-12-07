@@ -269,6 +269,7 @@ fn the_dialog_of_a_child_request_has_the_subagent_line_first() {
                     name: "Allow".into(),
                     kind: OptionKind::AllowOnce,
                 }],
+                details: None,
             },
         }),
     );
@@ -280,10 +281,10 @@ fn the_dialog_of_a_child_request_has_the_subagent_line_first() {
         .position(|row| row.contains("Subagent Explore"));
     let title = screen.iter().position(|row| row.contains("Permission"));
     assert!(
-        heading.is_some() && title.is_some() && title < heading,
+        heading.is_some() && title.is_some() && heading < title,
         "{screen:#?}"
     );
-    assert!(screen.iter().any(|row| row.contains("1. Allow")));
+    assert!(screen.iter().any(|row| row.contains("1. [y] Allow")));
 }
 
 // Requirement "Transcript actions in a child view": the viewer draws the items of the child. The spec has no scenario for it.

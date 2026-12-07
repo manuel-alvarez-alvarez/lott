@@ -33,10 +33,10 @@ pub use session::{
     Activity, AdvertisedCommand, BackgroundWork, ChildState, ChildSummary, Choice,
     CompactionUpdate, ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind,
     FormField, FormSchema, FormValue, OptionKind, PendingRequest, PermissionOption, Plan,
-    PlanEntry, Priority, Question, QuestionMode, ReportedState, RequestKind, SelectGroup,
-    SelectValue, Session, SessionMark, SessionMessageUpdate, SessionUpdate, Setup, StateReport,
-    StopReason, SubagentUpdate, Terminal, TerminalExit, TerminalSize, TerminalUpdate, TokenUse,
-    ToolCallUpdate, TurnEnd, TurnError,
+    PlanEntry, Priority, Question, QuestionMode, ReportedState, RequestDetails, RequestKind,
+    SelectGroup, SelectValue, Session, SessionMark, SessionMessageUpdate, SessionUpdate, Setup,
+    StateReport, StopReason, SubagentUpdate, Terminal, TerminalExit, TerminalSize, TerminalUpdate,
+    TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
 pub(crate) use session::{DeferredTurnEnd, SendingPrompt, complete_question};
 pub use shell::{

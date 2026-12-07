@@ -1764,6 +1764,7 @@ impl Machine {
         let pending = PendingRequest {
             id: request,
             kind: RequestKind::Permission {
+                details: None,
                 tool_call: Some(ToolCallId::from(tool_call_id)),
                 options,
             },

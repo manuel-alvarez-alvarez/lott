@@ -1,9 +1,8 @@
 //! The `subagents` capability: the subagents row, the subagent list, the
 //! child view and the stop of a child session.
 
-use crate::model::{Item, PendingRequest, RequestKind, SessionId, SessionMark, ToolContent};
+use crate::model::{Item, SessionId, SessionMark, ToolContent};
 use crate::safety::{TextPlace, clean_single_line_with};
-use crate::shell::Dialog;
 use crate::{Context, Focus, ModelCommand, Overlay, State, commands, transcript};
 
 /// The reason that a child session gives for an action that it cannot run.
@@ -21,22 +20,6 @@ pub(crate) const CHILD_ACTIONS: [&str; 6] = [
     "session.fork",
     "session.rename",
 ];
-
-/// The permission request of a child session that the dialog shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubagentRequestView {
-    /// The first line: `Subagent <title>`.
-    pub heading: String,
-    pub options: Vec<String>,
-    pub selected: usize,
-}
-
-/// The selection of the dialog of a child request.
-#[derive(Debug, Default)]
-pub(crate) struct RequestState {
-    pub request: Option<crate::model::RequestId>,
-    pub selected: usize,
-}
 
 /// The selection of the subagent list.
 #[derive(Debug, Default)]
@@ -319,117 +302,6 @@ impl State {
             && self.sessions.get(id).is_none()
         {
             self.child_view = None;
-        }
-    }
-
-    /// The first permission request of a child of the visible session.
-    fn child_request(&self) -> Option<(&crate::model::Session, &PendingRequest)> {
-        let visible = self.visible()?;
-        self.sessions
-            .descendants(&visible.id)
-            .into_iter()
-            .find_map(|(_, child)| {
-                child
-                    .requests
-                    .iter()
-                    .find(|request| matches!(request.kind, RequestKind::Permission { .. }))
-                    .map(|request| (child, request))
-            })
-    }
-
-    /// The dialog of a permission request of a child session, while it shows.
-    pub fn subagent_request(&self) -> Option<SubagentRequestView> {
-        let (child, request) = self.child_request()?;
-        let RequestKind::Permission { options, .. } = &request.kind else {
-            return None;
-        };
-        let title = child
-            .title
-            .as_deref()
-            .filter(|title| !title.is_empty())
-            .map(|title| {
-                let display = crate::safety::DisplayOptions {
-                    ascii: self.settings.ui.ascii,
-                };
-                format!(
-                    " {}",
-                    clean_single_line_with(title, TextPlace::Plain, display)
-                )
-            })
-            .unwrap_or_default();
-        let selected = if self.request_state.request.as_ref() == Some(&request.id) {
-            self.request_state.selected
-        } else {
-            0
-        };
-        Some(SubagentRequestView {
-            heading: format!("Subagent{title}"),
-            options: options
-                .iter()
-                .map(|option| {
-                    clean_single_line_with(
-                        &option.name,
-                        TextPlace::Plain,
-                        crate::safety::DisplayOptions {
-                            ascii: self.settings.ui.ascii,
-                        },
-                    )
-                })
-                .collect(),
-            selected: selected.min(options.len().saturating_sub(1)),
-        })
-    }
-
-    /// Open the dialog while a child of the visible session asks, and close
-    /// it when no request waits.
-    pub(crate) fn sync_request_dialog(&mut self) {
-        let shown = self.child_request().is_some();
-        let open = self.views.has_dialog(Dialog::SubagentRequest);
-        if shown && !open {
-            self.views.open_dialog(Dialog::SubagentRequest);
-        } else if !shown && open {
-            self.views.close_dialog(Dialog::SubagentRequest);
-        }
-        if let Some((_, request)) = self.child_request()
-            && self.request_state.request.as_ref() != Some(&request.id)
-        {
-            self.request_state = RequestState {
-                request: Some(request.id.clone()),
-                selected: 0,
-            };
-        }
-    }
-
-    /// A key of the dialog of a child request.
-    pub(crate) fn run_subagent_request(&mut self, id: &str) {
-        let Some((child_request, options)) =
-            self.child_request()
-                .and_then(|(_, request)| match &request.kind {
-                    RequestKind::Permission { options, .. } => {
-                        Some((request.id.clone(), options.clone()))
-                    }
-                    RequestKind::Question(_) => None,
-                })
-        else {
-            return;
-        };
-        let last = options.len().saturating_sub(1);
-        let selected = self.request_state.selected.min(last);
-        match id {
-            "list.up" => self.request_state.selected = selected.saturating_sub(1),
-            "list.down" => self.request_state.selected = (selected + 1).min(last),
-            "confirm.yes" => {
-                if let Some(option) = options.get(selected) {
-                    self.commands.push(ModelCommand::AnswerPermission {
-                        request: child_request,
-                        option: Some(option.id.clone()),
-                    });
-                }
-            }
-            // Esc interrupts the turn of the visible session. The request of the
-            // child waits until the child reports the cancel.
-            "confirm.no" => self.interrupt_turn(),
-            _ => {}
         }
     }
 }

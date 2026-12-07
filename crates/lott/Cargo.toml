@@ -52,6 +52,10 @@ harness = false
 name = "tool_calls"
 harness = false
 
+[[test]]
+name = "permissions"
+harness = false
+
 # This test has its own `main`, because its binary is also the fake agent.
 [[test]]
 name = "prompt_attachments"

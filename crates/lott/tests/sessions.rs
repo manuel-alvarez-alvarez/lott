@@ -363,14 +363,17 @@ fn switching_sessions_keeps_drafts_updates_and_jumps_to_waiting() {
     // Alt+W jumps to s1 (which has the waiting permission request).
     terminal.press(b"\x1bw");
     wait_for_text(&terminal, "done");
+    // The dialog of the request takes the place of the composer. The user
+    // answers it after the key guard, and the draft shows again.
+    wait_for_text(&terminal, "Permission · Run test");
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    terminal.press(b"1");
     wait_for_text(&terminal, "later");
 
-    // Clear draft then quit (one session has a waiting request -> confirm y).
+    // Clear the draft, then quit. No session works any more.
     terminal.press(b"\x03");
     wait_for_text_gone(&terminal, "later");
     terminal.press(QUIT);
-    wait_for_text(&terminal, "Quit?");
-    terminal.press(b"y");
     terminal.wait_for_exit();
 }
 

@@ -188,6 +188,7 @@ fn permission(id: &str) -> SessionUpdate {
     SessionUpdate::RequestWaiting(PendingRequest {
         id: id.into(),
         kind: RequestKind::Permission {
+            details: None,
             tool_call: None,
             options: Vec::new(),
         },

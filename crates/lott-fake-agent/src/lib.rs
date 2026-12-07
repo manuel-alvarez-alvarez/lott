@@ -374,6 +374,35 @@ impl Script {
         )
     }
 
+    /// Send a `session/request_permission` request with the ID `id`.
+    #[must_use]
+    pub fn request_permission(
+        self,
+        id: impl Into<Value>,
+        session: &str,
+        tool_call: Value,
+        options: Value,
+    ) -> Self {
+        self.then(Step::Write {
+            line: permission_request(id, session, tool_call, options),
+        })
+    }
+
+    /// Send `$/cancel_request` for the request of the agent with the ID `id`.
+    #[must_use]
+    pub fn cancel_request(self, id: impl Into<Value>) -> Self {
+        self.then(Step::Write {
+            line: cancel_request(id),
+        })
+    }
+
+    /// Read one line of `lott` and append it to `save`. It is the response to
+    /// a request of the agent, or any other message.
+    #[must_use]
+    pub fn read_line(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+    }
+
     /// Wait until the test creates the file `path`.
     #[must_use]
     pub fn wait_for(self, path: &str) -> Self {
@@ -464,6 +493,11 @@ pub fn notification(method: &str, params: Value) -> String {
 /// A JSON-RPC request of the agent, as one line.
 pub fn request(id: impl Into<Value>, method: &str, params: Value) -> String {
     json!({ "jsonrpc": "2.0", "id": id.into(), "method": method, "params": params }).to_string()
+}
+
+/// A `$/cancel_request` notification for the request with the ID `id`, as one line.
+pub fn cancel_request(id: impl Into<Value>) -> String {
+    notification("$/cancel_request", json!({ "requestId": id.into() }))
 }
 
 /// A `session/update` notification for `session`, as one line.

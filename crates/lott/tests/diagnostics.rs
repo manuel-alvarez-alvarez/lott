@@ -267,7 +267,19 @@ fn log_file_records_invalid_line_and_stderr_output() {
     ]);
     wait_for_text(&terminal, "Connected");
 
-    let lines = wait_for_lines(&log_path, 4);
+    // The stderr record can come after the fourth line.
+    let start = Instant::now();
+    let lines = loop {
+        let lines = wait_for_lines(&log_path, 4);
+        if lines.iter().any(|l| l.contains("warn: slow")) {
+            break lines;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no stderr record"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
     let parsed: Vec<Value> = lines
         .iter()
         .map(|l| serde_json::from_str(l).expect("valid json line"))

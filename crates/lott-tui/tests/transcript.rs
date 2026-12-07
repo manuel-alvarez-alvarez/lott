@@ -1101,6 +1101,7 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
         SessionUpdate::RequestWaiting(PendingRequest {
             id: "r1".into(),
             kind: RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },

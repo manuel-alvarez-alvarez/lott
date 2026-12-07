@@ -479,6 +479,30 @@ impl Session {
         });
     }
 
+    /// The user answered the permission request `id`: it leaves the list, its
+    /// wait stops and its tool call keeps the outcome.
+    pub(crate) fn answer_request(
+        &mut self,
+        id: &RequestId,
+        outcome: PermissionOutcome,
+        now: Instant,
+    ) {
+        let Some(index) = self.requests.iter().position(|request| request.id == *id) else {
+            return;
+        };
+        let request = self.requests.remove(index);
+        self.stop_waiting_for_user(&request, now);
+        if let RequestKind::Permission {
+            tool_call: Some(call),
+            ..
+        } = request.kind
+            && let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(call))
+            && let Item::ToolCall(call) = self.timeline.at_mut(place)
+        {
+            call.permission = Some(outcome);
+        }
+    }
+
     /// Whether a tool call of the timeline is in progress.
     pub fn has_in_progress_tool_call(&self) -> bool {
         self.timeline.items().iter().any(
@@ -975,6 +999,7 @@ impl Session {
     /// A permission request of a tool call starts to wait for the user.
     fn wait_for_user(&mut self, request: &PendingRequest, now: Instant) {
         if let RequestKind::Permission {
+            details: None,
             tool_call: Some(id),
             ..
         } = &request.kind
@@ -988,6 +1013,7 @@ impl Session {
     /// A permission request of a tool call got its answer. The wait does not count.
     fn stop_waiting_for_user(&mut self, request: &PendingRequest, now: Instant) {
         if let RequestKind::Permission {
+            details: None,
             tool_call: Some(id),
             ..
         } = &request.kind
@@ -1457,8 +1483,21 @@ pub enum RequestKind {
         tool_call: Option<ToolCallId>,
         /// The options, in the order of the agent.
         options: Vec<PermissionOption>,
+        /// The fields of a v2 request. A v1 request has none.
+        details: Option<Box<RequestDetails>>,
     },
     Question(Box<Question>),
+}
+
+/// The fields of a v2 permission request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestDetails {
+    /// The title of the request. It is the title line of the dialog.
+    pub title: String,
+    /// The description, as Markdown.
+    pub description: Option<String>,
+    /// The command of a `command` subject, and its directory.
+    pub command: Option<(String, Option<std::path::PathBuf>)>,
 }
 
 /// One option of a permission request.

@@ -540,6 +540,7 @@ fn a_waiting_session_adds_the_wait_count() {
         SessionUpdate::RequestWaiting(PendingRequest {
             id: "r1".into(),
             kind: RequestKind::Permission {
+                details: None,
                 tool_call: None,
                 options: Vec::new(),
             },

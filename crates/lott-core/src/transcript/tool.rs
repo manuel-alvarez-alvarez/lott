@@ -286,6 +286,7 @@ fn render_content(
                 ctx.session_cwd,
                 full,
                 failed,
+                true,
                 inner,
             )),
             ToolContent::Session(id) => {
@@ -430,6 +431,7 @@ fn terminal_rows(
     cwd: Option<&Path>,
     full: bool,
     failed: bool,
+    show_command: bool,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     // A terminal that the agent did not report shows as a terminal that runs
@@ -440,7 +442,7 @@ fn terminal_rows(
     let display = options.display();
     let mut rows = Vec::new();
     if full {
-        if let Some(command) = &terminal.command {
+        if show_command && let Some(command) = &terminal.command {
             let clean = clean_single_line_with(command, TextPlace::Plain, display);
             rows.extend(plain_rows(
                 &[format!("$ {clean}")],
@@ -448,7 +450,7 @@ fn terminal_rows(
                 options,
             ));
         }
-        if let Some(dir) = &terminal.cwd {
+        if show_command && let Some(dir) = &terminal.cwd {
             let shown = diff::display_path(dir, cwd);
             let clean = clean_single_line_with(&shown, TextPlace::Path, display);
             rows.extend(plain_rows(
@@ -556,4 +558,145 @@ fn raw_rows(raw: &str, options: RenderOptions) -> Vec<TranscriptRow> {
         rows.push(more_row(lines.len() - shown, options));
     }
     rows
+}
+
+/// The rows that a permission dialog shows for a request.
+pub(crate) struct RequestRows {
+    /// The subject: the diffs, the command, or the text. The locations come
+    /// first when the subject is not a diff.
+    pub subject: Vec<TranscriptRow>,
+    /// The rest of the full detail: the raw data, and the locations that the
+    /// subject did not show.
+    pub detail: Vec<TranscriptRow>,
+}
+
+/// The rows of the subject and of the detail of a permission request.
+///
+/// `command` is the command of a v2 `command` subject, and its directory.
+pub(crate) fn request_rows(
+    call: Option<&ToolCall>,
+    command: Option<&(String, Option<std::path::PathBuf>)>,
+    cwd: Option<&Path>,
+    terminals: &std::collections::HashMap<crate::model::TerminalId, Terminal>,
+    options: RenderOptions,
+) -> RequestRows {
+    let display = options.display();
+    let style = DiffStyle {
+        options,
+        cwd,
+        dim: false,
+    };
+    let mut diffs = Vec::new();
+    let mut texts = Vec::new();
+    let mut terminal_ids = Vec::new();
+    let mut terminal_command = None;
+    let mut subject_terminal = None;
+    for item in call.iter().flat_map(|call| call.content.iter()) {
+        match item {
+            ToolContent::Diff(diff) => {
+                diffs.extend(diff_rows(diff::render_diff(diff, style), true, options));
+            }
+            ToolContent::Patch(patch) => {
+                diffs.extend(diff_rows(diff::render_patch(patch, style), true, options));
+            }
+            ToolContent::Terminal(id) => {
+                terminal_ids.push(id);
+                if terminal_command.is_none()
+                    && let Some(terminal) = terminals.get(id)
+                    && let Some(text) = &terminal.command
+                {
+                    terminal_command = Some((text.clone(), terminal.cwd.clone()));
+                    subject_terminal = Some(id);
+                }
+            }
+            ToolContent::Content(ContentBlock::Text(text)) => texts.push(text.as_str()),
+            _ => {}
+        }
+    }
+    let locations: Vec<TranscriptRow> = call
+        .iter()
+        .flat_map(|call| call.locations.iter())
+        .flat_map(|location| {
+            let path = diff::display_path(&location.path, cwd);
+            let clean = clean_single_line_with(&path, TextPlace::Path, display);
+            let text = match location.line {
+                Some(line) => format!("{clean}:{line}"),
+                None => clean,
+            };
+            plain_rows(&[text], SpanStyle::role(SpanRole::Link), options)
+        })
+        .collect();
+    let from_v2 = command.is_some();
+    let command = command.cloned().or(terminal_command);
+    let has_diff = !diffs.is_empty();
+    let has_command = !has_diff && command.is_some();
+    let extra_texts: Vec<&str> = if has_diff || has_command {
+        texts.clone()
+    } else {
+        Vec::new()
+    };
+    let body = if has_diff {
+        diffs
+    } else if let Some((text, dir)) = command {
+        let clean = clean_single_line_with(&text, TextPlace::PermissionDialog, display);
+        let mut rows = plain_rows(
+            &[format!("$ {clean}")],
+            SpanStyle::default().with_bold(),
+            options,
+        );
+        if let Some(dir) = dir {
+            let clean = clean_single_line_with(&dir.to_string_lossy(), TextPlace::Path, display);
+            rows.extend(plain_rows(
+                &[format!("in {clean}")],
+                SpanStyle::dim(),
+                options,
+            ));
+        }
+        rows
+    } else {
+        texts
+            .into_iter()
+            .flat_map(|text| full_block(&ContentBlock::Text(text.to_owned()), options))
+            .collect()
+    };
+    let mut detail = Vec::new();
+    let subject = if has_diff {
+        detail.extend(locations);
+        body
+    } else {
+        let mut rows = locations;
+        rows.extend(body);
+        rows
+    };
+    // The rest of the content that the subject did not show.
+    for text in extra_texts {
+        detail.extend(full_block(&ContentBlock::Text(text.to_owned()), options));
+    }
+    for id in terminal_ids {
+        if let Some(terminal) = terminals.get(id) {
+            // Only the terminal whose command is the subject loses its command.
+            let shown_as_subject = has_command && !from_v2 && subject_terminal == Some(id);
+            detail.extend(terminal_rows(
+                Some(terminal),
+                cwd,
+                true,
+                false,
+                !shown_as_subject,
+                options,
+            ));
+        }
+    }
+    if let Some(call) = call {
+        for (heading, raw) in [("Input", &call.raw_input), ("Output", &call.raw_output)] {
+            if let Some(raw) = raw {
+                detail.extend(plain_rows(
+                    &[heading.to_owned()],
+                    SpanStyle::default().with_bold(),
+                    options,
+                ));
+                detail.extend(raw_rows(raw, options));
+            }
+        }
+    }
+    RequestRows { subject, detail }
 }

@@ -8,7 +8,7 @@ pub(crate) mod source;
 pub(crate) mod style;
 mod syntax;
 mod table;
-mod tool;
+pub(crate) mod tool;
 pub(crate) mod viewer;
 pub(crate) mod wrap;
 

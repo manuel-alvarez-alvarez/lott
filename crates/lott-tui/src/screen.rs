@@ -104,8 +104,22 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
         .collect();
     frame.render_widget(Text::from(rows), regions.live);
 
-    let dialog_shown = state.views().overlay().is_none() && state.views().dialog().is_some();
-    if let Some(row) = state.child_view_row() {
+    let permission = if state.views().overlay().is_none() {
+        state.permission_layout()
+    } else {
+        None
+    };
+    let dialog_shown = state.views().overlay().is_none()
+        && (state.views().dialog().is_some() || permission.is_some());
+    if state.permission_aside() {
+        let block = Block::bordered();
+        let inner = block.inner(regions.composer);
+        frame.render_widget(block, regions.composer);
+        frame.render_widget(
+            Paragraph::new(lott_core::permission::ASIDE_TEXT).wrap(Wrap { trim: false }),
+            inner,
+        );
+    } else if let Some(row) = state.child_view_row() {
         if !dialog_shown {
             draw_child_row(state, &row, regions.composer, frame);
         }
@@ -171,8 +185,10 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             }
         }
     }
-    // A dialog waits under an open overlay, unless the user opened it there.
-    if let Focus::Dialog(dialog) = state.focus() {
+    if let Some(layout) = permission.filter(|_| state.views().dialog().is_none()) {
+        draw_permission(state, layout, regions, frame);
+    } else if let Focus::Dialog(dialog) = state.focus() {
+        // A dialog waits under an open overlay, unless the user opened it there.
         if dialog == Dialog::LoginCommand {
             draw_login_confirm(state, regions, frame);
         } else {
@@ -257,6 +273,33 @@ fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
         .collect();
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     draw_rows(lines, list.selected, body, frame);
+}
+
+/// Draw the permission dialog. The full view takes the screen above the footer.
+fn draw_permission(
+    state: &State,
+    layout: lott_core::PermissionLayout,
+    regions: Regions,
+    frame: &mut Frame,
+) {
+    let area = if layout.full {
+        let screen = frame.area();
+        Rect::new(
+            screen.x,
+            screen.y,
+            screen.width,
+            screen.height.saturating_sub(1),
+        )
+    } else {
+        let rows = u16::try_from(layout.rows.len()).unwrap_or(u16::MAX);
+        regions.dialog(rows.saturating_add(2))
+    };
+    frame.render_widget(Clear, area);
+    let block = Block::bordered();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = styled_lines(state, layout.rows);
+    frame.render_widget(Text::from(lines), inner);
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
@@ -1296,22 +1339,8 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
                 Line::from("y: restart  n: keep the agent").dim(),
             ],
         ),
-        Dialog::SubagentRequest => {
-            let mut lines = Vec::new();
-            if let Some(view) = state.subagent_request() {
-                lines.push(Line::from(view.heading.clone()).bold());
-                for (index, option) in view.options.iter().enumerate() {
-                    let line = Line::from(format!("{}. {option}", index + 1));
-                    lines.push(if index == view.selected {
-                        line.reversed()
-                    } else {
-                        line
-                    });
-                }
-                lines.push(Line::from("Up/Down: choose  Enter: answer  Esc: cancel").dim());
-            }
-            ("Permission", lines)
-        }
+        // The permission dialog has its own rows.
+        Dialog::Permission => ("Permission", Vec::new()),
         Dialog::LoginCommand => ("Run this command to log in?", Vec::new()),
         Dialog::Logout => (
             "Log out",
