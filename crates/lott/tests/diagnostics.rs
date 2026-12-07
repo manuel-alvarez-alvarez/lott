@@ -32,6 +32,10 @@ fn main() -> ExitCode {
     }
     let tests: &[VersionTest] = &[
         (
+            "named_agent_env_secret_is_masked_in_status_view_and_log_file",
+            named_agent_env_secret_is_masked_in_status_view_and_log_file,
+        ),
+        (
             "f12_opens_protocol_log_with_initialize_row",
             f12_opens_protocol_log_with_initialize_row,
         ),
@@ -425,6 +429,39 @@ fn terminal_auth_env_secret_is_redacted_in_log_file_and_view(version: Version) {
     };
     wait_for_text(&terminal, secret);
     assert!(!terminal.screen().contents().contains("s3cret"));
+
+    terminal.press(b"q");
+    assert_eq!(quit(&mut terminal), 0);
+}
+
+// Scenario: diagnostics > Secrets in the diagnostics > Environment of a named agent
+fn named_agent_env_secret_is_masked_in_status_view_and_log_file(version: Version) {
+    let fixture = Fixture::new(version, Script::new().handshake(connected_agent()));
+    let config = fixture.path("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[agents.claude]\ncommand = \"{}\"\nenv = {{ API_KEY = \"s3cret\" }}\n",
+            fixture.agent().display()
+        ),
+    )
+    .unwrap();
+    let log_path = fixture.path("acp.jsonl");
+    let mut terminal = fixture.lott(&[
+        OsStr::new("--config"),
+        config.as_os_str(),
+        OsStr::new("--log"),
+        log_path.as_os_str(),
+        OsStr::new("claude"),
+    ]);
+    wait_for_text(&terminal, "Connected");
+
+    terminal.press(b"/status\r");
+    wait_for_text(&terminal, "API_KEY=\u{2022}\u{2022}\u{2022}");
+    assert!(!terminal.screen().contents().contains("s3cret"));
+    let file = std::fs::read_to_string(&log_path).expect("the log file exists");
+    assert!(!file.is_empty(), "the log file has the handshake");
+    assert!(!file.contains("s3cret"), "{file}");
 
     terminal.press(b"q");
     assert_eq!(quit(&mut terminal), 0);

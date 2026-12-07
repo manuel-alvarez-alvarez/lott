@@ -306,6 +306,51 @@ fn the_all_key_opens_each_item_and_then_folds_each_item() {
     assert!(!folded.contains("out two") && !folded.contains("out four"));
 }
 
+/// A compact state with two tool calls, and the tool call `t2` opened in the
+/// viewer. The viewer is closed again.
+fn one_tool_call_opened_in_the_viewer() -> State {
+    let mut state = state_with(40, 20, |settings| {
+        settings.transcript.detail = Detail::Compact
+    });
+    tool_text(&mut state, "t1", "One", "out one\nout two");
+    tool_text(&mut state, "t2", "Two", "out three\nout four");
+    let before = screen(&state, 40, 20).join("\n");
+    assert!(!before.contains("out two") && !before.contains("out four"));
+    press(&mut state, "f3");
+    // The cursor is on the last item, `t2`.
+    press(&mut state, "enter");
+    press(&mut state, "q");
+    state
+}
+
+// Scenario: transcript > Items that the user opened or folded > Opened item stays open
+#[test]
+fn an_item_opened_in_the_viewer_stays_open_in_the_transcript() {
+    let state = one_tool_call_opened_in_the_viewer();
+    let rows = screen(&state, 40, 20).join("\n");
+    assert!(
+        rows.contains("out four"),
+        "the opened tool call is full: {rows}"
+    );
+    assert!(
+        !rows.contains("out two"),
+        "the other tool call is compact: {rows}"
+    );
+}
+
+// Scenario: transcript > Items that the user opened or folded > Detail toggle clears the state
+#[test]
+fn the_detail_toggle_clears_the_opened_state() {
+    let mut state = one_tool_call_opened_in_the_viewer();
+    press(&mut state, "ctrl+o");
+    press(&mut state, "ctrl+o");
+    let rows = screen(&state, 40, 20).join("\n");
+    assert!(
+        !rows.contains("out four") && !rows.contains("out two"),
+        "each tool call is compact: {rows}"
+    );
+}
+
 // Scenario: transcript > Viewer actions with no target > Stop on a message
 #[test]
 fn x_on_a_message_shows_nothing_to_stop_and_sends_nothing() {
@@ -643,21 +688,25 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
 // Requirement: transcript > Search matches (the search reads a line before its wrap)
 #[test]
 fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
-    let mut state = state_with(20, 12, |settings| {
+    let mut state = state_with(40, 12, |settings| {
         settings.ui.theme = "dark".into();
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
-    agent(&mut state, "a1", "alpha beta port race gamma");
+    agent(
+        &mut state,
+        "a1",
+        "alpha beta gamma delta epsilon port race gamma",
+    );
     searched(&mut state, "port race");
 
-    let rows = screen(&state, 20, 12);
-    assert_eq!(rows[0], "▌alpha beta port");
+    let rows = screen(&state, 40, 12);
+    assert_eq!(rows[0], "▌alpha beta gamma delta epsilon port");
     assert_eq!(rows[1], "▌race gamma");
-    let terminal = draw(&state, 20, 12);
+    let terminal = draw(&state, 40, 12);
     let buffer = terminal.backend().buffer();
     let current = Color::Rgb(120, 80, 0);
     // The text of a row starts in column 1, after the mark.
-    for x in 12..=15 {
+    for x in 32..=35 {
         assert_eq!(buffer[(x, 0)].bg, current, "port, column {x}");
     }
     for x in 1..=4 {

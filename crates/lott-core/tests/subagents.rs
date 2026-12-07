@@ -226,7 +226,7 @@ fn compact_detail_shows_no_preview() {
     );
 }
 
-// Scenario: subagents > Subagent item > Item with no title
+// Requirement "Subagent item": with no title, the item shows `Subagent`. The spec has no scenario for it.
 #[test]
 fn an_item_with_no_title_shows_subagent() {
     let mut state = compact();

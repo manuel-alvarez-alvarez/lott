@@ -111,3 +111,72 @@ fn a_tall_message_leaves_the_controls_on_the_screen() {
     assert!(screen.contains("second"), "{screen}");
     assert!(screen.contains("[ Submit ]  [ Decline ]"), "{screen}");
 }
+
+// Scenario: accessibility > Real cursor in a text input > Caret in a form field
+#[test]
+fn the_terminal_cursor_is_after_the_text_of_the_focused_field() {
+    let base = Instant::now();
+    let mut state = State::default();
+    state.update_at(
+        Event::Agent(AgentEvent::Connected {
+            name: "Fake Agent".to_owned(),
+        }),
+        base,
+    );
+    state.update_at(
+        Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+            id: "s1".into(),
+            cwd: PathBuf::from("/work"),
+            additional_directories: Vec::new(),
+        })),
+        base,
+    );
+    state.update_at(
+        Event::Agent(AgentEvent::Session(SessionEvent::Update {
+            session: "s1".into(),
+            time: Some(SystemTime::UNIX_EPOCH),
+            update: SessionUpdate::RequestWaiting(PendingRequest {
+                id: "q1".into(),
+                kind: RequestKind::Question(Box::new(Question {
+                    message: "Who?".to_owned(),
+                    mode: QuestionMode::Form(FormSchema {
+                        title: None,
+                        description: None,
+                        fields: vec![field("name")],
+                    }),
+                    tool_call: None,
+                    complete: false,
+                })),
+            }),
+        })),
+        base,
+    );
+    // The keys come after the guard of the dialog.
+    let later = base + std::time::Duration::from_millis(600);
+    for c in ['a', 'b'] {
+        state.update_at(Event::Key(Key::plain(lott_core::KeyCode::Char(c))), later);
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(&state, frame))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer().clone();
+    let width = usize::from(buffer.area.width);
+    let (y, x) = buffer
+        .content
+        .chunks(width)
+        .enumerate()
+        .find_map(|(y, row)| {
+            row.windows(2)
+                .position(|pair| pair[0].symbol() == "a" && pair[1].symbol() == "b")
+                .map(|x| (y, x))
+        })
+        .expect("the field shows `ab`");
+    let cursor = terminal.get_cursor_position().expect("a cursor");
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (u16::try_from(x + 2).unwrap(), u16::try_from(y).unwrap()),
+        "the cursor is on the cell after `b`"
+    );
+}

@@ -85,6 +85,30 @@ fn the_top_border_shows_the_vim_label() {
     assert!(border.contains("NORMAL"), "{border}");
 }
 
+// Scenario: vim-mode > Change of the vim setting > Turn the vim mode on with a draft
+#[test]
+fn a_reload_that_turns_the_vim_mode_on_keeps_the_draft_and_shows_insert() {
+    let mut state = State::default();
+    typed(&mut state, "half done");
+    state.update(Event::Run(
+        lott_core::action::action("config.reload").expect("the action exists"),
+    ));
+    assert!(state.take_reload(), "the loop reads the file again");
+    let mut settings = Settings::default();
+    settings.composer.vim = true;
+    state.apply_reload(settings, Vec::new(), None);
+
+    assert_eq!(state.draft(), "half done");
+    let terminal = screen_of(&state);
+    let area = terminal.backend().buffer().area;
+    let composer = lott_tui::regions(&state, area).composer;
+    let buffer = terminal.backend().buffer();
+    let border: String = (composer.x..composer.right())
+        .map(|x| buffer[(x, composer.y)].symbol())
+        .collect();
+    assert!(border.contains("INSERT"), "{border}");
+}
+
 #[test]
 fn the_selection_shows_in_reverse_video() {
     let mut state = vim_state();

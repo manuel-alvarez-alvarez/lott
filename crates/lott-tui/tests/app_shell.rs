@@ -261,7 +261,7 @@ fn ctrl_l_draws_each_cell_again_and_keeps_the_draft() {
     for c in "fix".chars() {
         state.update(Event::Key(Key::plain(KeyCode::Char(c))));
     }
-    let mut terminal = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
     let mut painter = Painter::default();
     painter.draw(&mut terminal, &state).unwrap();
     let before = rows(terminal.backend().buffer());

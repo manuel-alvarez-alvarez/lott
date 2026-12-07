@@ -773,6 +773,54 @@ fn key_names_have_an_upper_case_first_letter_in_each_part() {
     }
 }
 
+// Scenario: status-line > Key names in the hints > Key in the status row
+#[test]
+fn the_status_row_names_the_last_key_of_the_interrupt() {
+    let mut settings = Settings::default();
+    let entries: lott_core::settings::KeyEntries = [(
+        "app.interrupt".to_owned(),
+        vec!["esc".to_owned(), "ctrl+g".to_owned()],
+    )]
+    .into_iter()
+    .collect();
+    settings.keys.insert("global".to_owned(), entries);
+    let mut state = State::new(settings, Vec::new());
+    connect(&mut state);
+    open(&mut state, "s1", "/work/app");
+    report(&mut state, "s1", ReportedState::Running);
+
+    let screen = rows(&state, 80);
+    assert!(
+        screen.iter().any(|row| row.contains("Ctrl+G to interrupt")),
+        "{screen:#?}"
+    );
+}
+
+// Scenario: status-line > Session on screen > Change of the visible session
+#[test]
+fn the_mode_item_follows_the_visible_session() {
+    let mut state = plan_opus(&["mode"]);
+    open(&mut state, "s2", "/work/app");
+    set_options(
+        &mut state,
+        "s2",
+        vec![select("mode", "Mode", "mode", "default", "Default")],
+    );
+    // `s2` opened last, so it is visible. Show `s1` first.
+    for _ in 0..2 {
+        if state.visible().map(|s| s.id.0.as_str()) != Some("s1") {
+            state.update(Event::Key(Key::parse("alt+.").unwrap()));
+        }
+    }
+    assert_eq!(state.visible().map(|s| s.id.0.as_str()), Some("s1"));
+    ends_with(&state, 100, "Plan");
+
+    state.update(Event::Key(Key::parse("alt+.").unwrap()));
+
+    assert_eq!(state.visible().map(|s| s.id.0.as_str()), Some("s2"));
+    ends_with(&state, 100, "Default");
+}
+
 // Scenario: status-line > Footer message > Message goes after 5 seconds
 #[test]
 fn a_message_goes_after_five_seconds() {

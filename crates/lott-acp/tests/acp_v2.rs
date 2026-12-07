@@ -170,6 +170,16 @@ fn main() -> ExitCode {
         shared_malformed_list_item,
         shared_cancel_of_a_request_of_lott,
         shared_error_text,
+        a_v2_error_marks_the_message_not_sent_and_writes_the_note,
+        a_v2_prompt_into_a_busy_turn_joins_the_timeline_at_its_end_when_taken,
+        a_turn_end_in_a_replay_raises_no_event,
+        a_v2_state_that_needs_the_user_raises_needs_you_one_time,
+        a_v2_state_after_a_waiting_request_raises_no_second_needs_you,
+        the_background_row_counts_three_types,
+        the_background_row_has_the_word_of_each_row,
+        an_empty_background_list_shows_no_row,
+        a_state_with_no_background_shows_no_row,
+        a_tool_call_subject_with_a_diff_shows_the_diff_in_the_dialog,
         an_extension_request_gets_method_not_found,
     ];
     libtest_mimic::run(&Arguments::from_args(), tests).exit_code()
@@ -1040,6 +1050,7 @@ fn each_prompt_has_a_new_key() {
 }
 
 // Scenario: acp-v2 > Prompt request of version 2 > Send now in a running session
+// Scenario: prompt-turn > Send now > Agent of v2
 fn send_now_sends_the_prompt_at_once_without_a_cancel() {
     let mut run = Loop::session();
     run.report(json!({ "state": "running" }));
@@ -2989,4 +3000,218 @@ fn in_dir(step: Step, dir: &Path) -> Step {
 /// Whether the process `pid` still runs.
 fn process_runs(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+// The rules of `prompt-turn` that only v2 has.
+
+/// The text of each row of the transcript of the visible session.
+fn transcript_text(run: &Loop) -> Vec<String> {
+    run.state
+        .transcript_frame(80, 30)
+        .rows
+        .into_iter()
+        .map(|row| row.plain_text())
+        .collect()
+}
+
+// Scenario: prompt-turn > Prompt that the agent did not take > Error in v2
+fn a_v2_error_marks_the_message_not_sent_and_writes_the_note() {
+    let mut run = Loop::session();
+    send(&mut run, "fix it");
+    let id = run.id_of("session/prompt");
+
+    run.respond_error(id, -32603, "boom");
+
+    assert_eq!(timeline_notes(run.s1()), ["Error -32603: boom"]);
+    let rows = transcript_text(&run);
+    let message = rows
+        .iter()
+        .position(|row| row.starts_with("> fix it"))
+        .unwrap_or_else(|| panic!("the transcript shows the user message: {rows:#?}"));
+    assert!(
+        rows[message + 1].contains("not sent"),
+        "the row after the user message shows `not sent`: {rows:#?}"
+    );
+}
+
+// Scenario: prompt-turn > Prompt that waits for the agent > Agent of v2 takes the prompt
+fn a_v2_prompt_into_a_busy_turn_joins_the_timeline_at_its_end_when_taken() {
+    let mut run = Loop::session();
+    run.report(json!({ "state": "running" }));
+    run.line(&message_v2("s1", "agent_message", "m1", "working"));
+    run.type_text("use the other file");
+    run.run("prompt.send_now");
+    let id = run.id_of("session/prompt");
+
+    run.respond(id, json!({ "messageId": "m7" }));
+
+    match run.s1().timeline.items().last() {
+        Some(Item::Message(message)) => {
+            assert_eq!(message.kind, MessageKind::User);
+            assert_eq!(blocks_text(&message.content), "use the other file");
+        }
+        other => panic!("the last item is the user message: {other:?}"),
+    }
+}
+
+/// The notifications after `act`. The terminal has no focus, so each event
+/// of the settings makes a notification.
+fn notifications_after(run: &mut Loop, act: impl FnOnce(&mut Loop)) -> Vec<String> {
+    run.state.update(Event::Focus(false));
+    run.state.take_terminal_notifications();
+    act(run);
+    run.state.take_terminal_notifications()
+}
+
+/// The suffix of the notification of the event `needs_you`.
+const NEEDS_YOU: &str = ": needs you";
+
+// Scenario: prompt-turn > Notification events > Turn end in a replay
+fn a_turn_end_in_a_replay_raises_no_event() {
+    let mut run = opening();
+    let id = run.id_of("session/resume");
+    let notifications = notifications_after(&mut run, |run| {
+        run.line(&message_v2("s2", "user_message", "u1", "fix it"));
+        run.line(&state_update_v2("s2", json!({ "state": "running" })));
+        run.line(&state_update_v2(
+            "s2",
+            json!({ "state": "idle", "stopReason": "end_turn" }),
+        ));
+        run.update("s2", json!({ "sessionUpdate": "replay_complete" }));
+        run.respond(id, json!({ "configOptions": [] }));
+    });
+    assert_eq!(run.get("s2").timeline.items().len(), 1);
+    assert_eq!(notifications, Vec::<String>::new());
+}
+
+// Scenario: prompt-turn > Event for a state that needs the user > State that needs the user in v2
+fn a_v2_state_that_needs_the_user_raises_needs_you_one_time() {
+    let mut run = Loop::session();
+    let notifications = notifications_after(&mut run, |run| {
+        run.report(json!({ "state": "running" }));
+        run.report(json!({ "state": "requires_action" }));
+        run.report(json!({ "state": "requires_action" }));
+    });
+    assert_eq!(notifications.len(), 1, "{notifications:?}");
+    assert!(notifications[0].ends_with(NEEDS_YOU), "{notifications:?}");
+}
+
+// Scenario: prompt-turn > Event for a state that needs the user > State after a request
+fn a_v2_state_after_a_waiting_request_raises_no_second_needs_you() {
+    let mut run = Loop::session();
+    run.report(json!({ "state": "running" }));
+    let notifications = notifications_after(&mut run, |run| {
+        run.line(&request(
+            7,
+            "session/request_permission",
+            permission_params("s1", json!({})),
+        ));
+        run.report(json!({ "state": "requires_action" }));
+    });
+    assert!(!run.s1().requests.is_empty(), "the request waits");
+    assert_eq!(notifications.len(), 1, "{notifications:?}");
+    assert!(notifications[0].ends_with(NEEDS_YOU), "{notifications:?}");
+}
+
+/// The background row after a report of `s1` with this background list.
+fn background_row_of(background: Value) -> Option<String> {
+    let mut run = Loop::session();
+    run.report(json!({ "state": "idle", "background": background }));
+    run.state.background_row()
+}
+
+// Scenario: prompt-turn > Background work row > Three types of background work
+fn the_background_row_counts_three_types() {
+    let row = background_row_of(json!([
+        { "type": "terminal", "terminalId": "t1" },
+        { "type": "terminal", "terminalId": "t2" },
+        { "type": "tool_call", "toolCallId": "c1" },
+        { "type": "subagent", "sessionId": "c2" },
+    ]));
+    assert_eq!(
+        row.as_deref(),
+        Some("Background: 2 terminals, 1 tool call, 1 subagent")
+    );
+}
+
+// Scenario: prompt-turn > Background work row > Word table
+fn the_background_row_has_the_word_of_each_row() {
+    let rows = [
+        (
+            json!([{ "type": "terminal", "terminalId": "t1" }]),
+            "Background: 1 terminal",
+        ),
+        (
+            json!([
+                { "type": "tool_call", "toolCallId": "c1" },
+                { "type": "tool_call", "toolCallId": "c2" },
+            ]),
+            "Background: 2 tool calls",
+        ),
+        (
+            json!([
+                { "type": "subagent", "sessionId": "a1" },
+                { "type": "subagent", "sessionId": "a2" },
+            ]),
+            "Background: 2 subagents",
+        ),
+        (
+            json!([{ "type": "_job", "id": "j1" }]),
+            "Background: 1 other",
+        ),
+    ];
+    for (background, text) in rows {
+        assert_eq!(background_row_of(background).as_deref(), Some(text));
+    }
+}
+
+// Scenario: prompt-turn > Background work row > Empty list
+fn an_empty_background_list_shows_no_row() {
+    let mut run = Loop::session();
+    run.report(
+        json!({ "state": "idle", "background": [{ "type": "terminal", "terminalId": "t1" }] }),
+    );
+    assert!(run.state.background_row().is_some());
+    run.report(json!({ "state": "idle", "background": [] }));
+    assert_eq!(run.state.background_row(), None);
+}
+
+// Scenario: prompt-turn > Background work row > No report
+fn a_state_with_no_background_shows_no_row() {
+    let mut run = Loop::session();
+    run.report(json!({ "state": "running" }));
+    assert_eq!(run.state.background_row(), None);
+}
+
+// Scenario: permissions > Subjects of a v2 request > Tool call subject
+fn a_tool_call_subject_with_a_diff_shows_the_diff_in_the_dialog() {
+    let mut run = Loop::session();
+    let patch_text = "--- /work/a.rs\n+++ /work/a.rs\n@@ -1 +1 @@\n-old line\n+new line\n";
+    let diff = diff_item(
+        json!({ "operation": "modify", "path": "/work/a.rs" }),
+        Some(json!({ "format": "git_patch", "text": patch_text })),
+    );
+    let subject = json!({ "type": "tool_call", "toolCall": {
+        "toolCallId": "t3", "title": "Edit a.rs", "content": [diff],
+    } });
+    let params = permission_params("s1", json!({ "title": "Allow edit?", "subject": subject }));
+    run.line(&request(7, "session/request_permission", params));
+
+    assert!(
+        matches!(
+            run.s1().timeline.get(&ItemKey::ToolCall("t3".into())),
+            Some(Item::ToolCall(_))
+        ),
+        "the timeline has the tool call t3"
+    );
+    let lines = run
+        .state
+        .permission_layout()
+        .expect("the dialog shows")
+        .lines();
+    assert!(
+        lines.iter().any(|line| line.contains("-old line"))
+            && lines.iter().any(|line| line.contains("+new line")),
+        "the dialog shows the diff: {lines:#?}"
+    );
 }

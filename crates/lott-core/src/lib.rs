@@ -205,6 +205,17 @@ struct ScreenSize {
     rows: u16,
 }
 
+/// The smallest terminal that shows the full screen.
+pub const SMALLEST_SCREEN: (u16, u16) = (40, 10);
+
+/// The one line of a screen that is smaller than [`SMALLEST_SCREEN`].
+pub const TOO_SMALL: &str = "Terminal too small";
+
+/// Whether a terminal of this size is too small for the full screen.
+pub fn too_small(columns: u16, rows: u16) -> bool {
+    columns < SMALLEST_SCREEN.0 || rows < SMALLEST_SCREEN.1
+}
+
 impl Default for ScreenSize {
     fn default() -> Self {
         ScreenSize {
@@ -733,6 +744,27 @@ impl State {
             self.footer_message = None;
             self.footer_since = None;
         }
+        // A screen that is too small takes only the keys of `app.cancel_or_quit`.
+        if !self.screen_reader() && too_small(self.screen.columns, self.screen.rows) {
+            match event {
+                Event::Key(key)
+                    if self
+                        .keymap
+                        .keys(Context::Global, "app.cancel_or_quit")
+                        .contains(&key) =>
+                {
+                    self.run(registered("app.cancel_or_quit"), now);
+                    return;
+                }
+                Event::Key(_)
+                | Event::Paste(_)
+                | Event::Mouse(_)
+                | Event::Wheel { .. }
+                | Event::Click(_)
+                | Event::Select(_) => return,
+                _ => {}
+            }
+        }
         match event {
             Event::Key(key) if self.screen_reader() && !self.reader_passthrough => {
                 self.reader_key(key, now);
@@ -1213,6 +1245,22 @@ impl State {
                         .map(|_| (session.clone(), report.stop_reason.clone())),
                     _ => None,
                 };
+                // A live report that needs the user while no request of the
+                // session waits (v2). A request raises its own event.
+                let needs_user = match &event {
+                    SessionEvent::Update {
+                        session,
+                        time: Some(_),
+                        update: SessionUpdate::State(report),
+                    } if report.state == ReportedState::RequiresAction => self
+                        .sessions
+                        .get(session)
+                        .filter(|s| {
+                            s.reported != ReportedState::RequiresAction && s.requests.is_empty()
+                        })
+                        .map(|_| session.clone()),
+                    _ => None,
+                };
                 let steering_reply = match &event {
                     SessionEvent::Update {
                         session,
@@ -1310,6 +1358,9 @@ impl State {
                     if !sent {
                         self.notify_turn_end(&id, stop_reason.as_ref());
                     }
+                }
+                if let Some(id) = needs_user {
+                    self.notify_needs_user(&id);
                 }
                 if let Some(id) = steering_reply {
                     self.after_steering_reply(id);
@@ -3361,6 +3412,36 @@ impl State {
             self.edit_composer(|current, _| current.replace_text(&text));
         }
         true
+    }
+
+    /// The text of the background row of the live area. `None`: no row.
+    /// The row counts the work of the last state report by type: terminals,
+    /// tool calls, subagents and other work. A type with no work does not show.
+    pub fn background_row(&self) -> Option<String> {
+        let work = self.on_screen()?.background.as_ref()?;
+        let mut counts = [0usize; 4];
+        for item in work {
+            let index = match item {
+                model::BackgroundWork::Terminal(_) => 0,
+                model::BackgroundWork::ToolCall(_) => 1,
+                model::BackgroundWork::Subagent(_) => 2,
+                model::BackgroundWork::Other(_) => 3,
+            };
+            counts[index] += 1;
+        }
+        let words = [
+            ("terminal", "terminals"),
+            ("tool call", "tool calls"),
+            ("subagent", "subagents"),
+            ("other", "other"),
+        ];
+        let parts: Vec<String> = counts
+            .into_iter()
+            .zip(words)
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, (one, many))| format!("{count} {}", if count == 1 { one } else { many }))
+            .collect();
+        (!parts.is_empty()).then(|| format!("Background: {}", parts.join(", ")))
     }
 
     /// The rows of the queue in the live area of the visible session.

@@ -148,19 +148,22 @@ fn word_left_two_times_moves_before_the_second_word() {
 #[test]
 fn ctrl_a_on_a_wrapped_line_moves_to_the_start_of_the_first_visual_row() {
     let mut state = State::default();
-    // 12 screen columns -> 10 text columns inside the border.
+    // 42 screen columns -> 40 text columns inside the border.
     state.update(Event::Resize {
-        columns: 12,
+        columns: 42,
         rows: 24,
     });
-    apply(&mut state, typed("0123456789abcdefghij12345"));
-    let layout = state.composer().layout(10);
+    apply(
+        &mut state,
+        typed(&format!("{}abcde", "0123456789".repeat(8))),
+    );
+    let layout = state.composer().layout(40);
     assert_eq!(layout.rows.len(), 3);
     assert_eq!(layout.cursor_row, 2);
 
     state.update(key("ctrl+a"));
 
-    let layout = state.composer().layout(10);
+    let layout = state.composer().layout(40);
     assert_eq!(state.composer().cursor(), 0);
     assert_eq!(layout.cursor_row, 0);
     assert_eq!(layout.cursor_col, 0);
@@ -1505,4 +1508,66 @@ fn the_stash_label_comes_after_the_mode() {
     apply(&mut state, typed("half"));
     state.update(key("ctrl+s"));
     assert_eq!(state.border_labels(), ["Plan", "stash"]);
+}
+
+// Scenario: composer > Draft of each session > Switch between two sessions
+#[test]
+fn each_session_keeps_its_own_draft_across_a_switch() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(opened("s2"));
+    // Show `s1`, the session A.
+    for _ in 0..2 {
+        if state.visible().map(|s| s.id.0.as_str()) != Some("s1") {
+            state.update(run("session.next"));
+        }
+    }
+    assert_eq!(state.visible().map(|s| s.id.0.as_str()), Some("s1"));
+    apply(&mut state, typed("for A"));
+
+    state.update(run("session.next"));
+    assert_eq!(state.visible().map(|s| s.id.0.as_str()), Some("s2"));
+    assert_eq!(state.draft(), "");
+    apply(&mut state, typed("for B"));
+    state.update(run("session.previous"));
+
+    assert_eq!(state.visible().map(|s| s.id.0.as_str()), Some("s1"));
+    assert_eq!(state.draft(), "for A");
+    let b = state.sessions().get(&"s2".into()).expect("s2 exists");
+    assert_eq!(b.draft.text(), "for B");
+}
+
+// Scenario: composer > Trigger characters > Trigger table
+#[test]
+fn each_trigger_character_goes_to_the_capability_of_its_row() {
+    // `/` as the first character of the draft opens the slash list.
+    let mut state = idle_session();
+    apply(&mut state, typed("/"));
+    assert!(state.slash_list().is_some(), "the slash list opens");
+
+    // `!` in an empty draft starts shell mode.
+    let mut state = idle_session();
+    apply(&mut state, typed("!"));
+    assert!(state.composer().shell_mode(), "shell mode starts");
+    assert_eq!(state.draft(), "");
+
+    // `@` at the start of the draft, or after white space, opens the mention list.
+    let mut state = idle_session();
+    apply(&mut state, typed("@"));
+    assert!(
+        state.mention_list().is_some(),
+        "the mention list opens at the start"
+    );
+    let mut state = idle_session();
+    apply(&mut state, typed("see @"));
+    assert!(
+        state.mention_list().is_some(),
+        "the mention list opens after a space"
+    );
+
+    // `?` in an empty draft opens the help.
+    let mut state = idle_session();
+    apply(&mut state, typed("?"));
+    assert!(state.help().is_some(), "the help opens");
+    assert_eq!(state.draft(), "");
 }

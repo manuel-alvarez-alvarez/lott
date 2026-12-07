@@ -816,22 +816,22 @@ fn the_edit_keys_change_the_text_of_a_field() {
 
 #[test]
 fn a_text_wider_than_the_field_scrolls_with_the_caret() {
-    let mut rig = Rig::sized(30, 24);
+    let mut rig = Rig::sized(40, 24);
     rig.form("Set", schema(vec![text("name")]));
-    rig.typed(&"x".repeat(60));
+    rig.typed(&"x".repeat(80));
     rig.typed("END");
 
     let lines = rig.lines();
     assert!(lines.iter().any(|l| l.contains("END")));
-    assert!(lines.iter().all(|l| l.chars().count() <= 30));
+    assert!(lines.iter().all(|l| l.chars().count() <= 40));
 }
 
 #[test]
 fn a_text_of_wide_characters_scrolls_by_terminal_cells() {
-    let mut rig = Rig::sized(30, 24);
+    let mut rig = Rig::sized(40, 24);
     rig.form("Set", schema(vec![text("name")]));
-    // Twenty characters of two cells each are 40 cells.
-    let wide = "\u{6f22}".repeat(19) + "\u{5b57}";
+    // Thirty characters of two cells each are 60 cells.
+    let wide = "\u{6f22}".repeat(29) + "\u{5b57}";
     rig.typed(&wide);
 
     let layout = rig.state.permission_layout().unwrap();
@@ -849,7 +849,7 @@ fn a_text_of_wide_characters_scrolls_by_terminal_cells() {
         .iter()
         .map(|span| lott_core::safety::display_width(&span.text))
         .sum();
-    assert!(cells <= 28, "{cells} cells");
+    assert!(cells <= 38, "{cells} cells");
     let text = input.plain_text();
     assert!(text.contains('\u{5b57}'), "{text}");
 
@@ -870,7 +870,7 @@ fn a_text_of_wide_characters_scrolls_by_terminal_cells() {
         .iter()
         .map(|span| lott_core::safety::display_width(&span.text))
         .sum();
-    assert!(cells <= 28, "{cells} cells");
+    assert!(cells <= 38, "{cells} cells");
 }
 
 // Scenario: elicitation > Choice fields > Single choice

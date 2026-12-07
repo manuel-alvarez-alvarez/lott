@@ -21,19 +21,19 @@ fn screen_after(event: AgentEvent) -> Terminal<TestBackend> {
 
 #[test]
 fn the_first_screen_shows_the_name_and_the_version() {
-    let terminal = screen_of(&State::default(), 30, 10);
+    let terminal = screen_of(&State::default(), 40, 10);
 
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                    "
-    "Connecting                    "
-    "                              "
-    "                              "
-    "                              "
-    "                              "
-    "┌────────────────────────────┐"
-    "│Connecting                  │"
-    "└────────────────────────────┘"
-    "? help · / commands · @ files "
+    "lott 0.1.0                              "
+    "Connecting                              "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
     "#);
 }
 

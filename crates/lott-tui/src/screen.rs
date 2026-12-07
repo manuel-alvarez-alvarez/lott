@@ -69,6 +69,20 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 /// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
 pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
     crate::hits::clear();
+    let area = frame.area();
+    if lott_core::too_small(area.width, area.height) {
+        // Only one centred line shows. The state stays as it is.
+        let row = Rect {
+            y: area.y + area.height / 2,
+            height: area.height.min(1),
+            ..area
+        };
+        frame.render_widget(
+            Paragraph::new(lott_core::TOO_SMALL).alignment(ratatui::layout::Alignment::Center),
+            row,
+        );
+        return;
+    }
     let pal = Palette::of(state);
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
@@ -352,8 +366,17 @@ fn draw_permission(
         })
         .collect();
     crate::hits::set_dialog(crate::hits::DialogHit { area, options });
+    let caret = layout.caret;
     let lines = styled_lines(state, layout.rows);
     frame.render_widget(Text::from(lines), inner);
+    // The cursor of the terminal shows on the caret of a focused text field.
+    if let Some((row, column)) = caret {
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        let column = u16::try_from(column).unwrap_or(u16::MAX);
+        if row < inner.height && column < inner.width {
+            frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+        }
+    }
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
@@ -1149,11 +1172,11 @@ fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
     let queue = state.queue_rows();
     LiveArea {
         subagents: state.subagents_row(),
+        background: state.background_row(),
         status,
         plan,
         plan_styled,
         queue,
-        ..LiveArea::default()
     }
 }
 

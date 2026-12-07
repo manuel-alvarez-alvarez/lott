@@ -119,6 +119,17 @@ fn q_does_not_quit() {
     terminal.wait_for_exit();
 }
 
+// Scenario: app-shell > Quit > Quit with no work
+#[test]
+fn the_quit_command_with_no_work_exits_with_status_0() {
+    let mut terminal = lott();
+
+    terminal.press(b"/quit\r");
+
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    terminal.assert_restored();
+}
+
 // Scenario: app-shell > Lines after the exit > No session with a prompt
 #[test]
 fn a_quit_before_a_prompt_writes_no_line_after_the_restore() {

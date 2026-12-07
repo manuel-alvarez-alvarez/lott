@@ -156,6 +156,11 @@ fn main() -> ExitCode {
         ("paste_with_a_line_break", paste_with_a_line_break),
         ("cursor_in_the_composer", cursor_in_the_composer),
         ("cursor_in_a_viewer", cursor_in_a_viewer),
+        ("quit_on_a_small_screen", quit_on_a_small_screen),
+        (
+            "a_dumb_terminal_refuses_the_full_screen",
+            a_dumb_terminal_refuses_the_full_screen,
+        ),
     ];
 
     let args = Arguments::from_args();
@@ -1121,4 +1126,43 @@ fn vim_cursor_shape_and_its_restore(version: Version) {
     for shape in [BAR, BLOCK, DEFAULT_SHAPE] {
         assert!(!output.contains(shape), "{output:?}");
     }
+}
+
+// Scenario: terminal-integration > Screen that is too small > Quit on a small screen
+fn quit_on_a_small_screen(version: Version) {
+    let env = Env::new(version);
+    let mut terminal = Terminal::start(env.lott_command(&silent_agent(), None));
+    terminal.wait_for_first_screen();
+    terminal.resize(30, 8);
+    terminal.wait_until("the screen shows only the small-screen line", |t| {
+        rows(t).iter().any(|row| row.trim() == "Terminal too small")
+    });
+
+    terminal.press(QUIT);
+
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+}
+
+// Scenario: terminal-integration > Terminal that cannot show the screen > Dumb terminal
+fn a_dumb_terminal_refuses_the_full_screen(version: Version) {
+    let env = Env::new(version);
+    let agent = Script::new().then(Step::Record {
+        path: "started.jsonl".into(),
+    });
+    let mut command = env.lott_command(&agent, None);
+    command.cwd(env.dir.path());
+    command.env("TERM", "dumb");
+    let mut terminal = Terminal::start(command);
+
+    assert_eq!(terminal.wait_for_exit().exit_code(), 1);
+    let output = terminal.output();
+    assert!(
+        output.contains("This terminal cannot show lott. Use --screen-reader."),
+        "{output:?}"
+    );
+    assert!(!output.contains(ENTER_ALTERNATE_SCREEN), "{output:?}");
+    assert!(
+        !env.path("started.jsonl").exists(),
+        "no agent process starts"
+    );
 }

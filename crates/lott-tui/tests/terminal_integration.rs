@@ -231,3 +231,66 @@ fn probe_answer_enum_covers_da1() {
         vec![Decoded::Probe(ProbeAnswer::DeviceAttributes)]
     );
 }
+
+/// The rows of the screen after a draw of `state` on a terminal of this size.
+fn screen_rows(state: &State, columns: u16, rows: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    buffer
+        .content
+        .chunks(usize::from(columns))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect()
+}
+
+fn resize(state: &mut State, columns: u16, rows: u16) {
+    state.update(Event::Resize { columns, rows });
+}
+
+// Scenario: terminal-integration > Screen that is too small > Shrink and grow
+#[test]
+fn a_small_screen_shows_one_line_and_keeps_the_draft() {
+    let mut state = State::default();
+    for c in "abc".chars() {
+        state.update(Event::Key(Key::plain(KeyCode::Char(c))));
+    }
+
+    resize(&mut state, 30, 8);
+    let small = screen_rows(&state, 30, 8);
+    let shown: Vec<&str> = small
+        .iter()
+        .map(|row| row.trim())
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(shown, ["Terminal too small"], "{small:#?}");
+    state.update(Event::Key(Key::plain(KeyCode::Char('x'))));
+
+    resize(&mut state, 80, 24);
+    let large = screen_rows(&state, 80, 24);
+    assert!(
+        large.iter().any(|row| row.starts_with("│abc ")),
+        "the composer shows the draft: {large:#?}"
+    );
+    assert_eq!(state.draft(), "abc");
+}
+
+// Scenario: terminal-integration > Screen that is too small > Smallest screen
+#[test]
+fn the_smallest_screen_shows_the_composer_and_the_footer() {
+    let mut state = State::default();
+    resize(&mut state, 40, 10);
+    let rows = screen_rows(&state, 40, 10);
+    assert!(
+        !rows.iter().any(|row| row.contains("Terminal too small")),
+        "{rows:#?}"
+    );
+    // The composer border and the footer are the last rows.
+    assert!(
+        rows[6].starts_with('┌') && rows[8].starts_with('└'),
+        "{rows:#?}"
+    );
+    assert!(rows[9].starts_with("? help"), "{rows:#?}");
+}

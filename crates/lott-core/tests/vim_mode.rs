@@ -1188,6 +1188,52 @@ fn slash_in_normal_mode_does_nothing() {
     typed(&mut state, "/");
     assert_eq!(state.draft(), "");
     assert_eq!(state.focus(), Focus::Composer);
+    assert!(state.slash_list().is_none(), "no slash popup shows");
+}
+
+// Scenario: vim-mode > Trigger characters in the vim mode > Slash in insert mode
+#[test]
+fn slash_in_insert_mode_opens_the_slash_popup() {
+    let mut state = vim_state();
+    assert_eq!(state.vim_mode(), Some(VimMode::Insert));
+    typed(&mut state, "/");
+    assert!(state.slash_list().is_some(), "the slash popup shows");
+}
+
+// Scenario: vim-mode > Popups in the vim mode > Esc with an open popup
+#[test]
+fn esc_closes_the_popup_and_keeps_insert_mode() {
+    let mut state = vim_state();
+    typed(&mut state, "/co");
+    assert!(state.slash_list().is_some(), "the slash popup is open");
+    press(&mut state, "esc");
+    assert!(state.slash_list().is_none(), "the popup is closed");
+    assert_eq!(state.vim_mode(), Some(VimMode::Insert));
+}
+
+// Scenario: vim-mode > Key order outside insert mode > Global key in normal mode
+#[test]
+fn ctrl_p_in_normal_mode_opens_the_palette() {
+    let mut state = normal("abc", 0);
+    press(&mut state, "ctrl+p");
+    assert!(state.palette().is_some(), "the command palette opens");
+    assert_eq!(state.draft(), "abc");
+}
+
+// Scenario: vim-mode > Change of the vim setting > Turn the vim mode off in normal mode
+#[test]
+fn a_reload_that_turns_the_vim_mode_off_keeps_the_draft() {
+    let mut state = normal("abc", 0);
+    state.update(Event::Run(
+        lott_core::action::action("config.reload").expect("the action exists"),
+    ));
+    assert!(state.take_reload(), "the loop reads the file again");
+    state.apply_reload(Settings::default(), Vec::new(), None);
+
+    assert_eq!(state.draft(), "abc");
+    assert_eq!(state.vim_mode(), None);
+    typed(&mut state, "x");
+    assert_eq!(state.draft(), "xabc");
 }
 
 // Scenario: vim-mode > Paste outside insert mode > Paste in normal mode

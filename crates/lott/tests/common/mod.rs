@@ -44,6 +44,10 @@ pub struct Terminal {
 impl Terminal {
     /// Start `command` as the owner of a new terminal of 100x30.
     pub fn start(mut command: CommandBuilder) -> Self {
+        // The test terminal shows the full screen. A test that sets `TERM` keeps it.
+        if command.get_env("TERM").is_none_or(|term| term.is_empty()) {
+            command.env("TERM", "xterm-256color");
+        }
         // A test that sets its own home or state directory keeps it.
         let inherited = |name: &str| command.get_env(name) == std::env::var_os(name).as_deref();
         let state = (inherited("HOME") && inherited("XDG_STATE_HOME")).then(|| {

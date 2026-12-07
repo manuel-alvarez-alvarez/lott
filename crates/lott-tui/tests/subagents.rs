@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use lott_core::model::{
-    ChildState, ContextUse, Cost, Field, ReportedState, SessionEvent, SessionUpdate, SubagentUpdate,
+    ChildState, ConfigOption, ConfigValue, ContextUse, Cost, Field, ReportedState, SelectValue,
+    SessionEvent, SessionUpdate, SubagentUpdate,
 };
 use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
 use ratatui::Terminal;
@@ -234,6 +235,51 @@ fn the_footer_of_a_child_view_shows_the_cost_of_the_child_only() {
     open_list_and_enter(&mut state);
 
     assert!(footer(&state).ends_with("$0.25"), "{:?}", footer(&state));
+}
+
+fn model_option(name: &str) -> ConfigOption {
+    ConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        description: None,
+        category: Some("model".into()),
+        value: ConfigValue::Select {
+            current: name.to_lowercase(),
+            values: vec![SelectValue {
+                id: name.to_lowercase(),
+                name: name.into(),
+                description: None,
+                group: None,
+            }],
+        },
+    }
+}
+
+// Scenario: status-line > Session on screen > Child view
+#[test]
+fn the_footer_of_a_child_view_shows_the_model_and_the_context_of_the_child() {
+    let mut state = state_with(&["model", "context"]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    update(
+        &mut state,
+        "s1",
+        SessionUpdate::ConfigOptions(vec![model_option("Opus")]),
+    );
+    update(
+        &mut state,
+        "c1",
+        SessionUpdate::ConfigOptions(vec![model_option("Haiku")]),
+    );
+    usage(&mut state, "s1", 4000, 10_000, None);
+    usage(&mut state, "c1", 1000, 10_000, None);
+    let row = footer(&state);
+    assert!(row.contains("Opus") && row.contains("ctx 40%"), "{row:?}");
+
+    open_list_and_enter(&mut state);
+
+    let row = footer(&state);
+    assert!(row.contains("Haiku") && row.ends_with("ctx 10%"), "{row:?}");
+    assert!(!row.contains("Opus") && !row.contains("ctx 40%"), "{row:?}");
 }
 
 // Scenario: subagents > Use data of a child session > Child with no cost
