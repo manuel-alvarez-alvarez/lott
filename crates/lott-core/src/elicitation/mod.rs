@@ -7,6 +7,9 @@
 mod checks;
 mod host;
 mod layout;
+mod reader;
+
+pub use reader::{FormPrompt, REQUIRED};
 
 use std::time::Instant;
 

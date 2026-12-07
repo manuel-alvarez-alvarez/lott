@@ -77,7 +77,7 @@ fn block_line(block: &ContentBlock) -> String {
 }
 
 /// The Markdown source of blocks: the text, and the display line of each block that is not text.
-fn blocks_source(blocks: &[ContentBlock]) -> String {
+pub(crate) fn blocks_source(blocks: &[ContentBlock]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for segment in group_blocks(blocks) {
         match segment {
@@ -100,7 +100,7 @@ fn join_lines(parts: Vec<String>) -> String {
     out
 }
 
-fn user_source(message: &Message, cwd: Option<&Path>) -> String {
+pub(crate) fn user_source(message: &Message, cwd: Option<&Path>) -> String {
     let mut parts = Vec::new();
     let mut images = 0usize;
     for segment in group_blocks(&message.content) {
@@ -194,6 +194,32 @@ fn tool_content(call: &ToolCall, session: &Session, child: ChildInfo<'_>) -> Vec
         }
     }
     parts
+}
+
+/// The output of a tool call as plain lines: the text of its content and
+/// the output of its terminals, or else its raw output.
+pub(crate) fn output_text(call: &ToolCall, session: &Session) -> Vec<String> {
+    let mut lines = Vec::new();
+    for content in &call.content {
+        match content {
+            ToolContent::Content(block) => {
+                let text = sanitize(&blocks_source(std::slice::from_ref(block)));
+                lines.extend(text.split('\n').map(str::to_owned));
+            }
+            ToolContent::Terminal(id) => {
+                if let Some(terminal) = session.terminals.get(id) {
+                    lines.extend(output_lines(terminal));
+                }
+            }
+            _ => {}
+        }
+    }
+    if lines.is_empty()
+        && let Some(raw) = &call.raw_output
+    {
+        lines.extend(sanitize(raw).lines().map(str::to_owned));
+    }
+    lines
 }
 
 fn severity_word(severity: &Severity) -> &str {

@@ -252,6 +252,52 @@ impl CursorShaper {
     }
 }
 
+/// Run `body` with the terminal of the screen reader mode: raw mode on the
+/// primary screen, and bracketed paste when `paste`. With no `paste`, `lott`
+/// writes no escape sequence.
+///
+/// The terminal is restored when `body` returns and when it panics.
+///
+/// # Errors
+///
+/// Fails when the terminal cannot be taken, and when `body` fails.
+pub(crate) fn with_reader_terminal<T>(
+    paste: bool,
+    body: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    restore_on_panic();
+    let result = take_reader(paste).and_then(|()| body());
+    restore();
+    result
+}
+
+/// Take the terminal of the screen reader mode again after [`release`].
+pub(crate) fn take_reader(paste: bool) -> io::Result<()> {
+    enable_raw_mode()?;
+    ACTIVE_MODES.fetch_or(MODE_RAW, Ordering::SeqCst);
+    if paste {
+        let mut out = io::stdout().lock();
+        out.write_all(ENABLE_BRACKETED_PASTE)?;
+        out.flush()?;
+        ACTIVE_MODES.fetch_or(MODE_BRACKETED_PASTE, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Give the terminal of the screen reader mode back, stop `lott` with
+/// `SIGTSTP`, and after `SIGCONT` take the terminal again.
+pub(crate) fn suspend_reader(
+    paste: bool,
+    pause_input: impl FnOnce(),
+    resume_input: impl FnOnce(),
+) -> io::Result<()> {
+    release(pause_input);
+    let stop = signal_hook::low_level::raise(SIGTSTP);
+    take_reader(paste)?;
+    resume_input();
+    stop
+}
+
 /// Restore the terminal, stop `lott` with `SIGTSTP`, and after `SIGCONT` take
 /// the terminal again with the cached `probes` (without probing again).
 pub(crate) fn suspend(

@@ -245,6 +245,109 @@ pub(crate) fn render_markdown(
     (out, cursor)
 }
 
+/// One block of a Markdown text as plain lines, for the screen reader mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlainBlock {
+    pub lines: Vec<String>,
+    /// More text came after the block: an empty line or the start of a
+    /// different block. A block that is not closed can still grow.
+    pub closed: bool,
+}
+
+/// The blocks of Markdown `raw` as plain text, with the forms of the plain
+/// text table of the capability `accessibility`. An empty line and a rule
+/// give no block.
+pub(crate) fn plain_blocks(raw: &str, display: DisplayOptions) -> Vec<PlainBlock> {
+    let normalized = normalize_cr(raw);
+    let plain = |text: &str| -> String {
+        parse_inline(text, SpanStyle::default(), display)
+            .into_iter()
+            .map(|span| span.text)
+            .collect()
+    };
+    let parsed = parse_blocks(&normalized);
+    let count = parsed.len();
+    let mut out = Vec::new();
+    for (index, block) in parsed.into_iter().enumerate() {
+        let lines = match block {
+            Block::BlankGap | Block::HorizontalRule => Vec::new(),
+            Block::Heading(text) => vec![plain(&text)],
+            Block::Code { code, .. } => {
+                let mut lines = vec!["code:".to_owned()];
+                if let Some(code) = code {
+                    let clean = clean_multiline_with(&code, TextPlace::Plain, display);
+                    lines.extend(clean.split('\n').map(str::to_owned));
+                }
+                lines.push("end code".to_owned());
+                lines
+            }
+            Block::Quote(lines) => join_paragraph_lines(&lines)
+                .iter()
+                .map(|segment| format!("Quote: {}", plain(segment)))
+                .collect(),
+            Block::List(items) => plain_list(&items, &plain),
+            Block::Table { headers, rows } => std::iter::once(headers)
+                .chain(rows)
+                .map(|cells| {
+                    cells
+                        .iter()
+                        .map(|cell| plain(cell))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect(),
+            Block::Paragraph(lines) => join_paragraph_lines(&lines)
+                .iter()
+                .map(|segment| plain(segment))
+                .collect(),
+        };
+        let closed = index + 1 < count;
+        if lines.is_empty() {
+            // An empty line closes the block before it.
+            if let Some(last) = out.last_mut() {
+                let last: &mut PlainBlock = last;
+                last.closed = true;
+            }
+            continue;
+        }
+        out.push(PlainBlock { lines, closed });
+    }
+    out
+}
+
+/// The lines of a list: `- ` and the text, or the number of a numbered item.
+fn plain_list(items: &[ListItem], plain: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut counters: Vec<Option<u64>> = Vec::new();
+    for item in items {
+        counters.resize(item.level + 1, None);
+        let indent = "  ".repeat(item.level);
+        let marker = match item.kind {
+            ListKind::Unordered => {
+                counters[item.level] = None;
+                "- ".to_owned()
+            }
+            ListKind::Task(checked) => {
+                counters[item.level] = None;
+                if checked { "- [x] " } else { "- [ ] " }.to_owned()
+            }
+            ListKind::Ordered(start) => {
+                let number = counters[item.level].unwrap_or(start);
+                counters[item.level] = Some(number + 1);
+                format!("{number}. ")
+            }
+        };
+        for (index, segment) in join_paragraph_lines(&item.lines).iter().enumerate() {
+            if index == 0 {
+                out.push(format!("{indent}{marker}{}", plain(segment)));
+            } else {
+                out.push(format!("{indent}{}", plain(segment)));
+            }
+        }
+    }
+    out
+}
+
 fn normalize_cr(text: &str) -> String {
     if !text.contains('\r') {
         return text.to_owned();

@@ -618,7 +618,12 @@ impl State {
 
     /// Answer `request` with the option at `index`. An index with no option
     /// has no effect.
-    fn answer_permission(&mut self, session: &SessionId, request: &PendingRequest, index: usize) {
+    pub(crate) fn answer_permission(
+        &mut self,
+        session: &SessionId,
+        request: &PendingRequest,
+        index: usize,
+    ) {
         let RequestKind::Permission { options, .. } = &request.kind else {
             return;
         };

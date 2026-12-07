@@ -13,6 +13,7 @@ mod layout;
 mod links;
 mod palette;
 mod probe;
+mod reader;
 mod screen;
 mod sgr;
 mod terminal;
@@ -45,11 +46,13 @@ use ratatui::backend::{Backend, ClearType};
 use ratatui::layout::{Position, Rect};
 
 pub use links::LinkBackend;
+pub use reader::Printer as ReaderPrinter;
 
 /// The terminal of `lott`.
 pub type DefaultTerminal = Terminal<LinkBackend>;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use signal_hook::iterator::Signals;
 
 pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
@@ -201,51 +204,19 @@ pub fn run(
     let signals = input::signals()?;
     let program_status = state.settings().terminal.program_status;
     let mut connection = None;
-    let result = with_terminal(|terminal| {
-        let (probes, early, decoder) = input::probe(program_status)?;
-        terminal::enable_modes(&probes)?;
-        terminal::enable_mouse(state.settings().ui.mouse)?;
-        state.set_terminal_answered(probes.answered_any);
-        state.set_colour_environment(colour_environment(&*host, &probes));
-        state.set_theme_files(host.theme_files());
-        state.set_status_context(status_context(&state, &command, &probes));
-        // Paint the first frame right after the probes settle, before spawning
-        // the input threads and the agent process, so process-spawn latency
-        // never stalls the first screen behind the start probe window.
-        let size = terminal.size()?;
-        state.update(Event::Resize {
-            columns: size.width,
-            rows: size.height,
-        });
-        let mut renderer = Renderer::new(
-            terminal,
-            probes.synchronized_output,
-            Announcer::new(&probes, host.in_tmux(), host.term_program()),
-        );
-        renderer.draw(&mut state)?;
-
-        let (events, sender, control) = input::start(signals, decoder, early)?;
-        // The connection does not wait for the agent, and starts none when the
-        // agent picker opens first.
-        let connection = connection.insert(AgentConnection::new(agent, command, sender));
-        drive(
-            &mut renderer,
+    let result = if state.screen_reader() {
+        reader::run(&mut state, agent, command, host, signals, &mut connection)
+    } else {
+        full_screen(
             &mut state,
-            &events,
-            &control,
-            &probes,
+            agent,
+            command,
             host,
-            connection,
+            signals,
+            &mut connection,
+            program_status,
         )
-        .or_else(|error| {
-            // A closed terminal gives an error and `SIGHUP` in any order.
-            // The signal is then the cause of the end.
-            state.update(events.late_signal().ok_or(error)?);
-            state
-                .exit()
-                .ok_or_else(|| io::Error::other("the signal did not end the run"))
-        })
-    });
+    };
     // The terminal is back. A quit prints the transcript when the setting is on.
     // A signal and a crash print none.
     if matches!(result, Ok(Exit::Quit))
@@ -272,6 +243,63 @@ pub fn run(
         connection.stop();
     }
     result
+}
+
+/// Run the full screen UI on the alternate screen until an event ends it.
+fn full_screen<'a>(
+    state: &mut State,
+    agent: &'a dyn AgentPort,
+    command: Option<AgentCommand>,
+    host: &mut dyn Host,
+    signals: Signals,
+    connection: &mut Option<AgentConnection<'a>>,
+    program_status: bool,
+) -> io::Result<Exit> {
+    with_terminal(|terminal| {
+        let (probes, early, decoder) = input::probe(program_status)?;
+        terminal::enable_modes(&probes)?;
+        terminal::enable_mouse(state.settings().ui.mouse)?;
+        state.set_terminal_answered(probes.answered_any);
+        state.set_colour_environment(colour_environment(&*host, &probes));
+        state.set_theme_files(host.theme_files());
+        state.set_status_context(status_context(state, &command, &probes));
+        // Paint the first frame right after the probes settle, before spawning
+        // the input threads and the agent process, so process-spawn latency
+        // never stalls the first screen behind the start probe window.
+        let size = terminal.size()?;
+        state.update(Event::Resize {
+            columns: size.width,
+            rows: size.height,
+        });
+        let mut renderer = Renderer::new(
+            terminal,
+            probes.synchronized_output,
+            Announcer::new(&probes, host.in_tmux(), host.term_program()),
+        );
+        renderer.draw(state)?;
+
+        let (events, sender, control) = input::start(signals, decoder, early)?;
+        // The connection does not wait for the agent, and starts none when the
+        // agent picker opens first.
+        let connection = connection.insert(AgentConnection::new(agent, command, sender));
+        drive(
+            &mut renderer,
+            state,
+            &events,
+            &control,
+            &probes,
+            host,
+            connection,
+        )
+        .or_else(|error| {
+            // A closed terminal gives an error and `SIGHUP` in any order.
+            // The signal is then the cause of the end.
+            state.update(events.late_signal().ok_or(error)?);
+            state
+                .exit()
+                .ok_or_else(|| io::Error::other("the signal did not end the run"))
+        })
+    })
 }
 
 /// The link to the one agent process of the run, and what starts it again.
@@ -449,16 +477,7 @@ fn drive(
             Some(None) => {}
             None => state.update(Event::Tick),
         }
-        if state.take_reload()
-            && let Some((settings, notes, log_fault)) = host.reload_config()
-        {
-            // The new files come first, so that a new `ui.theme` finds its file.
-            state.set_theme_files(host.theme_files());
-            state.apply_reload(settings, notes, log_fault);
-        }
-        if state.take_theme_scan() {
-            state.set_theme_files(host.theme_files());
-        }
+        serve_config(state, host);
         if let Some(copy) = state.take_copy() {
             let mode = state.settings().terminal.clipboard;
             let message = match host.copy_to_clipboard(mode, &copy.text) {
@@ -505,75 +524,7 @@ fn drive(
             renderer.forget();
             state.update(Event::Editor(outcome));
         }
-        if let Some(paste) = state.take_paste_request() {
-            let outcome = host.inspect_pasted_path(&paste.raw, &paste.path, paste.max_image_bytes);
-            state.update(Event::PastedPath(outcome));
-        }
-        if let Some(pending) = state.take_pending_prompt() {
-            let resolutions = pending
-                .targets
-                .iter()
-                .map(|target| {
-                    host.resolve_mention(
-                        target,
-                        pending.embed,
-                        pending.embed_max_bytes,
-                        pending.can_embed,
-                    )
-                })
-                .collect();
-            state.update(Event::PromptResolved(Box::new(ResolvedPrompt {
-                session: pending.session,
-                draft: pending.draft,
-                resolutions,
-            })));
-        }
-        for request in state.take_index_requests() {
-            let tx = connection.sender.clone();
-            host.request_index(
-                request,
-                Box::new(move |event| {
-                    let _ = tx.send(Ok(Some(Event::Index(event))));
-                }),
-            );
-        }
-        if let Some(open) = state.take_open_request() {
-            let tx = connection.sender.clone();
-            let request = open.request;
-            host.open_url(
-                &open.url,
-                Box::new(move |outcome| {
-                    let _ = tx.send(Ok(Some(Event::UrlOpen { request, outcome })));
-                }),
-            );
-        }
-        if state.take_clipboard_image_request() {
-            let tx = connection.sender.clone();
-            host.read_clipboard_image(Box::new(move |outcome| {
-                let _ = tx.send(Ok(Some(Event::ClipboardImage(outcome))));
-            }));
-        }
-        for request in state.take_shell_requests() {
-            match request {
-                ShellRequest::Start {
-                    id,
-                    command,
-                    directory,
-                } => {
-                    let tx = connection.sender.clone();
-                    host.start_shell(
-                        id,
-                        &command,
-                        &directory,
-                        Box::new(move |event| {
-                            let _ = tx.send(Ok(Some(Event::Shell(event))));
-                        }),
-                    );
-                }
-                ShellRequest::Interrupt(id) => host.interrupt_shell(id),
-                ShellRequest::Kill(id) => host.kill_shell(id),
-            }
-        }
+        serve_background(state, host, connection);
         if let Some(request) = state.take_login_command() {
             let exited = run_login_command(
                 renderer.terminal,
@@ -589,12 +540,7 @@ fn drive(
                 return Ok(exit);
             }
         }
-        if state.take_history_dirty() {
-            host.save_history(state.history().entries());
-        }
-        if state.take_session_index_dirty() {
-            host.save_session_index(state.session_index().entries());
-        }
+        save_files(state, host);
         if let Some(exit) = state.exit() {
             return Ok(exit);
         }
@@ -613,6 +559,104 @@ fn drive(
             connection.restart();
         }
         renderer.draw(state)?;
+    }
+}
+
+/// Reload the configuration and scan the theme files, when the state asks.
+fn serve_config(state: &mut State, host: &mut dyn Host) {
+    if state.take_reload()
+        && let Some((settings, notes, log_fault)) = host.reload_config()
+    {
+        // The new files come first, so that a new `ui.theme` finds its file.
+        state.set_theme_files(host.theme_files());
+        state.apply_reload(settings, notes, log_fault);
+    }
+    if state.take_theme_scan() {
+        state.set_theme_files(host.theme_files());
+    }
+}
+
+/// Do the host work that needs no terminal: the pasted paths, the mentions,
+/// the file index, the opener, the clipboard image and the `!` commands.
+fn serve_background(state: &mut State, host: &mut dyn Host, connection: &AgentConnection<'_>) {
+    if let Some(paste) = state.take_paste_request() {
+        let outcome = host.inspect_pasted_path(&paste.raw, &paste.path, paste.max_image_bytes);
+        state.update(Event::PastedPath(outcome));
+    }
+    if let Some(pending) = state.take_pending_prompt() {
+        let resolutions = pending
+            .targets
+            .iter()
+            .map(|target| {
+                host.resolve_mention(
+                    target,
+                    pending.embed,
+                    pending.embed_max_bytes,
+                    pending.can_embed,
+                )
+            })
+            .collect();
+        state.update(Event::PromptResolved(Box::new(ResolvedPrompt {
+            session: pending.session,
+            draft: pending.draft,
+            resolutions,
+        })));
+    }
+    for request in state.take_index_requests() {
+        let tx = connection.sender.clone();
+        host.request_index(
+            request,
+            Box::new(move |event| {
+                let _ = tx.send(Ok(Some(Event::Index(event))));
+            }),
+        );
+    }
+    if let Some(open) = state.take_open_request() {
+        let tx = connection.sender.clone();
+        let request = open.request;
+        host.open_url(
+            &open.url,
+            Box::new(move |outcome| {
+                let _ = tx.send(Ok(Some(Event::UrlOpen { request, outcome })));
+            }),
+        );
+    }
+    if state.take_clipboard_image_request() {
+        let tx = connection.sender.clone();
+        host.read_clipboard_image(Box::new(move |outcome| {
+            let _ = tx.send(Ok(Some(Event::ClipboardImage(outcome))));
+        }));
+    }
+    for request in state.take_shell_requests() {
+        match request {
+            ShellRequest::Start {
+                id,
+                command,
+                directory,
+            } => {
+                let tx = connection.sender.clone();
+                host.start_shell(
+                    id,
+                    &command,
+                    &directory,
+                    Box::new(move |event| {
+                        let _ = tx.send(Ok(Some(Event::Shell(event))));
+                    }),
+                );
+            }
+            ShellRequest::Interrupt(id) => host.interrupt_shell(id),
+            ShellRequest::Kill(id) => host.kill_shell(id),
+        }
+    }
+}
+
+/// Save the history and the session index, when they changed.
+fn save_files(state: &mut State, host: &mut dyn Host) {
+    if state.take_history_dirty() {
+        host.save_history(state.history().entries());
+    }
+    if state.take_session_index_dirty() {
+        host.save_session_index(state.session_index().entries());
     }
 }
 

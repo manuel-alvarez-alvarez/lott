@@ -46,6 +46,9 @@ pub struct Session {
     pub reported: ReportedState,
     /// The end of the last turn.
     pub last_turn: Option<TurnEnd>,
+    /// The time of the last turn, without the time that it waited for the
+    /// user. `None`: `lott` did not see the start of the turn.
+    pub last_turn_elapsed: Option<Duration>,
     /// The start of the current turn.
     pub turn_started: Option<SystemTime>,
     pub timeline: Timeline,
@@ -285,6 +288,7 @@ impl Session {
             last_activity: None,
             reported,
             last_turn: None,
+            last_turn_elapsed: None,
             turn_started: None,
             timeline: Timeline::default(),
             plans: Vec::new(),
@@ -1104,6 +1108,7 @@ impl Session {
                 self.newest_item = Some(place);
             }
             self.last_turn = Some(TurnEnd { stop_reason, usage });
+            self.last_turn_elapsed = elapsed;
         }
         self.reported = state;
     }

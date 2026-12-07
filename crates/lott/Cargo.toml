@@ -119,3 +119,7 @@ harness = false
 [[test]]
 name = "acp_v2"
 harness = false
+
+[[test]]
+name = "screen_reader"
+harness = false

@@ -22,6 +22,7 @@ pub mod model;
 pub mod mouse;
 pub mod permission;
 pub mod plans;
+pub mod reader;
 pub mod review;
 pub mod safety;
 pub mod session_index;
@@ -311,6 +312,21 @@ pub struct State {
     footer_since: Option<Instant>,
     /// The last footer messages with their wall time, the oldest first.
     footer_log: VecDeque<(SystemTime, String)>,
+    /// The count of the footer messages of the run.
+    footer_count: u64,
+    /// The requests of the input line of the screen reader mode.
+    reader_requests: Vec<reader::ReaderRequest>,
+    /// The prompts that went from the composer to the agent with no queue.
+    typed_prompts: Vec<PromptId>,
+    /// The page of the menu of the screen reader mode.
+    reader_page: usize,
+    /// The count of the answers that a form of the screen reader mode refused.
+    reader_asks: u64,
+    /// The row of the queue whose actions the screen reader mode shows.
+    reader_row: Option<usize>,
+    /// A key of the screen reader mode goes to the view that has the focus,
+    /// as in the full screen UI.
+    reader_passthrough: bool,
     /// The wall time that the loop gave. `None`: the time of the system.
     wall: Option<SystemTime>,
     /// The draft that waits for the external editor.
@@ -718,6 +734,10 @@ impl State {
             self.footer_since = None;
         }
         match event {
+            Event::Key(key) if self.screen_reader() && !self.reader_passthrough => {
+                self.reader_key(key, now);
+            }
+            Event::Paste(text) if self.screen_reader() => self.reader_paste(&text),
             Event::Key(key)
                 if self.focus() == Focus::Overlay(Overlay::ProtocolLog)
                     && self.protocol_log.is_searching() =>
@@ -1636,6 +1656,9 @@ impl State {
 
     /// The reason that `action` is not available now.
     fn unavailable(&self, action: &Action) -> Option<&'static str> {
+        if self.screen_reader() && reader::WITHOUT_EFFECT.contains(&action.id) {
+            return Some(reader::NOT_AVAILABLE);
+        }
         let disconnected = !matches!(self.connection, Connection::Connected { .. });
         if self.in_child_view() && subagents::CHILD_ACTIONS.contains(&action.id) {
             return Some(subagents::NOT_POSSIBLE);
@@ -2563,6 +2586,26 @@ impl State {
         if self.run_permission(action.id, now) {
             return;
         }
+        if self.screen_reader() {
+            if self.reader_action(action.id, argument) {
+                return;
+            }
+            let views = self.reader_views();
+            self.run_action(action, argument, armed, now);
+            self.reader_close_view(views);
+        } else {
+            self.run_action(action, argument, armed, now);
+        }
+    }
+
+    /// Run the action after the checks of [`Self::run_with`].
+    fn run_action(
+        &mut self,
+        action: &'static Action,
+        argument: &str,
+        armed: Option<Instant>,
+        now: Instant,
+    ) {
         match action.id {
             "session.close" => self.close_action(),
             "session.fork" => self.fork_action(),
@@ -3049,14 +3092,20 @@ impl State {
         match delivery {
             PendingDelivery::Submit => {
                 if starting || !idle || disconnected {
+                    let mut queued = 0;
                     if let Some(target) = self.submit_target_mut(&session) {
                         target.enqueue_back(built.blocks, Some(draft));
                         if disconnected {
                             target.queue_paused = true;
                         }
+                        queued = target.queue.len();
+                    }
+                    if self.screen_reader() && queued > 0 {
+                        self.say(format!("Queued. {queued} in the queue."));
                     }
                 } else {
                     self.send_prompt(id, built.blocks, built.history_text);
+                    self.note_typed_prompt();
                 }
             }
             PendingDelivery::Steer => {
@@ -3069,6 +3118,7 @@ impl State {
                     }
                 } else if idle {
                     self.send_prompt(id, built.blocks, built.history_text);
+                    self.note_typed_prompt();
                 } else if sending_busy || !self.abilities.steering {
                     if let Some(target) = self.submit_target_mut(&session) {
                         target.enqueue_front(built.blocks, Some(draft));
@@ -3101,6 +3151,7 @@ impl State {
                     }
                 } else if idle {
                     self.send_prompt(id, built.blocks, built.history_text);
+                    self.note_typed_prompt();
                 } else if let Some(target) = self.submit_target_mut(&session) {
                     target.enqueue_front(built.blocks, Some(draft));
                     target.queue_paused = false;
@@ -4022,7 +4073,8 @@ impl State {
         let width = self.composer_text_width();
         let visible_rows = self.composer_visible_rows();
         let now = self.now;
-        let vim = self.settings.composer.vim;
+        // The vim mode is off in the screen reader mode.
+        let vim = self.settings.composer.vim && !self.screen_reader();
         let draft = self.composer_mut();
         if let Some(now) = now {
             draft.set_time(now);
@@ -4133,10 +4185,31 @@ impl State {
     fn show_message(&mut self, message: String) {
         let wall = self.wall.unwrap_or_else(SystemTime::now);
         self.footer_log.push_back((wall, message.clone()));
+        self.footer_count += 1;
         while self.footer_log.len() > FOOTER_LOG_SIZE {
             self.footer_log.pop_front();
         }
         self.footer_message = Some(message);
+    }
+
+    /// Keep the ID of the prompt that `send_prompt` sent last, for the screen
+    /// reader mode.
+    fn note_typed_prompt(&mut self) {
+        if self.screen_reader() {
+            self.typed_prompts.push(PromptId(self.prompt_ids));
+        }
+    }
+
+    /// Whether the prompt `id` went from the composer to the agent with no
+    /// queue. The screen reader mode does not print such a prompt again.
+    pub fn typed_prompt(&self, id: PromptId) -> bool {
+        self.typed_prompts.contains(&id)
+    }
+
+    /// The count of the footer messages of the run. It changes with each new
+    /// message, also when the text is the same.
+    pub fn footer_count(&self) -> u64 {
+        self.footer_count
     }
 
     /// The last footer messages, the newest first, each with its time as

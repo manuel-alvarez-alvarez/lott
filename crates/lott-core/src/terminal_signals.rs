@@ -49,7 +49,8 @@ impl State {
         if !settings.events.contains(&event) {
             return;
         }
-        if settings.when == NotifyWhen::Unfocused && !self.unfocused {
+        // The screen reader mode has no focus reports, so `when` has no effect.
+        if settings.when == NotifyWhen::Unfocused && !self.unfocused && !self.screen_reader() {
             return;
         }
         let text = format!("{}: {suffix}", crate::safe_text(subject));

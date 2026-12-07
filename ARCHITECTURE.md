@@ -72,6 +72,8 @@ The view does not change the state.
 A new input becomes a new event.
 
 `lott-core` holds the state and the events. `lott-tui` holds the view and the terminal loop.
+The screen reader mode is a second front end in `lott-tui`, as decision D21 of the [design](openspec/changes/add-conversation-tui/design.md#d21-screen-reader-mode-is-a-second-front-end) tells.
+It reads the same state and prints lines in order on the primary screen. Its printer keeps only the memory of the lines that it printed.
 The keys, the signals and the agent each have a thread that sends events to the loop.
 When a timed part of the state ends, the loop sends a tick event.
 When the state asks for an agent restart, the loop stops the agent and sends a start event. It then connects again.
