@@ -329,13 +329,11 @@ fn no_context_has_a_default_key_for_two_actions() {
     }
 }
 
-// Scenario: keymap > Contexts > Global key in an overlay
 #[test]
 fn a_key_that_the_context_does_not_bind_goes_to_the_global_context() {
     assert_eq!(run(Context::Sessions, "f12"), Some("app.protocol_log"));
 }
 
-// Scenario: keymap > Contexts > Context key hides a global key
 #[test]
 fn a_default_key_of_the_context_hides_a_default_key_of_the_global_context() {
     // The default keys of `global` and of the viewer share `pageup`.
@@ -361,7 +359,6 @@ fn a_key_that_the_user_binds_in_global_does_not_take_the_default_key_of_a_contex
     );
 }
 
-// Scenario: keymap > Keys that make text > Letter in the composer
 #[test]
 fn a_letter_in_the_composer_is_text() {
     let key = Key::parse("q").unwrap();
@@ -372,7 +369,6 @@ fn a_letter_in_the_composer_is_text() {
     );
 }
 
-// Scenario: keymap > Keys that make text > Letter in the viewer
 #[test]
 fn a_letter_in_the_viewer_runs_its_action() {
     assert_eq!(run(Context::Viewer, "q"), Some("view.close"));
