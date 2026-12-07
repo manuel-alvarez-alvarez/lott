@@ -6,8 +6,8 @@ The user made two choices on 2026-12-07:
 - The default theme is `terminal` at each colour depth. `duet` stays a choice.
 - With `ui.background = "auto"`, `lott` follows a change of the terminal between light and dark during a session.
 
-Decision record [0012](../../../docs/decisions/0012-terminal-default-theme-and-live-background.md) replaces record 0010 and records both choices.
-The live change uses the colour palette update notification of Contour, which is mode 2031. See [References](../../../docs/references.md#terminal-sequences).
+Decision record [0012](../../../../docs/decisions/0012-terminal-default-theme-and-live-background.md) replaces record 0010 and records both choices.
+The live change uses the colour palette update notification of Contour, which is mode 2031. See [References](../../../../docs/references.md#terminal-sequences).
 
 ## What Changes
 

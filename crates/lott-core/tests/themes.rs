@@ -651,7 +651,7 @@ fn the_background_follows_the_table() {
     ];
     for (reported, variable, expected) in rows {
         assert_eq!(
-            find_background(Background::Auto, reported, variable),
+            find_background(Background::Auto, None, reported, variable),
             expected,
             "{reported:?} {variable:?}"
         );
@@ -662,7 +662,7 @@ fn the_background_follows_the_table() {
 #[test]
 fn the_background_setting_wins_over_the_terminal() {
     assert_eq!(
-        find_background(Background::Light, Some((0, 0, 0)), None),
+        find_background(Background::Light, None, Some((0, 0, 0)), None),
         Tone::Light
     );
 }
@@ -1473,4 +1473,214 @@ fn the_new_roles_of_the_fixed_themes_have_the_values_of_their_rows() {
             );
         }
     }
+}
+
+/// The values of each role of the theme in effect.
+fn all_values(state: &State) -> Vec<Value> {
+    Role::ALL
+        .iter()
+        .map(|role| state.theme().value(*role))
+        .collect()
+}
+
+fn canvas(state: &State) -> Colour {
+    state.theme().value(Role::CanvasBackground).colour
+}
+
+/// A state on a truecolor terminal that reported `background` at the start.
+fn reported_state(edit: impl FnOnce(&mut Settings), background: (u8, u8, u8)) -> State {
+    let mut state = state_of(edit);
+    state.set_colour_environment(ColourEnvironment {
+        reported_background: Some(background),
+        colorterm: Some("truecolor".into()),
+        ..ColourEnvironment::default()
+    });
+    state
+}
+
+// Scenario: themes > Live background change > Terminal turns light
+#[test]
+fn a_light_report_gives_the_terminal_theme_its_light_column() {
+    let mut state = reported_state(
+        |settings| settings.ui.theme = Some("terminal".into()),
+        (0x1e, 0x1e, 0x1e),
+    );
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(8)
+    );
+    let before = state.redraws();
+
+    state.update(Event::PaletteReport(Tone::Light));
+
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
+    assert!(state.redraws() > before, "the next frame draws every cell");
+}
+
+// Scenario: themes > Live background change > Duet turns dark
+#[test]
+fn a_dark_report_gives_duet_its_dark_canvas() {
+    let mut state = reported_state(
+        |settings| {
+            settings.ui.theme = Some("duet".into());
+            settings.ui.colors = Colors::TrueColor;
+        },
+        (255, 255, 255),
+    );
+    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+
+    state.update(Event::PaletteReport(Tone::Dark));
+
+    assert_eq!(canvas(&state), Colour::Rgb(0x11, 0x12, 0x14));
+}
+
+// Scenario: themes > Live background change > Custom theme with a base
+#[test]
+fn a_report_gives_a_custom_theme_with_a_base_the_values_of_the_new_background() {
+    let mut state = reported_state(
+        |settings| {
+            settings.ui.theme = Some("sea".into());
+            settings.ui.colors = Colors::TrueColor;
+        },
+        (0x1e, 0x1e, 0x1e),
+    );
+    state.set_theme_files(vec![file(
+        "sea",
+        "base = \"duet\"\n[colors]\naccent = \"#00aaff\"",
+    )]);
+    assert_eq!(canvas(&state), Colour::Rgb(0x11, 0x12, 0x14));
+
+    state.update(Event::PaletteReport(Tone::Light));
+
+    assert_eq!(state.theme().name(), "sea");
+    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    let duet = Theme::builtin("duet", Tone::Light).expect("duet");
+    assert_eq!(state.theme().value(Role::Text), duet.value(Role::Text));
+    assert_ne!(state.theme().value(Role::Accent), duet.value(Role::Accent));
+}
+
+// Scenario: themes > Live background change > Same report again
+#[test]
+fn a_report_that_equals_the_background_changes_nothing() {
+    let mut state = reported_state(
+        |settings| settings.ui.theme = Some("terminal".into()),
+        (0x1e, 0x1e, 0x1e),
+    );
+    let values = all_values(&state);
+    let before = state.redraws();
+
+    state.update(Event::PaletteReport(Tone::Dark));
+
+    assert_eq!(all_values(&state), values);
+    assert_eq!(state.redraws(), before, "the screen does not change");
+}
+
+// Scenario: themes > Live background change > Report after a reload
+#[test]
+fn a_report_after_a_reload_to_auto_changes_the_background() {
+    let mut state = state_of(|settings| {
+        settings.ui.background = Background::Dark;
+        settings.ui.theme = Some("terminal".into());
+    });
+    let mut changed = Settings::default();
+    changed.ui.animations = false;
+    changed.ui.theme = Some("terminal".into());
+    changed.ui.background = Background::Auto;
+    state.apply_reload(changed, Vec::new(), None);
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(8)
+    );
+
+    state.update(Event::PaletteReport(Tone::Light));
+
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(7)
+    );
+}
+
+// Scenario: themes > Reports that change nothing > Fixed theme
+#[test]
+fn a_report_does_not_change_a_fixed_theme() {
+    for theme in ["dark", "light", "dark-colorblind", "light-colorblind"] {
+        let mut state = state_of(|settings| settings.ui.theme = Some(theme.into()));
+        let values = all_values(&state);
+        let before = state.redraws();
+
+        state.update(Event::PaletteReport(Tone::Light));
+        state.update(Event::PaletteReport(Tone::Dark));
+
+        assert_eq!(all_values(&state), values, "{theme}");
+        assert_eq!(state.redraws(), before, "{theme}");
+    }
+}
+
+// Scenario: themes > Reports that change nothing > Setting wins over the report
+#[test]
+fn the_dark_setting_wins_over_a_light_report() {
+    let mut state = state_of(|settings| {
+        settings.ui.background = Background::Dark;
+        settings.ui.theme = Some("terminal".into());
+    });
+    let before = state.redraws();
+
+    state.update(Event::PaletteReport(Tone::Light));
+
+    assert_eq!(
+        state.theme().value(Role::UserBackground).colour,
+        Colour::Ansi(8)
+    );
+    assert_eq!(state.redraws(), before, "the screen does not change");
+}
+
+// Scenario: themes > Reports that change nothing > Light setting wins over the report
+#[test]
+fn the_light_setting_wins_over_a_dark_report() {
+    let mut state = state_of(|settings| {
+        settings.ui.background = Background::Light;
+        settings.ui.theme = Some("duet".into());
+        settings.ui.colors = Colors::TrueColor;
+    });
+    state.set_colour_environment(ColourEnvironment {
+        colorterm: Some("truecolor".into()),
+        ..ColourEnvironment::default()
+    });
+    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    let before = state.redraws();
+
+    state.update(Event::PaletteReport(Tone::Dark));
+
+    assert_eq!(canvas(&state), Colour::Rgb(0xfc, 0xfc, 0xfb));
+    assert_eq!(state.redraws(), before, "the screen does not change");
+}
+
+// Scenario: themes > Live background change > Terminal turns light
+#[test]
+fn the_latest_report_wins_over_the_start_probe_and_the_variable() {
+    assert_eq!(
+        find_background(
+            Background::Auto,
+            Some(Tone::Light),
+            Some((0, 0, 0)),
+            Some("15;0")
+        ),
+        Tone::Light
+    );
+    assert_eq!(
+        find_background(
+            Background::Auto,
+            Some(Tone::Dark),
+            Some((255, 255, 255)),
+            Some("0;15")
+        ),
+        Tone::Dark
+    );
+    assert_eq!(
+        find_background(Background::Dark, Some(Tone::Light), None, None),
+        Tone::Dark
+    );
 }

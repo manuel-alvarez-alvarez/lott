@@ -201,6 +201,7 @@ fn drain_probe(
             Decoded::Key(key) => early.push(Event::Key(key)),
             Decoded::Paste(text) => early.push(Event::Paste(text)),
             Decoded::Focus(focused) => early.push(Event::Focus(focused)),
+            Decoded::Palette(tone) => early.push(Event::PaletteReport(tone)),
             // The mouse events start after the probes.
             Decoded::Mouse(_) => {}
         }
@@ -367,6 +368,7 @@ fn send_decoded(decoded: &mut Vec<Decoded>, sender: &Sender<Message>) -> bool {
             Decoded::Key(key) => Event::Key(key),
             Decoded::Paste(text) => Event::Paste(text),
             Decoded::Focus(focused) => Event::Focus(focused),
+            Decoded::Palette(tone) => Event::PaletteReport(tone),
             Decoded::Mouse(mouse) => Event::Mouse(mouse),
             // Late probe answers are dropped silently.
             Decoded::Probe(_) => continue,

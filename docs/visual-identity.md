@@ -31,6 +31,7 @@ Each hue has one meaning:
 | Green and red | A good result and a failure, and the lines of a diff |
 
 The signature theme `duet` has a dark and a light variant. `lott` selects the variant from the background of the terminal.
+With `ui.background = "auto"`, it also follows a light or dark change of the terminal during a session. It asks for the reports with mode 2031, as [record 0012](decisions/0012-terminal-default-theme-and-live-background.md) says.
 `terminal` is the default theme at each colour depth. It follows the colours of the user's terminal and paints no canvas. The theme `duet` stays a choice with `ui.theme` and the theme picker. A theme that the user sets wins.
 The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role.
 

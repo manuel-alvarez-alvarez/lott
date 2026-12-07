@@ -5,7 +5,7 @@ use crate::icons::{IconEnvironment, IconForm};
 use crate::look::{ColourEnvironment, Picker};
 use crate::settings::Note;
 use crate::shell::Overlay;
-use crate::theme::{Depth, Theme, ThemeFile};
+use crate::theme::{Depth, Theme, ThemeFile, Tone};
 use crate::{State, commands, safe_text};
 
 /// The rows of the theme picker.
@@ -41,6 +41,13 @@ impl State {
     /// Tell the state what the terminal and the variables say about colour.
     pub fn set_colour_environment(&mut self, environment: ColourEnvironment) {
         self.look.environment = environment;
+        self.refresh_theme();
+    }
+
+    /// Take a light or dark report of the terminal. The report is the
+    /// background of the next frame when `ui.background` is `auto`.
+    pub(crate) fn palette_report(&mut self, tone: Tone) {
+        self.look.palette = Some(tone);
         self.refresh_theme();
     }
 

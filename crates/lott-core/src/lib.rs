@@ -128,6 +128,9 @@ pub enum Event {
     },
     /// A focus report from the terminal: `true` for focus gained, `false` for lost.
     Focus(bool),
+    /// A report of the terminal that its palette is light or dark. The
+    /// terminal sends it when mode 2031 is set and the palette changes.
+    PaletteReport(theme::Tone),
     Signal(Signal),
     Agent(AgentEvent),
     /// The user runs an action without a key: from the palette or a slash
@@ -1013,6 +1016,7 @@ impl State {
                 }
             }
             Event::Focus(focused) => self.unfocused = !focused,
+            Event::PaletteReport(tone) => self.palette_report(tone),
             // The terminal loop turns a mouse event into the next two events.
             Event::Mouse(_) => {}
             Event::Wheel { view, up } => self.wheel(view, up, now),

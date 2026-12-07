@@ -26,6 +26,8 @@ const ENABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004h";
 const DISABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004l";
 const ENABLE_FOCUS_REPORTING: &[u8] = b"\x1b[?1004h";
 const DISABLE_FOCUS_REPORTING: &[u8] = b"\x1b[?1004l";
+const ENABLE_PALETTE_NOTIFICATIONS: &[u8] = b"\x1b[?2031h";
+const DISABLE_PALETTE_NOTIFICATIONS: &[u8] = b"\x1b[?2031l";
 const BEGIN_SYNC_OUTPUT: &[u8] = b"\x1b[?2026h";
 const END_SYNC_OUTPUT: &[u8] = b"\x1b[?2026l";
 /// The steady block cursor: `CSI 2 SP q`.
@@ -48,6 +50,7 @@ const MODE_MOUSE_SGR: u32 = 1 << 9;
 const MODE_TITLE: u32 = 1 << 10;
 const MODE_PROGRESS: u32 = 1 << 11;
 const MODE_PROGRAM_STATUS: u32 = 1 << 12;
+const MODE_PALETTE_NOTIFICATIONS: u32 = 1 << 13;
 
 const ENABLE_MOUSE_DRAG: &[u8] = b"\x1b[?1002h";
 const DISABLE_MOUSE_DRAG: &[u8] = b"\x1b[?1002l";
@@ -114,7 +117,7 @@ fn take_raw_and_screen() -> io::Result<()> {
     Ok(())
 }
 
-/// Turn on bracketed paste, focus reporting and (when supported) the extended
+/// Turn on bracketed paste, focus reporting, palette notifications and (when supported) the extended
 /// keyboard protocol flag 1.
 ///
 /// # Errors
@@ -126,6 +129,9 @@ pub fn enable_modes(probes: &ProbeResults) -> io::Result<()> {
     ACTIVE_MODES.fetch_or(MODE_BRACKETED_PASTE, Ordering::SeqCst);
     out.write_all(ENABLE_FOCUS_REPORTING)?;
     ACTIVE_MODES.fetch_or(MODE_FOCUS_REPORTING, Ordering::SeqCst);
+    // A terminal that does not know mode 2031 ignores it and sends no report.
+    out.write_all(ENABLE_PALETTE_NOTIFICATIONS)?;
+    ACTIVE_MODES.fetch_or(MODE_PALETTE_NOTIFICATIONS, Ordering::SeqCst);
     if probes.extended_keyboard {
         out.write_all(ENABLE_EXTENDED_KEYBOARD)?;
         ACTIVE_MODES.fetch_or(MODE_EXTENDED_KEYBOARD, Ordering::SeqCst);
@@ -364,6 +370,9 @@ fn restore() {
     }
     if modes & MODE_FOCUS_REPORTING != 0 {
         let _ = out.write_all(DISABLE_FOCUS_REPORTING);
+    }
+    if modes & MODE_PALETTE_NOTIFICATIONS != 0 {
+        let _ = out.write_all(DISABLE_PALETTE_NOTIFICATIONS);
     }
     if modes & MODE_MOUSE_SGR != 0 {
         let _ = out.write_all(DISABLE_MOUSE_SGR);

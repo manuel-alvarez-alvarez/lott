@@ -34,10 +34,13 @@ impl Tone {
     }
 }
 
-/// The background of the terminal: the setting, the colour that the
-/// terminal reported, and the variable `COLORFGBG`.
+/// The background of the terminal: the setting, the latest light or dark
+/// report of the terminal during the run, the colour that the terminal
+/// reported at the start, and the variable `COLORFGBG`. With `auto`, the
+/// latest report wins over the other two.
 pub fn find_background(
     setting: Background,
+    palette: Option<Tone>,
     reported: Option<(u8, u8, u8)>,
     colorfgbg: Option<&str>,
 ) -> Tone {
@@ -45,6 +48,9 @@ pub fn find_background(
         Background::Dark => return Tone::Dark,
         Background::Light => return Tone::Light,
         Background::Auto => {}
+    }
+    if let Some(tone) = palette {
+        return tone;
     }
     if let Some(rgb) = reported {
         return if luminance(rgb) > 0.5 {

@@ -69,8 +69,8 @@ A theme SHALL give each role one colour and zero or more styles. The styles SHAL
 
 ### Requirement: Built-in themes
 `lott` SHALL have the built-in themes `duet`, `terminal`, `dark`, `light`, `dark-colorblind` and `light-colorblind`.
-With no `ui.theme`, the theme SHALL be `duet` at the colour depth `truecolor`, and `terminal` at each other depth.
-The reason is that the look of `duet` needs its own RGB canvas. A terminal with fewer colours keeps the colours of its user.
+With no `ui.theme`, the theme SHALL be `terminal` at each colour depth.
+The reason is that the user prefers the colours of the terminal. The theme `duet` stays a choice through `ui.theme` and the theme picker.
 Each built-in theme SHALL define each role of the role table.
 
 #### Scenario: Default theme
@@ -79,7 +79,7 @@ Each built-in theme SHALL define each role of the role table.
 
 #### Scenario: Default theme on a truecolor terminal
 - **WHEN** the configuration does not set `ui.theme` and the colour depth is `truecolor`
-- **THEN** `lott` uses the theme `duet`
+- **THEN** `lott` uses the theme `terminal`
 
 #### Scenario: Default theme at 256 colours
 - **WHEN** the configuration does not set `ui.theme` and the colour depth is `256`
@@ -205,8 +205,8 @@ A theme that the configuration names SHALL win over the default at each colour d
 
 #### Scenario: Unknown theme on a truecolor terminal
 - **WHEN** the colour depth is `truecolor`, the configuration has `ui.theme = "solar"` and no file `themes/solar.toml` exists
-- **THEN** a note shows `Unknown theme solar. Using duet.`
-- **AND** `lott` uses the theme `duet`
+- **THEN** a note shows `Unknown theme solar. Using terminal.`
+- **AND** `lott` uses the theme `terminal`
 
 #### Scenario: Terminal theme on a truecolor terminal
 - **WHEN** the colour depth is `truecolor` and the configuration has `ui.theme = "terminal"`
@@ -216,6 +216,10 @@ A theme that the configuration names SHALL win over the default at each colour d
 #### Scenario: Duet theme on a 16-colour terminal
 - **WHEN** the colour depth is `16` and the configuration has `ui.theme = "duet"`
 - **THEN** `lott` uses the theme `duet` with its 16-colour values
+
+#### Scenario: Duet theme on a truecolor terminal
+- **WHEN** the colour depth is `truecolor` and the configuration has `ui.theme = "duet"`
+- **THEN** `lott` uses the theme `duet`
 
 ### Requirement: Custom theme files
 A custom theme SHALL be a file `themes/<name>.toml` in the directory of the configuration file.
@@ -296,7 +300,7 @@ All other entries SHALL apply.
 #### Scenario: Broken theme file on a truecolor terminal
 - **WHEN** the colour depth is `truecolor`, `ui.theme` is `sea` and line 2 of `themes/sea.toml` is `[colors`
 - **THEN** a note shows `themes/sea.toml` and `line 2`
-- **AND** `lott` uses the theme `duet`
+- **AND** `lott` uses the theme `terminal`
 
 ### Requirement: Background
 `lott` SHALL find one background, `dark` or `light`, at the start.
@@ -475,6 +479,11 @@ Each time the selection moves, the full screen SHALL show the selected theme at 
 - **WHEN** the picker selects `light` and the user presses `Enter`
 - **THEN** the picker closes and the screen shows the theme `light`
 - **AND** the footer shows `Set ui.theme = "light" in the configuration to keep it`
+
+#### Scenario: Duet in the theme picker
+- **WHEN** the theme is `terminal` and the user opens the theme picker and moves the selection to `duet`
+- **THEN** the picker lists `duet` first
+- **AND** the full screen shows the theme `duet`
 
 ### Requirement: Theme by name
 With an argument, the action `theme.pick` SHALL set the theme of that name and SHALL open no overlay.
@@ -687,3 +696,49 @@ At the colour depth `none`, `lott` SHALL paint no canvas.
 #### Scenario: Terminal theme paints no canvas
 - **WHEN** `ui.theme` is `terminal` and the screen shows an idle session
 - **THEN** the terminal receives no SGR background parameter for an empty cell
+
+### Requirement: Live background change
+With `ui.background` `auto`, a light or dark report of the terminal during a session SHALL replace the background in effect.
+The change SHALL apply to each theme that has a dark column and a light column: `terminal`, `duet` and a custom theme with the base `terminal` or `duet`.
+The screen SHALL be drawn again with the values of the new background, as the requirement `Redraw after a theme change` says.
+A report that equals the background in effect SHALL change nothing.
+
+#### Scenario: Terminal turns light
+- **WHEN** `ui.background` is `auto`, `ui.theme` is `terminal`, the background is `dark`, and the terminal sends `CSI ? 997 ; 2 n`
+- **THEN** the background is `light`
+- **AND** `user_background` is the ANSI colour white
+
+#### Scenario: Duet turns dark
+- **WHEN** `ui.background` is `auto`, `ui.theme` is `duet`, the colour depth is `truecolor`, the background is `light`, and the terminal sends `CSI ? 997 ; 1 n`
+- **THEN** the background is `dark`
+- **AND** `canvas_background` is `#111214`
+
+#### Scenario: Custom theme with a base
+- **WHEN** `ui.background` is `auto`, the theme is a custom theme with the base `duet`, and the terminal sends a report that changes the background
+- **THEN** the custom theme takes the values of the new background
+
+#### Scenario: Same report again
+- **WHEN** `ui.background` is `auto`, the background is `dark`, and the terminal sends `CSI ? 997 ; 1 n`
+- **THEN** the screen does not change
+
+#### Scenario: Report after a reload
+- **WHEN** `ui.background` is `dark` in the file, the user changes it to `auto` and runs `config.reload`, and the terminal then sends `CSI ? 997 ; 2 n`
+- **THEN** the background is `light`
+
+### Requirement: Reports that change nothing
+A fixed theme MUST NOT change after a palette report.
+`ui.background` `dark` and `ui.background` `light` SHALL ignore each report.
+
+#### Scenario: Fixed theme
+- **WHEN** `ui.background` is `auto`, `ui.theme` is `dark`, and the terminal sends `CSI ? 997 ; 2 n`
+- **THEN** each role has the same colour as before the report
+
+#### Scenario: Setting wins over the report
+- **WHEN** `ui.background` is `dark`, `ui.theme` is `terminal`, and the terminal sends `CSI ? 997 ; 2 n`
+- **THEN** the background is `dark`
+- **AND** the screen does not change
+
+#### Scenario: Light setting wins over the report
+- **WHEN** `ui.background` is `light`, `ui.theme` is `duet`, and the terminal sends `CSI ? 997 ; 1 n`
+- **THEN** the background is `light`
+- **AND** the screen does not change

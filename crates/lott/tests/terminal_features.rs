@@ -220,6 +220,30 @@ fn main() -> ExitCode {
             "nothing_to_undo_when_the_features_are_off",
             nothing_to_undo_when_the_features_are_off,
         ),
+        (
+            "palette_notifications_are_set_at_the_start_and_reset_at_the_exit",
+            palette_notifications_are_set_at_the_start_and_reset_at_the_exit,
+        ),
+        (
+            "palette_notifications_go_off_for_the_editor_and_on_again",
+            palette_notifications_go_off_for_the_editor_and_on_again,
+        ),
+        (
+            "palette_notifications_inside_tmux_are_not_wrapped",
+            palette_notifications_inside_tmux_are_not_wrapped,
+        ),
+        (
+            "a_light_report_changes_the_colours_of_the_next_frame",
+            a_light_report_changes_the_colours_of_the_next_frame,
+        ),
+        (
+            "a_report_changes_nothing_with_a_fixed_background",
+            a_report_changes_nothing_with_a_fixed_background,
+        ),
+        (
+            "a_terminal_without_reports_keeps_its_background",
+            a_terminal_without_reports_keeps_its_background,
+        ),
     ];
     // These tests run only in ACP v1. Each test tells the reason.
     let v1_only: &[VersionTest] = &[(
@@ -1162,6 +1186,195 @@ fn nothing_to_undo_when_the_features_are_off(version: Version) {
     assert!(!output.contains("\x1b]2;"), "{output:?}");
     assert!(!output.contains(SAVE_TITLE), "{output:?}");
     assert!(!output.contains(RESTORE_TITLE), "{output:?}");
+}
+
+const PALETTE_ON: &str = "\x1b[?2031h";
+const PALETTE_OFF: &str = "\x1b[?2031l";
+
+// Scenario: terminal-integration > Palette notifications > Mode set at the start
+// Scenario: terminal-integration > Restore of each terminal feature > Restore table
+fn palette_notifications_are_set_at_the_start_and_reset_at_the_exit(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
+    let mut terminal = fixture.lott(&Start::default());
+    let output = terminal.output();
+    assert!(output.contains(PALETTE_ON), "{output:?}");
+    assert!(!output.contains(PALETTE_OFF), "{output:?}");
+
+    let mark = terminal.mark();
+    terminal.press(QUIT);
+    terminal.wait_for_exit();
+    let restore = terminal.output_since(mark);
+    assert!(restore.contains(PALETTE_OFF), "{restore:?}");
+    assert!(!restore.contains(PALETTE_ON), "{restore:?}");
+}
+
+// Scenario: terminal-integration > Palette notifications > Mode reset when the terminal goes back
+fn palette_notifications_go_off_for_the_editor_and_on_again(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
+    let editor = fixture.path("bin/editor");
+    let started = fixture.path("started");
+    let release = fixture.path("release");
+    std::fs::write(
+        &editor,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut terminal = fixture.lott(&Start {
+        env: &[
+            ("VISUAL", editor.to_str().unwrap()),
+            ("PATH", "/usr/bin:/bin"),
+        ],
+        ..Start::default()
+    });
+    let mark = terminal.mark();
+    terminal.press(b"\x07");
+    terminal.wait_until("the editor runs", |_| started.exists());
+    let before = terminal.output_since(mark);
+    assert!(before.contains(PALETTE_OFF), "{before:?}");
+    assert!(!before.contains(PALETTE_ON), "{before:?}");
+    let back = terminal.mark();
+    std::fs::write(&release, "").unwrap();
+    wait_for_output_after(&terminal, back, PALETTE_ON);
+    quit(&mut terminal);
+}
+
+// Scenario: terminal-integration > Palette notifications > Mode set inside tmux
+fn palette_notifications_inside_tmux_are_not_wrapped(version: Version) {
+    let fixture = Fixture::with(version, silent_agent());
+    let mut terminal = fixture.lott(&Start {
+        env: &[("TMUX", "/tmp/tmux-1/default,1,0")],
+        ..Start::default()
+    });
+    let output = terminal.output();
+    assert!(output.contains(PALETTE_ON), "{output:?}");
+    assert!(!output.contains("\x1bPtmux;"), "{output:?}");
+    quit(&mut terminal);
+}
+
+const DARK_BACKGROUND: &[u8] = b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?62;c";
+const LIGHT_REPORT: &[u8] = b"\x1b[?997;2n";
+const DARK_REPORT: &[u8] = b"\x1b[?997;1n";
+
+/// The background colours that the screen uses, in the cells that hold text
+/// and in the empty ones, without repeats.
+fn backgrounds(terminal: &Terminal) -> Vec<vt100::Color> {
+    let screen = terminal.screen();
+    let (rows, columns) = screen.size();
+    let mut colours = Vec::new();
+    for row in 0..rows.get() {
+        for column in 0..columns.get() {
+            let colour = screen.cell(row, column).expect("a cell").bgcolor();
+            if !colours.contains(&colour) {
+                colours.push(colour);
+            }
+        }
+    }
+    colours
+}
+
+/// A start where the user message shows. Its role `user_background` is
+/// bright black on a dark background and white on a light one.
+fn with_a_user_message(version: Version, start: &Start) -> (Fixture, Terminal) {
+    let fixture = agent_said(version, "hi");
+    let mut terminal = fixture.lott(start);
+    wait_for_text(&terminal, "hi");
+    terminal.press(b"hello\r");
+    terminal.wait_until("the user message shows", |t| {
+        backgrounds(t)
+            .iter()
+            .any(|colour| *colour != vt100::Color::Default)
+    });
+    (fixture, terminal)
+}
+
+// Scenario: themes > Live background change > Terminal turns light
+// Scenario: terminal-integration > Palette reports > Light report
+// Scenario: terminal-integration > Palette reports > Dark report
+fn a_light_report_changes_the_colours_of_the_next_frame(version: Version) {
+    let (_fixture, mut terminal) = with_a_user_message(
+        version,
+        &Start {
+            answers: DARK_BACKGROUND,
+            ..Start::default()
+        },
+    );
+    terminal.wait_until("the dark column shows", |t| {
+        backgrounds(t).contains(&vt100::Color::Idx(8))
+    });
+
+    terminal.press(LIGHT_REPORT);
+    terminal.wait_until("the light column shows", |t| {
+        let colours = backgrounds(t);
+        colours.contains(&vt100::Color::Idx(7)) && !colours.contains(&vt100::Color::Idx(8))
+    });
+    let screen = terminal.screen().contents();
+    assert!(
+        !screen.contains("997") && !screen.contains(";2n"),
+        "{screen}"
+    );
+
+    // A dark report brings the dark column back, and the draft stays empty.
+    terminal.press(DARK_REPORT);
+    terminal.wait_until("the dark column shows again", |t| {
+        let colours = backgrounds(t);
+        colours.contains(&vt100::Color::Idx(8)) && !colours.contains(&vt100::Color::Idx(7))
+    });
+    terminal.press(b"z");
+    terminal.wait_until("only the key z reaches the draft", |t| {
+        let screen = flowing_text(&t.screen());
+        screen.contains("z") && !screen.contains("997")
+    });
+    quit(&mut terminal);
+}
+
+// Scenario: themes > Reports that change nothing > Setting wins over the report
+fn a_report_changes_nothing_with_a_fixed_background(version: Version) {
+    let (_fixture, mut terminal) = with_a_user_message(
+        version,
+        &Start {
+            config: "[ui]\nbackground = \"dark\"\n",
+            answers: DARK_BACKGROUND,
+            ..Start::default()
+        },
+    );
+    terminal.wait_until("the dark column shows", |t| {
+        backgrounds(t).contains(&vt100::Color::Idx(8))
+    });
+
+    terminal.press(LIGHT_REPORT);
+    // A key after the report proves that `lott` read the report first.
+    terminal.press(b"z");
+    terminal.wait_until("the key z shows", |t| {
+        flowing_text(&t.screen()).contains("z")
+    });
+    let colours = backgrounds(&terminal);
+    assert!(colours.contains(&vt100::Color::Idx(8)), "{colours:?}");
+    assert!(!colours.contains(&vt100::Color::Idx(7)), "{colours:?}");
+    quit(&mut terminal);
+}
+
+// Scenario: terminal-integration > Palette notifications > Terminal without mode 2031
+fn a_terminal_without_reports_keeps_its_background(version: Version) {
+    let (_fixture, mut terminal) = with_a_user_message(
+        version,
+        &Start {
+            answers: DARK_BACKGROUND,
+            ..Start::default()
+        },
+    );
+    terminal.press(b"z");
+    terminal.wait_until("the key z shows", |t| {
+        flowing_text(&t.screen()).contains("z")
+    });
+    let colours = backgrounds(&terminal);
+    assert!(colours.contains(&vt100::Color::Idx(8)), "{colours:?}");
+    assert!(!colours.contains(&vt100::Color::Idx(7)), "{colours:?}");
+    quit(&mut terminal);
 }
 
 const COPY_LAST: &[u8] = b"\x1bc";

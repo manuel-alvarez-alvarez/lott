@@ -47,6 +47,7 @@ const ENABLE_PASTE: &str = "\x1b[?2004h";
 const DISABLE_PASTE: &str = "\x1b[?2004l";
 const ENABLE_FOCUS: &str = "\x1b[?1004h";
 const DISABLE_FOCUS: &str = "\x1b[?1004l";
+const DISABLE_PALETTE: &str = "\x1b[?2031l";
 const BEGIN_SYNC: &str = "\x1b[?2026h";
 const END_SYNC: &str = "\x1b[?2026l";
 const SHOW_CURSOR: &str = "\x1b[?25h";
@@ -1064,6 +1065,7 @@ fn restore_table_on_exit_and_crash(version: Version) {
     assert!(restore.contains(DISABLE_KEYBOARD), "{restore:?}");
     assert!(restore.contains(DISABLE_PASTE), "{restore:?}");
     assert!(restore.contains(DISABLE_FOCUS), "{restore:?}");
+    assert!(restore.contains(DISABLE_PALETTE), "{restore:?}");
     assert!(restore.contains(SHOW_CURSOR), "{restore:?}");
     assert!(restore.contains(LEAVE_ALTERNATE_SCREEN), "{restore:?}");
 
@@ -1081,6 +1083,7 @@ fn restore_table_on_exit_and_crash(version: Version) {
     assert!(out.contains(DISABLE_KEYBOARD), "{out:?}");
     assert!(out.contains(DISABLE_PASTE), "{out:?}");
     assert!(out.contains(DISABLE_FOCUS), "{out:?}");
+    assert!(out.contains(DISABLE_PALETTE), "{out:?}");
     assert!(out.contains("\x1b[?1002l"), "{out:?}");
     assert!(out.contains("\x1b[?1006l"), "{out:?}");
     assert!(out.contains(LEAVE_ALTERNATE_SCREEN), "{out:?}");

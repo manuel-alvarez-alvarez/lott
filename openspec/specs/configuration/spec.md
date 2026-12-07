@@ -49,8 +49,8 @@ The capability in the last column owns the effect of the setting.
 | `registry.prefer` | list of `binary`, `npx`, `uvx` | `["binary", "npx", "uvx"]` | The order of the ways to start a registry agent | `agent-catalog` |
 | `registry.quarantine_url` | string | `https://raw.githubusercontent.com/agentclientprotocol/registry/main/quarantine.json` | The address of the list of quarantined agents | `agent-catalog` |
 | `sessions.max_live` | integer, 1 to 32 | 8 | The largest number of live sessions | `sessions` |
-| `ui.theme` | string | none: `duet` at the colour depth `truecolor`, `terminal` at each other depth | The theme name | `themes` |
-| `ui.background` | `auto`, `dark`, `light` | `auto` | The background that the theme assumes | `themes` |
+| `ui.theme` | string | none: `terminal` at each colour depth | The theme name | `themes` |
+| `ui.background` | `auto`, `dark`, `light` | `auto` | The background that the theme assumes. `auto` also follows the reports of the terminal during a session. | `themes` |
 | `ui.colors` | `auto`, `truecolor`, `256`, `16`, `none` | `auto` | The colour depth | `themes` |
 | `ui.icons` | `auto`, `nerd`, `unicode` | `auto` | The form of the icons | `icons` |
 | `ui.animations` | boolean | true | Show motion: the spinner, the shimmer and the fades | `accessibility` |
@@ -98,7 +98,7 @@ The capability in the last column owns the effect of the setting.
 
 #### Scenario: Defaults of the look
 - **WHEN** the configuration file is empty and the colour depth is `truecolor`
-- **THEN** the theme is `duet`, `ui.icons` is `auto`, thoughts show in full and the footer shows no agent name
+- **THEN** the theme is `terminal`, `ui.icons` is `auto`, thoughts show in full and the footer shows no agent name
 
 ### Requirement: Order of the sources
 For each setting, `lott` SHALL use the first value of this list: a command line option, an environment variable, the configuration file, the default.

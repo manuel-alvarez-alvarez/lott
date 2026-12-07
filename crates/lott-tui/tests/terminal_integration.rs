@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use lott_core::theme::Tone;
 use lott_core::{Event, Key, KeyCode, Modifiers, State};
 use lott_tui::{
     Decoded, Decoder, ESC_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries,
@@ -151,6 +152,56 @@ fn focus_reports_decode_as_focus_events() {
         decode_all(b"\x1b[O\x1b[I"),
         vec![Decoded::Focus(false), Decoded::Focus(true)]
     );
+}
+
+// Scenario: terminal-integration > Palette reports > Dark report
+#[test]
+fn a_dark_report_decodes_as_a_dark_palette_and_no_key() {
+    assert_eq!(
+        decode_all(b"\x1b[?997;1n"),
+        vec![Decoded::Palette(Tone::Dark)]
+    );
+}
+
+// Scenario: terminal-integration > Palette reports > Light report
+#[test]
+fn a_light_report_decodes_as_a_light_palette_and_no_key() {
+    assert_eq!(
+        decode_all(b"\x1b[?997;2n"),
+        vec![Decoded::Palette(Tone::Light)]
+    );
+}
+
+// Scenario: terminal-integration > Palette reports > Light report
+#[test]
+fn a_report_in_pieces_and_between_keys_gives_the_palette_and_the_keys() {
+    let mut decoder = Decoder::new();
+    let mut out = Vec::new();
+    let now = Instant::now();
+    for piece in [&b"a\x1b[?99"[..], b"7;", b"2", b"nb"] {
+        decoder.push(piece, now, &mut out);
+    }
+    assert_eq!(
+        out,
+        vec![
+            Decoded::Key(Key::plain(KeyCode::Char('a'))),
+            Decoded::Palette(Tone::Light),
+            Decoded::Key(Key::plain(KeyCode::Char('b'))),
+        ]
+    );
+}
+
+// Scenario: terminal-integration > Palette reports > Dark report
+#[test]
+fn a_report_with_another_value_gives_nothing() {
+    for bytes in [
+        &b"\x1b[?997;3n"[..],
+        b"\x1b[?997;0n",
+        b"\x1b[?997n",
+        b"\x1b[?998;1n",
+    ] {
+        assert_eq!(decode_all(bytes), vec![], "{bytes:?}");
+    }
 }
 
 #[test]

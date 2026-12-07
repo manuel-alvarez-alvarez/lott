@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use lott_core::theme::Tone;
 use lott_core::{Key, KeyCode, Modifiers, MouseEvent, MouseKind};
 
 use crate::probe::{ProbeAnswer, parse_rgb};
@@ -30,6 +31,9 @@ pub enum Decoded {
     Focus(bool),
     Mouse(MouseEvent),
     Probe(ProbeAnswer),
+    /// `CSI ? 997 ; 1 n` (dark) or `CSI ? 997 ; 2 n` (light): the palette of
+    /// the terminal changed, and mode 2031 is set.
+    Palette(Tone),
 }
 
 /// Incremental state machine decoding bytes from a raw terminal.
@@ -446,6 +450,12 @@ fn decode_csi_private(rest: &str, final_byte: u8) -> Option<Decoded> {
                 None
             }
         }
+        // Palette report: `CSI ? 997 ; <1 dark | 2 light> n`
+        b'n' => match rest {
+            "997;1" => Some(Decoded::Palette(Tone::Dark)),
+            "997;2" => Some(Decoded::Palette(Tone::Light)),
+            _ => None,
+        },
         // Primary device attributes: `CSI ? <attributes> c`
         b'c' => {
             if rest.bytes().all(|b| b.is_ascii_digit() || b == b';') {

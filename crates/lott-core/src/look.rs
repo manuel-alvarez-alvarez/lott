@@ -26,6 +26,8 @@ pub struct ColourEnvironment {
 pub(crate) struct Look {
     pub(crate) catalog: Catalog,
     pub(crate) environment: ColourEnvironment,
+    /// The latest light or dark report of the terminal during the run.
+    pub(crate) palette: Option<Tone>,
     pub(crate) icon_environment: IconEnvironment,
     /// The icon form that the settings and the variables give.
     pub(crate) icons: IconForm,
@@ -57,6 +59,7 @@ impl Default for Look {
         Look {
             catalog: Catalog::default(),
             environment: ColourEnvironment::default(),
+            palette: None,
             icon_environment: IconEnvironment::default(),
             icons: IconForm::default(),
             chosen: None,
@@ -91,6 +94,7 @@ impl Look {
     pub(crate) fn refresh(&mut self, settings: &Settings) -> Refreshed {
         let tone = find_background(
             settings.ui.background,
+            self.palette,
             self.environment.reported_background,
             self.environment.colorfgbg.as_deref(),
         );
