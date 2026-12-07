@@ -1040,6 +1040,7 @@ fn each_prompt_has_a_new_key() {
 }
 
 // Scenario: acp-v2 > Prompt request of version 2 > Send now in a running session
+// Scenario: prompt-turn > Send now > Agent of v2
 fn send_now_sends_the_prompt_at_once_without_a_cancel() {
     let mut run = Loop::session();
     run.report(json!({ "state": "running" }));
