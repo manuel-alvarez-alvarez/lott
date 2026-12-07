@@ -169,8 +169,10 @@ impl State {
         (!parts.is_empty()).then(|| format!("Subagents: {}", parts.join(", ")))
     }
 
-    /// The row that replaces the composer in a child view.
-    pub fn child_view_row(&self) -> Option<String> {
+    /// The row that replaces the composer text rows in a child view: its text
+    /// and its fact `<key> back` at the right edge. With no key for
+    /// `app.interrupt`, the row has no fact.
+    pub fn child_view_row(&self) -> Option<(String, Option<String>)> {
         let child = self
             .on_screen()
             .filter(|session| session.parent.is_some())?;
@@ -186,12 +188,12 @@ impl State {
             }
         }
         let dot = if self.settings.ui.ascii { "-" } else { "·" };
-        text.push_str(&format!(" {dot} read only {dot} "));
-        match self.keymap.keys(Context::Global, "app.interrupt").last() {
-            Some(key) => text.push_str(&format!("{}: back", key.label())),
-            None => text.push_str("back"),
-        }
-        Some(text)
+        text.push_str(&format!(" {dot} read only"));
+        let fact = self
+            .keymap
+            .hint(Context::Global, "app.interrupt", "back", |_| false)
+            .map(|hint| hint.to_string());
+        Some((text, fact))
     }
 
     /// `subagent.view`: open the list of the child sessions.

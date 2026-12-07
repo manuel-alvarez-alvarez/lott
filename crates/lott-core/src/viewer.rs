@@ -47,12 +47,12 @@ impl State {
         let text_rows = if self.composer().is_empty() {
             1
         } else {
-            let width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+            let width = usize::from(self.screen.columns.saturating_sub(8)).max(1);
             self.composer().layout(width).rows.len().clamp(1, limit)
         };
         let composer_box = u16::try_from(text_rows)
             .unwrap_or(u16::MAX)
-            .saturating_add(2)
+            .saturating_add(1)
             .min(total.saturating_sub(footer + 1));
         total.saturating_sub(footer + composer_box)
     }

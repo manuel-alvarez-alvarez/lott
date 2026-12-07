@@ -186,7 +186,7 @@ fn the_child_view_opens_from_the_list_and_escape_goes_back(version: Version) {
     wait_for_text(&terminal, "Explore  Reads the parser");
     terminal.press(b"\r");
 
-    wait_for_text(&terminal, "Subagent Explore · read only · Esc: back");
+    wait_for_text(&terminal, "Subagent Explore · read only");
     wait_for_text(&terminal, "Found 3 files");
     wait_for_absence(&terminal, "Parent says hi");
 

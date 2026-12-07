@@ -5,8 +5,8 @@ use ratatui::layout::Rect;
 /// The most rows of the live area.
 pub const LIVE_ROWS: u16 = 8;
 
-/// The rows of the border of the composer.
-const COMPOSER_BORDER: u16 = 2;
+/// The rows of the rule of the composer.
+const COMPOSER_RULE: u16 = 1;
 
 /// The rows that the capabilities give to the live area, before the fit.
 ///
@@ -14,6 +14,8 @@ const COMPOSER_BORDER: u16 = 2;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveArea {
     pub status: Option<String>,
+    /// The spinner frame of the status row.
+    pub spinner: Option<String>,
     pub subagents: Option<String>,
     pub background: Option<String>,
     pub plan: Vec<String>,
@@ -21,6 +23,21 @@ pub struct LiveArea {
     /// it has a styled row at the same index.
     pub plan_styled: Vec<lott_core::transcript::TranscriptRow>,
     pub queue: Vec<String>,
+    /// The rows of `queue`, each with its kind and its fact. A row of `queue`
+    /// shows with its fact when it has a row at the same index.
+    pub queue_rows: Vec<lott_core::LiveRow>,
+}
+
+/// The place of a row of the live area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveKind {
+    Status,
+    Subagents,
+    Background,
+    /// A row of the plan, with its index in `plan`.
+    Plan(usize),
+    /// A row of the queue, with its index in `queue`.
+    Queue(usize),
 }
 
 impl LiveArea {
@@ -33,8 +50,8 @@ impl LiveArea {
             .collect()
     }
 
-    /// The rows of [`LiveArea::fit`], each with the index in `plan` of a plan row.
-    pub fn fit_rows(&self, room: u16) -> Vec<(&str, Option<usize>)> {
+    /// The rows of [`LiveArea::fit`], each with its place.
+    pub fn fit_rows(&self, room: u16) -> Vec<(&str, LiveKind)> {
         let room = usize::from(room.min(LIVE_ROWS));
         let mut plan = self.plan.len();
         let mut queue = self.queue.len();
@@ -66,31 +83,32 @@ impl LiveArea {
         let rows = self
             .status
             .iter()
-            .map(|row| (row.as_str(), None))
+            .map(|row| (row.as_str(), LiveKind::Status))
             .chain(
                 self.subagents
                     .iter()
                     .filter(|_| subagents)
-                    .map(|row| (row.as_str(), None)),
+                    .map(|row| (row.as_str(), LiveKind::Subagents)),
             )
             .chain(
                 self.background
                     .iter()
                     .filter(|_| background)
-                    .map(|row| (row.as_str(), None)),
+                    .map(|row| (row.as_str(), LiveKind::Background)),
             )
             .chain(
                 self.plan
                     .iter()
                     .enumerate()
                     .take(plan)
-                    .map(|(index, row)| (row.as_str(), Some(index))),
+                    .map(|(index, row)| (row.as_str(), LiveKind::Plan(index))),
             )
             .chain(
                 self.queue
                     .iter()
+                    .enumerate()
                     .take(queue)
-                    .map(|row| (row.as_str(), None)),
+                    .map(|(index, row)| (row.as_str(), LiveKind::Queue(index))),
             );
         rows.take(room).collect()
     }
@@ -116,7 +134,7 @@ impl Regions {
     pub fn new(area: Rect, text_rows: u16, live_rows: u16) -> Regions {
         Regions::with_composer(
             area,
-            text_rows.max(1).saturating_add(COMPOSER_BORDER),
+            text_rows.max(1).saturating_add(COMPOSER_RULE),
             live_rows,
         )
     }

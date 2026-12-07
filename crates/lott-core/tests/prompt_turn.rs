@@ -18,6 +18,18 @@ use lott_core::{
     ModelCommand, ProcessEnd, Settings, State, action,
 };
 
+/// Each row of the queue in the live area: its text, and its fact after `|`.
+fn queue_lines(state: &State) -> Vec<String> {
+    state
+        .queue_rows()
+        .into_iter()
+        .map(|row| match row.fact {
+            Some(fact) => format!("{} | {fact}", row.text),
+            None => row.text,
+        })
+        .collect()
+}
+
 fn session_event(event: SessionEvent) -> Event {
     Event::Agent(AgentEvent::Session(event))
 }
@@ -253,10 +265,7 @@ fn the_status_row_has_the_text_of_each_activity() {
     let now = seconds(base, 12);
 
     let state = running_at(base);
-    assert_eq!(
-        row(&state, now).as_deref(),
-        Some("Working 12s · Esc to interrupt")
-    );
+    assert_eq!(row(&state, now).as_deref(), Some("Working 12s"));
     assert!(state.status_row(now).unwrap().spinner);
 
     let mut waiting = running_at(base);
@@ -272,10 +281,7 @@ fn the_status_row_has_the_text_of_each_activity() {
         update("s1", report(ReportedState::Other("_review".into()), None)),
         base,
     );
-    assert_eq!(
-        row(&busy, now).as_deref(),
-        Some("Working (_review) 12s · Esc to interrupt")
-    );
+    assert_eq!(row(&busy, now).as_deref(), Some("Working (_review) 12s"));
 
     let mut done = running_at(base);
     done.update_at(idle("s1", Some(StopReason::EndTurn)), now);
@@ -295,10 +301,7 @@ fn the_status_row_names_the_configured_interrupt_key() {
     state.update_at(opened("s1"), base);
     state.update_at(running("s1"), base);
 
-    assert_eq!(
-        row(&state, base).as_deref(),
-        Some("Working 0s · Ctrl+Q to interrupt")
-    );
+    assert_eq!(row(&state, base).as_deref(), Some("Working 0s"));
 }
 
 // Scenario: prompt-turn > Elapsed time > Time format table
@@ -312,7 +315,7 @@ fn the_elapsed_time_has_the_format_of_the_table() {
     let state = running_at(base);
     assert_eq!(
         row(&state, seconds(base, 62)).as_deref(),
-        Some("Working 1m 02s · Esc to interrupt")
+        Some("Working 1m 02s")
     );
 }
 
@@ -329,7 +332,7 @@ fn the_time_of_a_request_that_waits_does_not_count() {
 
     assert_eq!(
         row(&state, seconds(base, 45)).as_deref(),
-        Some("Working 15s · Esc to interrupt")
+        Some("Working 15s")
     );
 }
 
@@ -715,10 +718,10 @@ fn esc_does_the_first_step_of_the_table_that_applies() {
 }
 
 #[test]
-fn the_status_row_names_the_last_interrupt_key_or_none() {
+fn the_status_row_names_no_interrupt_key_with_one_key_or_none() {
     let base = Instant::now();
     for (keys, text) in [
-        (vec!["ctrl+q", "ctrl+w"], "Working 0s · Ctrl+W to interrupt"),
+        (vec!["ctrl+q", "ctrl+w"], "Working 0s"),
         (vec![], "Working 0s"),
     ] {
         let mut settings = Settings::default();
@@ -748,7 +751,10 @@ fn enter_in_a_busy_session_queues_the_draft() {
 
     assert!(prompts(&mut state).is_empty());
     assert_eq!(state.draft(), "");
-    assert_eq!(state.queue_rows(), ["Queued 1: then run the tests"]);
+    assert_eq!(
+        queue_lines(&state),
+        ["then run the tests | queued · Alt+Up edit"]
+    );
     assert_eq!(
         session(&state, "s1").queue,
         [vec![ContentBlock::Text("then run the tests".into())]]
@@ -835,7 +841,7 @@ fn enter_while_the_session_starts_queues_the_draft() {
 
     assert!(prompts(&mut state).is_empty());
     assert_eq!(state.draft(), "");
-    assert_eq!(state.queue_rows(), ["Queued 1: hello"]);
+    assert_eq!(queue_lines(&state), ["hello | queued · Alt+Up edit"]);
 }
 
 // Scenario: prompt-turn > Prompt for a session that is not ready > Session becomes ready
@@ -873,7 +879,10 @@ fn submit_while_the_session_waits_for_the_user_queues_the_draft() {
 fn two_queued_prompts_show_in_order() {
     let state = busy_with_queue(&["a", "b"]);
 
-    assert_eq!(state.queue_rows(), ["Queued 1: a", "Queued 2: b"]);
+    assert_eq!(
+        queue_lines(&state),
+        ["a | queued", "b | queued · Alt+Up edit"]
+    );
 }
 
 // Scenario: prompt-turn > Queue rows > Five queued prompts
@@ -882,13 +891,8 @@ fn five_queued_prompts_show_three_and_a_count_row() {
     let state = busy_with_queue(&["one", "two", "three", "four", "five"]);
 
     assert_eq!(
-        state.queue_rows(),
-        [
-            "Queued 1: one",
-            "Queued 2: two",
-            "Queued 3: three",
-            "+2 more"
-        ]
+        queue_lines(&state),
+        ["one | queued", "two | queued", "three | queued", "+2 more"]
     );
 }
 
@@ -904,7 +908,7 @@ fn a_queued_prompt_with_a_blank_first_line_shows_the_first_non_blank_line() {
 
     state.update(key("enter"));
 
-    assert_eq!(state.queue_rows(), ["Queued 1: fix the bug"]);
+    assert_eq!(queue_lines(&state), ["fix the bug | queued · Alt+Up edit"]);
 }
 
 // Scenario: prompt-turn > Queue rows > Prompt with only an image
@@ -916,7 +920,7 @@ fn a_queued_prompt_with_only_an_image_shows_no_text() {
 
     state.update(key("enter"));
 
-    assert_eq!(state.queue_rows(), ["Queued 1: (no text)"]);
+    assert_eq!(queue_lines(&state), ["(no text) | queued · Alt+Up edit"]);
 }
 
 // The full `Turn ends with a queue` scenario (with timeline user message order)
@@ -928,7 +932,7 @@ fn a_normal_turn_end_sends_the_first_queued_prompt() {
     state.update(idle("s1", Some(StopReason::EndTurn)));
 
     assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
-    assert_eq!(state.queue_rows(), ["Queued 1: b"]);
+    assert_eq!(queue_lines(&state), ["b | queued · Alt+Up edit"]);
     assert!(
         notes(&state)
             .last()
@@ -975,8 +979,8 @@ fn a_cancelled_turn_pauses_the_queue() {
 
     assert!(prompts(&mut state).is_empty());
     assert_eq!(
-        state.queue_rows(),
-        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+        queue_lines(&state),
+        ["Queue paused | Ctrl+X send", "a | queued · Alt+Up edit"]
     );
 }
 
@@ -993,8 +997,8 @@ fn an_error_turn_pauses_the_queue() {
 
     assert!(prompts(&mut state).is_empty());
     assert_eq!(
-        state.queue_rows(),
-        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+        queue_lines(&state),
+        ["Queue paused | Ctrl+X send", "a | queued · Alt+Up edit"]
     );
 }
 
@@ -1006,13 +1010,13 @@ fn an_empty_queue_shows_no_paused_row() {
 
     state.update(idle("s1", Some(StopReason::MaxTokens)));
 
-    assert!(state.queue_rows().is_empty());
+    assert!(queue_lines(&state).is_empty());
 }
 
 #[test]
 fn the_paused_row_names_the_last_send_now_key_or_none() {
     for (keys, expected) in [
-        (vec!["ctrl+enter", "alt+s"], "Queue paused · Alt+S to send"),
+        (vec!["ctrl+enter", "alt+s"], "Queue paused | Alt+S send"),
         (vec![], "Queue paused"),
     ] {
         let mut settings = Settings::default();
@@ -1031,7 +1035,7 @@ fn the_paused_row_names_the_last_send_now_key_or_none() {
 
         state.update(idle("s1", Some(StopReason::Cancelled)));
 
-        assert_eq!(state.queue_rows()[0], expected);
+        assert_eq!(queue_lines(&state)[0], expected);
     }
 }
 
@@ -1044,11 +1048,11 @@ fn ctrl_x_with_an_empty_draft_sends_the_first_paused_prompt_and_resumes_the_queu
 
     state.update(key("ctrl+x"));
     assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
-    assert_eq!(state.queue_rows(), ["Queued 1: b"]);
+    assert_eq!(queue_lines(&state), ["b | queued · Alt+Up edit"]);
 
     state.update(idle("s1", Some(StopReason::EndTurn)));
     assert_eq!(prompts(&mut state), [("s1".to_owned(), "b".to_owned())]);
-    assert!(state.queue_rows().is_empty());
+    assert!(queue_lines(&state).is_empty());
 }
 
 // Scenario: prompt-turn > Continue a paused queue > New prompt goes first
@@ -1061,7 +1065,7 @@ fn enter_with_a_draft_in_an_idle_session_sends_the_draft_and_resumes_the_paused_
 
     state.update(key("enter"));
     assert_eq!(prompts(&mut state), [("s1".to_owned(), "first".to_owned())]);
-    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+    assert_eq!(queue_lines(&state), ["a | queued · Alt+Up edit"]);
 
     state.update(idle("s1", Some(StopReason::EndTurn)));
     assert_eq!(prompts(&mut state), [("s1".to_owned(), "a".to_owned())]);
@@ -1255,7 +1259,7 @@ fn ctrl_x_with_steering_sends_send_now_without_cancel() {
         ModelCommand::SendNow { session, content, .. }
             if session.0 == "s1" && content == &[ContentBlock::Text("use the other file".into())]
     ));
-    assert_eq!(state.queue_rows(), ["Sending: use the other file"]);
+    assert_eq!(queue_lines(&state), ["use the other file | sending"]);
 }
 
 // Scenario: prompt-turn > Send now > Idle session
@@ -1284,8 +1288,8 @@ fn ctrl_x_without_steering_puts_the_draft_first_and_interrupts() {
         [ModelCommand::Interrupt("s1".into())]
     );
     assert_eq!(
-        state.queue_rows(),
-        ["Queued 1: stop that", "Queued 2: later"]
+        queue_lines(&state),
+        ["stop that | queued", "later | queued · Alt+Up edit"]
     );
 }
 
@@ -1303,7 +1307,7 @@ fn the_turn_end_after_send_now_interrupt_sends_the_prompt_without_pausing() {
         prompts(&mut state),
         [("s1".to_owned(), "stop that".to_owned())]
     );
-    assert_eq!(state.queue_rows(), ["Queued 1: later"]);
+    assert_eq!(queue_lines(&state), ["later | queued · Alt+Up edit"]);
 }
 
 // Scenario: prompt-turn > Send now with an interrupt > Second send now
@@ -1361,8 +1365,11 @@ fn enter_while_sending_queues_after_the_sending_row() {
 
     assert!(state.take_commands().is_empty());
     assert_eq!(
-        state.queue_rows(),
-        ["Sending: use the other file", "Queued 1: and the tests"]
+        queue_lines(&state),
+        [
+            "use the other file | sending",
+            "and the tests | queued · Alt+Up edit"
+        ]
     );
 }
 
@@ -1373,12 +1380,21 @@ fn the_send_now_hint_names_the_v1_effect_with_and_without_steering() {
     assert_eq!(state.send_now_hint(), None);
     state.update(running("s1"));
     assert_eq!(
-        state.send_now_hint().as_deref(),
-        Some("Ctrl+X: interrupt and send")
+        state
+            .send_now_hint()
+            .map(|hint| hint.to_string())
+            .as_deref(),
+        Some("Ctrl+X interrupt and send")
     );
 
     state.update(steering_abilities());
-    assert_eq!(state.send_now_hint().as_deref(), Some("Ctrl+X: steer"));
+    assert_eq!(
+        state
+            .send_now_hint()
+            .map(|hint| hint.to_string())
+            .as_deref(),
+        Some("Ctrl+X steer")
+    );
 }
 
 // Scenario: prompt-turn > No prompt without the user > Prompt suggestion arrives
@@ -1421,15 +1437,15 @@ fn each_session_keeps_its_own_queue_across_visibility_changes() {
     state.update(running("s1"));
     typed(&mut state, "a");
     state.update(key("enter"));
-    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+    assert_eq!(queue_lines(&state), ["a | queued · Alt+Up edit"]);
 
     state.update(run("session.new"));
     state.update(opened("s2"));
-    assert!(state.queue_rows().is_empty());
+    assert!(queue_lines(&state).is_empty());
 
     state.update(session_event(SessionEvent::Closed { id: "s2".into() }));
     assert_eq!(state.visible().unwrap().id.0, "s1");
-    assert_eq!(state.queue_rows(), ["Queued 1: a"]);
+    assert_eq!(queue_lines(&state), ["a | queued · Alt+Up edit"]);
 }
 
 // Scenario: prompt-turn > Queue of each session > Agent exits with a queue
@@ -1444,8 +1460,8 @@ fn an_agent_exit_keeps_and_pauses_the_queue() {
 
     assert!(prompts(&mut state).is_empty());
     assert_eq!(
-        state.queue_rows(),
-        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+        queue_lines(&state),
+        ["Queue paused | Ctrl+X send", "a | queued · Alt+Up edit"]
     );
 }
 
@@ -1461,7 +1477,7 @@ fn alt_up_pulls_a_queued_prompt_after_the_agent_exited() {
     state.update(key("alt+up"));
 
     assert_eq!(state.draft(), "a");
-    assert!(state.queue_rows().is_empty());
+    assert!(queue_lines(&state).is_empty());
 }
 
 // Scenario: prompt-turn > Agent command as a prompt > Agent command in a busy session
@@ -1483,5 +1499,5 @@ fn an_agent_command_in_a_busy_session_is_queued() {
     state.update(key("enter"));
 
     assert!(prompts(&mut state).is_empty());
-    assert_eq!(state.queue_rows(), ["Queued 1: /compact"]);
+    assert_eq!(queue_lines(&state), ["/compact | queued · Alt+Up edit"]);
 }

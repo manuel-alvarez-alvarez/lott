@@ -213,7 +213,7 @@ fn wait_for_session_ready(terminal: &Terminal) {
         let screen = t.screen();
         let contents = screen.contents();
         screen.alternate_screen()
-            && contents.contains("Ask Fake Agent")
+            && contents.contains("Message Fake Agent")
             && !contents.contains("Starting session")
     });
 }

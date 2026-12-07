@@ -597,6 +597,8 @@ fn a_reload_with_a_new_theme_draws_each_cell_again_with_its_colours() {
         (0xc4, 0x24, 0x1c),
         (0x6b, 0x6b, 0x6b),
         (0x1a, 0x7f, 0x37),
+        // The role `user` of the keys in the hints of the footer.
+        (0x00, 0x00, 0x00),
     ]
     .into_iter()
     .map(|(r, g, b)| Color::Rgb(r, g, b))
@@ -605,7 +607,12 @@ fn a_reload_with_a_new_theme_draws_each_cell_again_with_its_colours() {
     for y in 0..buffer.area.height {
         for x in 0..buffer.area.width {
             let cell = &buffer[(x, y)];
-            assert!(light.contains(&cell.fg), "fg of ({x},{y}): {:?}", cell.fg);
+            assert!(
+                light.contains(&cell.fg),
+                "fg of ({x},{y}) {:?}: {:?}",
+                cell.symbol(),
+                cell.fg
+            );
             assert!(light.contains(&cell.bg), "bg of ({x},{y}): {:?}", cell.bg);
         }
     }

@@ -897,7 +897,7 @@ fn image_paste_fails_when_agent_cannot_take_images() {
 #[test]
 fn image_paste_fails_while_connecting() {
     let mut state = State::default();
-    assert_eq!(state.placeholder().as_deref(), Some("Connecting"));
+    assert_eq!(state.placeholder(), None);
     state.update(key("ctrl+v"));
     assert!(state.take_clipboard_image_request());
 

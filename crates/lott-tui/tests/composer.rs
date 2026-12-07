@@ -37,12 +37,7 @@ fn screen_of(state: &State, columns: u16, rows: u16) -> Terminal<TestBackend> {
 fn composer_rows(state: &State, terminal: &Terminal<TestBackend>) -> Vec<String> {
     let area = terminal.backend().buffer().area;
     let composer = lott_tui::regions(state, area).composer;
-    let inner = Rect::new(
-        composer.x + 1,
-        composer.y + 1,
-        composer.width.saturating_sub(2),
-        composer.height.saturating_sub(2),
-    );
+    let inner = text_area(composer);
     let buffer = terminal.backend().buffer();
     (inner.y..inner.bottom())
         .map(|y| {
@@ -55,14 +50,20 @@ fn composer_rows(state: &State, terminal: &Terminal<TestBackend>) -> Vec<String>
         .collect()
 }
 
+/// The text rows of the composer: under the rule, from column 4, ending 3
+/// columns before the send icon.
+fn text_area(composer: Rect) -> Rect {
+    Rect::new(
+        composer.x + 4,
+        composer.y + 1,
+        composer.width.saturating_sub(8),
+        composer.height.saturating_sub(1),
+    )
+}
+
 fn composer_inner(state: &State, columns: u16, rows: u16) -> Rect {
     let composer = lott_tui::regions(state, Rect::new(0, 0, columns, rows)).composer;
-    Rect::new(
-        composer.x + 1,
-        composer.y + 1,
-        composer.width.saturating_sub(2),
-        composer.height.saturating_sub(2),
-    )
+    text_area(composer)
 }
 
 fn type_numbered_lines(state: &mut State, count: usize) {
@@ -181,7 +182,7 @@ fn long_line_wraps_after_the_last_whitespace_that_fits() {
         .map(|row| row.trim_end().to_owned())
         .collect();
 
-    assert_eq!(shown, ["alpha beta gamma delta epsilon zeta", "theta"]);
+    assert_eq!(shown, ["alpha beta gamma delta epsilon", "zeta theta"]);
     assert_eq!(state.draft(), "alpha beta gamma delta epsilon zeta theta");
 }
 
@@ -202,7 +203,7 @@ fn word_wider_than_the_text_width_breaks_at_the_text_width() {
         .map(|row| row.trim_end().to_owned())
         .collect();
 
-    assert_eq!(shown, ["x".repeat(40), "x".repeat(5)]);
+    assert_eq!(shown, ["x".repeat(34), "x".repeat(11)]);
     assert_eq!(state.draft(), text);
 }
 
@@ -284,10 +285,10 @@ fn connected_empty_composer_shows_agent_name_as_dim_placeholder() {
     let inner = composer_inner(&state, 40, 24);
     let shown = composer_rows(&state, &terminal);
 
-    assert_eq!(shown[0].trim_end(), "Ask Fake Agent");
+    assert_eq!(shown[0].trim_end(), "Message Fake Agent");
     assert_eq!(state.draft(), "");
     let buffer = terminal.backend().buffer();
-    for x in inner.x..inner.x + "Ask Fake Agent".len() as u16 {
+    for x in inner.x..inner.x + "Message Fake Agent".len() as u16 {
         assert!(
             buffer[(x, inner.y)].modifier.contains(Modifier::DIM),
             "expected dim placeholder cell at column {x}"
@@ -305,7 +306,7 @@ fn typing_the_first_character_replaces_the_placeholder() {
     let before = screen_of(&state, 40, 24);
     assert_eq!(
         composer_rows(&state, &before)[0].trim_end(),
-        "Ask Fake Agent"
+        "Message Fake Agent"
     );
 
     apply(&mut state, typed("h"));
@@ -315,7 +316,7 @@ fn typing_the_first_character_replaces_the_placeholder() {
     let shown = composer_rows(&state, &terminal);
 
     assert_eq!(shown[0].trim_end(), "h");
-    assert!(!shown[0].contains("Ask Fake Agent"));
+    assert!(!shown[0].contains("Message Fake Agent"));
     assert!(
         !terminal.backend().buffer()[(inner.x, inner.y)]
             .modifier
@@ -327,7 +328,6 @@ fn typing_the_first_character_replaces_the_placeholder() {
 #[test]
 fn connection_states_show_their_reason_as_dim_placeholder() {
     let cases = [
-        (vec![], "Connecting"),
         (
             vec![
                 Event::Agent(AgentEvent::Connected {
@@ -444,7 +444,7 @@ fn a_suggestion_shows_only_its_first_line_cut_to_the_width() {
     let terminal = screen_of(&state, 42, 12);
     assert_eq!(
         composer_rows(&state, &terminal)[0],
-        "Run all the tests of the whole workspac…"
+        "Run all the tests of the whole wo…"
     );
 }
 
@@ -476,7 +476,7 @@ fn the_footer_shows_the_message_of_the_last_action() {
         .map(|x| buffer[(x, 11)].symbol().to_owned())
         .collect();
     assert!(
-        footer.starts_with("No pasted text at the cursor"),
+        footer.starts_with(" No pasted text at the cursor"),
         "{footer:?}"
     );
 }
@@ -569,8 +569,13 @@ fn the_mode_label_shows_without_colours() {
     let top: String = (0..40)
         .map(|x| buffer[(x, composer.y)].symbol().to_owned())
         .collect();
-    assert_eq!(top.replace(['─', '┌', '┐'], "").trim(), "Plan");
-    // No colour: the border has the default style.
+    // The mode name shows in the footer, and not on the rule.
+    assert_eq!(top.replace('─', "").trim(), "");
+    let footer: String = (0..40)
+        .map(|x| buffer[(x, 11)].symbol().to_owned())
+        .collect();
+    assert!(footer.trim_end().ends_with("Plan"), "{footer:?}");
+    // No colour: the rule has the default style.
     assert_eq!(
         buffer[(composer.x, composer.y)].fg,
         ratatui::style::Color::Reset

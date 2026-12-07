@@ -733,9 +733,10 @@ fn each_overlay_draws_on_80_by_24_and_on_40_by_10() {
                 "{title} at {columns}"
             );
             // The rows keep the last column empty, as the text column rule says.
+            // The rule above the composer is not a text row.
             let last: Vec<String> = rows[1..rows.len() - 1]
                 .iter()
-                .filter(|row| !row.starts_with(['┌', '│', '└']))
+                .filter(|row| !row.starts_with(['┌', '│', '└', '─']))
                 .map(|row| row.chars().last().unwrap().to_string())
                 .collect();
             assert!(

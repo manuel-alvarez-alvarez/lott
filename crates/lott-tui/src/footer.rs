@@ -2,11 +2,11 @@
 //! session on screen on the right.
 
 use lott_core::composer;
-use lott_core::model::{Activity, Session, token_count};
+use lott_core::model::{Activity, MessageKind, Session, token_count};
 use lott_core::safety::{DisplayOptions, display_width, truncate_to_width_ellipsis};
 use lott_core::settings::footer_names;
 use lott_core::theme::Role;
-use lott_core::{Connection, Context, State};
+use lott_core::{Connection, Context, Hint, State};
 use ratatui::text::{Line, Span};
 
 use crate::QUIT_HINT;
@@ -43,34 +43,50 @@ struct Item {
     role: Option<Role>,
 }
 
-/// The footer of `state` as one line of `width` columns.
+/// The columns between two hints.
+const HINT_GAP: &str = "  ";
+
+/// The footer of `state` as one line of `width` columns. Column 0 and the
+/// last column stay empty.
 pub fn line(state: &State, width: u16) -> Line<'static> {
-    let width = usize::from(width);
+    let width = usize::from(width).saturating_sub(2);
     let options = if state.settings().ui.ascii {
         DisplayOptions::ascii()
     } else {
         DisplayOptions::unicode()
     };
     let mut items = items(state, options);
-    let (left, left_is_message) = match state.footer_message() {
-        _ if state.quit_hint() => (hint_parts(state), false),
+    let (mut hints, mut message) = match state.footer_message() {
+        _ if state.quit_hint() => (hint_parts(state), None),
         Some(message) => (
-            vec![lott_core::safety::ascii_form(
+            Vec::new(),
+            Some(lott_core::safety::ascii_form(
                 message,
                 state.settings().ui.ascii,
-            )],
-            true,
+            )),
         ),
-        None => (hint_parts(state), false),
+        None => (hint_parts(state), None),
     };
-    let mut left = left;
-    let fits = |left: &[String], items: &[Item]| {
-        let left_width = joined_width(left.iter().map(String::as_str));
-        let right = joined_width(items.iter().map(|item| item.text.as_str()));
-        left_width + right + if left_width > 0 && right > 0 { GAP } else { 0 } <= width
+    // The ASCII separator has the same width.
+    let separator = if state.settings().ui.ascii {
+        " - "
+    } else {
+        SEPARATOR
+    };
+    let items_width = |items: &[Item]| {
+        let texts: Vec<usize> = items.iter().map(|item| display_width(&item.text)).collect();
+        texts.iter().sum::<usize>() + separator.len() * texts.len().saturating_sub(1)
+    };
+    let left_width = |hints: &[Hint], message: &Option<String>| match message {
+        Some(message) => display_width(message),
+        None => hints_width(hints),
+    };
+    let fits = |hints: &[Hint], message: &Option<String>, items: &[Item]| {
+        let (left, right) = (left_width(hints, message), items_width(items));
+        left + right + if left > 0 && right > 0 { GAP } else { 0 } <= width
     };
     // Items leave from the end. The mode stays.
-    while !fits(&left, &items) {
+    while !fits(&hints, &message, &items) {
         match items.iter().rposition(|item| !item.is_mode) {
             Some(index) => {
                 items.remove(index);
@@ -78,54 +94,51 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
             None => break,
         }
     }
-    if left_is_message {
-        let right = joined_width(items.iter().map(|item| item.text.as_str()));
+    if let Some(text) = message.as_mut() {
+        let right = items_width(&items);
         let room = width.saturating_sub(right + if right > 0 { GAP } else { 0 });
-        if display_width(&left[0]) > room {
-            left[0] = truncate_to_width_ellipsis(&left[0], room, options);
+        if display_width(text) > room {
+            *text = truncate_to_width_ellipsis(text, room, options);
         }
     } else {
-        while !fits(&left, &items) && !left.is_empty() {
-            left.pop();
+        // Hint parts leave from the end.
+        while !fits(&hints, &message, &items) && !hints.is_empty() {
+            hints.pop();
         }
     }
     // The mode alone does not fit.
-    if !fits(&left, &items)
+    if !fits(&hints, &message, &items)
         && let Some(item) = items.first_mut()
     {
         item.text = truncate_to_width_ellipsis(&item.text, width, options);
-        left.clear();
+        hints.clear();
     }
 
-    // The ASCII separator has the same width.
-    let separator = if state.settings().ui.ascii {
-        " - "
-    } else {
-        SEPARATOR
-    };
-    let left_text = left.join(separator);
-    let right_width = joined_width(items.iter().map(|item| item.text.as_str()));
-    let pad = width.saturating_sub(display_width(&left_text) + right_width);
     let pal = Palette::of(state);
-    // The hints have less weight than a message.
-    let left_style = if left_is_message {
-        pal.text(Role::Text)
-    } else {
-        pal.dim()
-    };
-    let mut spans = vec![
-        Span::styled(left_text, left_style),
-        Span::raw(" ".repeat(pad)),
-    ];
+    let mut spans = vec![Span::raw(" ")];
+    let used = left_width(&hints, &message) + items_width(&items);
+    match &message {
+        Some(text) => spans.push(Span::styled(text.clone(), pal.text(Role::Text))),
+        None => {
+            for (index, hint) in hints.iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::raw(HINT_GAP));
+                }
+                spans.push(Span::styled(hint.key.clone(), pal.text(Role::User)));
+                spans.push(Span::styled(format!(" {}", hint.verb), pal.dim()));
+            }
+        }
+    }
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw(separator));
+            spans.push(Span::styled(separator, pal.dim()));
         }
         let mut style = match (item.level, item.role) {
             (Level::Warning, _) => pal.text(Role::Warning),
             (Level::Error, _) => pal.text(Role::Error),
             (Level::Normal, Some(role)) => pal.text(role),
-            (Level::Normal, None) => pal.text(Role::Text),
+            (Level::Normal, None) => pal.dim(),
         };
         if item.dim {
             style = style.patch(pal.dim());
@@ -135,27 +148,38 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-fn joined_width<'a>(parts: impl Iterator<Item = &'a str>) -> usize {
-    let (count, sum) = parts.fold((0, 0), |(count, sum), part| {
-        (count + 1, sum + display_width(part))
-    });
-    sum + SEPARATOR.chars().count() * usize::max(count, 1).saturating_sub(1)
+/// The columns of `hints` with two spaces between two hints.
+fn hints_width(hints: &[Hint]) -> usize {
+    hints
+        .iter()
+        .map(|hint| display_width(&hint.key) + 1 + display_width(&hint.verb))
+        .sum::<usize>()
+        + HINT_GAP.len() * hints.len().saturating_sub(1)
 }
 
-/// The key of `id` for a hint: the last key of its list.
-fn key(state: &State, context: Context, id: &str) -> Option<String> {
-    state
-        .keymap()
-        .keys(context, id)
-        .last()
-        .map(lott_core::Key::hint_label)
+/// The hint of the action `id` with `verb`, from the key map.
+fn hint(state: &State, context: Context, id: &str, verb: &str) -> Option<Hint> {
+    state.keymap().hint(context, id, verb, |_| false)
 }
 
-/// The parts of the hints of the first row of the hint table that is true.
-fn hint_parts(state: &State) -> Vec<String> {
+/// A hint of a character that is not a key of the key map.
+fn character(key: &str, verb: &str) -> Hint {
+    Hint {
+        key: key.to_owned(),
+        verb: verb.to_owned(),
+    }
+}
+
+/// The hints of the first row of the hint table that is true.
+fn hint_parts(state: &State) -> Vec<Hint> {
     if state.quit_hint() {
-        return key(state, Context::Global, "app.cancel_or_quit")
-            .map(|key| QUIT_HINT.replacen("Ctrl+C", &key, 1))
+        return state
+            .keymap()
+            .hint_key(Context::Global, "app.cancel_or_quit", |_| false)
+            .map(|key| Hint {
+                key: key.hint_label(),
+                verb: QUIT_HINT.replacen("Ctrl+C ", "", 1),
+            })
             .into_iter()
             .collect();
     }
@@ -163,23 +187,53 @@ fn hint_parts(state: &State) -> Vec<String> {
     if state.views().overlay().is_some() || state.views().dialog().is_some() {
         return Vec::new();
     }
+    if state.child_view_row().is_some() {
+        return Vec::new();
+    }
+    // The popup of the slash list or of the mentions gives no hints.
+    if state.slash_list().is_some() || state.mention_list().is_some() {
+        return Vec::new();
+    }
     let busy = state
         .visible()
         .is_some_and(|session| session.activity() != Activity::Idle);
-    let parts: Vec<Option<String>> = if busy {
+    let submit = |verb| hint(state, Context::Composer, "prompt.submit", verb);
+    let parts: Vec<Option<Hint>> = if busy {
         vec![
-            key(state, Context::Composer, "prompt.submit").map(|key| format!("{key} queue")),
+            submit("queue"),
             state.send_now_hint(),
+            hint(state, Context::Global, "app.interrupt", "interrupt"),
         ]
     } else if !state.composer().is_empty() {
         vec![
-            key(state, Context::Composer, "prompt.submit").map(|key| format!("{key} send")),
-            key(state, Context::Composer, "prompt.newline").map(|key| format!("{key} new line")),
+            submit("send"),
+            hint(state, Context::Composer, "prompt.newline", "new line"),
+        ]
+    } else if let Some(session) = state.on_screen().filter(|s| !s.timeline.items().is_empty()) {
+        let thought = session.timeline.items().iter().any(|item| {
+            matches!(item, lott_core::model::Item::Message(message) if message.kind == MessageKind::Thought)
+        });
+        vec![
+            submit("send"),
+            hint(state, Context::Global, "transcript.view", "select"),
+            thought
+                .then(|| {
+                    hint(
+                        state,
+                        Context::Global,
+                        "transcript.thoughts_toggle",
+                        "thoughts",
+                    )
+                })
+                .flatten(),
+            Some(character("?", "keys")),
         ]
     } else {
-        ["? help", "/ commands", "@ files"]
-            .map(|part| Some(part.to_owned()))
-            .to_vec()
+        vec![
+            submit("send"),
+            Some(character("?", "keys")),
+            Some(character("/", "commands")),
+        ]
     };
     parts.into_iter().flatten().collect()
 }
@@ -261,8 +315,9 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
                 "session" => session
                     .and_then(|session| session.title.as_deref())
                     .map(|title| cut(title, NAME_WIDTH)),
-                // Only the adapter of ACP v1 exists.
-                "protocol" => connected.map(|_| "ACP v1".to_owned()),
+                "protocol" => connected
+                    .and(state.protocol_version())
+                    .map(|version| format!("ACP v{version}")),
                 _ => None,
             }?;
             Some(Item {

@@ -13,7 +13,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 fn rows(state: &State, columns: u16) -> Vec<String> {
-    let mut terminal = Terminal::new(TestBackend::new(columns, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(columns, 24)).unwrap();
     terminal
         .draw(|frame| lott_tui::view(state, frame))
         .expect("the screen draws");
@@ -117,6 +117,17 @@ fn report(state: &mut State, id: &str, reported: ReportedState) {
     );
 }
 
+fn handshake(state: &mut State, protocol: u8) {
+    state.update(Event::Agent(AgentEvent::Handshake(
+        lott_core::HandshakeInfo {
+            protocol,
+            name: None,
+            title: None,
+            version: None,
+        },
+    )));
+}
+
 fn type_text(state: &mut State, text: &str) {
     for c in text.chars() {
         state.update(Event::Key(Key::plain(lott_core::KeyCode::Char(c))));
@@ -149,7 +160,7 @@ const ALL: [&str; 7] = [
     "sessions",
 ];
 
-const HINTS: &str = "? help · / commands · @ files";
+const HINTS: &str = " Enter send  ? keys  / commands";
 
 /// The last row ends with `text`, with no trailing spaces.
 fn ends_with(state: &State, columns: u16, text: &str) {
@@ -204,12 +215,16 @@ fn narrow_state() -> State {
 // Scenario: status-line > Footer row > Default footer
 #[test]
 fn the_default_footer_shows_the_hints_and_the_items() {
-    let state = plan_opus(&ALL);
+    // The default items: the agent name is not one of them.
+    let items = Settings::default().footer.items;
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let state = plan_opus(&items);
 
     let row = footer(&state, 100);
 
     assert!(row.starts_with(HINTS), "{row:?}");
-    assert!(row.ends_with("Fake Agent · Plan · Opus"), "{row:?}");
+    assert!(row.ends_with("Plan · Opus"), "{row:?}");
+    assert!(!row.contains("Fake Agent"), "{row:?}");
 }
 
 // Scenario: status-line > Footer row > Order from the setting
@@ -237,7 +252,8 @@ fn the_footer_still_shows_the_items_under_an_overlay() {
 // Scenario: status-line > Footer items > Directory and protocol
 #[test]
 fn the_cwd_and_protocol_items_show_the_directory_name_and_the_version() {
-    let state = plan_opus(&["cwd", "protocol"]);
+    let mut state = plan_opus(&["cwd", "protocol"]);
+    handshake(&mut state, 1);
 
     ends_with(&state, 100, "app · ACP v1");
 }
@@ -262,6 +278,7 @@ fn each_item_shows_its_content_and_is_absent_without_its_data() {
     assert_eq!(footer(&state, 160), HINTS);
 
     connect(&mut state);
+    handshake(&mut state, 1);
     ends_with(&state, 160, "Fake Agent · ACP v1");
 
     open(&mut state, "s1", "/work/app");
@@ -306,10 +323,16 @@ fn an_unknown_item_is_skipped_with_a_warning_note() {
     settings.footer.items = vec!["mode".into(), "weather".into()];
     state = State::new(settings, Vec::new());
     let screen = rows(&state, 100).join("\n");
+    // The mark is in column 1 and the text starts in column 4.
+    let row = rows(&state, 100)
+        .into_iter()
+        .find(|row| row.contains("footer.items: unknown item weather"))
+        .expect("the first screen shows the note");
     assert!(
-        screen.contains("Warning: footer.items: unknown item weather"),
-        "{screen}"
+        row.starts_with(" !  footer.items: unknown item weather"),
+        "{row:?}"
     );
+    assert!(!screen.contains("Warning:"), "{screen}");
 }
 
 // Scenario: status-line > Item names that are not valid > Name two times
@@ -593,10 +616,13 @@ fn items_leave_from_the_end_at_80_columns() {
     let row = footer(&state, 80);
 
     assert!(
-        row.ends_with("Fake Agent · Plan · Opus · high · ctx 25% · $0.42"),
+        row.ends_with("Fake Agent · Plan · Opus · high · ctx 25%"),
         "{row:?}"
     );
-    assert!(!row.contains("2 sessions"), "{row:?}");
+    assert!(
+        !row.contains("$0.42") && !row.contains("2 sessions"),
+        "{row:?}"
+    );
 }
 
 // Scenario: status-line > Narrow screen > Mode stays at 40 columns
@@ -604,7 +630,7 @@ fn items_leave_from_the_end_at_80_columns() {
 fn the_mode_stays_at_40_columns() {
     let state = narrow_state();
 
-    assert_eq!(footer(&state, 40), format!("{HINTS}       Plan"));
+    assert_eq!(footer(&state, 40), format!("{HINTS}    Plan"));
 }
 
 // Scenario: status-line > Narrow screen > Hints leave for a long mode name
@@ -626,7 +652,7 @@ fn hints_leave_for_a_long_mode_name() {
 
     assert_eq!(
         footer(&state, 40),
-        "? help · / commands   Bypass permissions"
+        " Enter send  ? keys  Bypass permissions"
     );
 }
 
@@ -644,7 +670,7 @@ fn a_long_message_is_cut_and_the_mode_stays() {
 
     assert_eq!(
         footer(&state, 40),
-        "The agent does not let you stop t…  Plan"
+        " The agent does not let you stop…  Plan"
     );
 }
 
@@ -657,7 +683,7 @@ fn a_busy_session_shows_the_queue_and_send_now_hints() {
 
     assert_eq!(
         footer(&state, 100),
-        "Enter queue · Ctrl+X: interrupt and send"
+        " Enter queue  Ctrl+X interrupt and send  Esc interrupt"
     );
 }
 
@@ -668,7 +694,7 @@ fn a_draft_with_text_shows_the_send_and_new_line_hints() {
     open(&mut state, "s1", "/work/app");
     type_text(&mut state, "fix");
 
-    assert_eq!(footer(&state, 100), "Enter send · Ctrl+J new line");
+    assert_eq!(footer(&state, 100), " Enter send  Ctrl+J new line");
 }
 
 // Scenario: status-line > Hints > No session
@@ -688,12 +714,12 @@ fn the_hint_table_picks_the_first_true_row() {
     assert_eq!(footer(&state, 100), HINTS);
     // The draft is not empty.
     type_text(&mut state, "fix");
-    assert_eq!(footer(&state, 100), "Enter send · Ctrl+J new line");
+    assert_eq!(footer(&state, 100), " Enter send  Ctrl+J new line");
     // Busy comes before the draft.
     report(&mut state, "s1", ReportedState::Running);
     assert_eq!(
         footer(&state, 100),
-        "Enter queue · Ctrl+X: interrupt and send"
+        " Enter queue  Ctrl+X interrupt and send  Esc interrupt"
     );
     // An overlay comes before busy and gives no hints yet.
     state.update(Event::Run(
@@ -703,7 +729,7 @@ fn the_hint_table_picks_the_first_true_row() {
     // The first `Ctrl+C` comes before all rows.
     let mut state = state_with(&[]);
     state.update(Event::Key(Key::ctrl('c')));
-    assert_eq!(footer(&state, 100), "Ctrl+C again to quit");
+    assert_eq!(footer(&state, 100), " Ctrl+C again to quit");
 }
 
 fn keyed_state(entries: &[(&str, &str)]) -> State {
@@ -729,12 +755,12 @@ fn keyed_state(entries: &[(&str, &str)]) -> State {
     state
 }
 
-// Requirement: status-line > Keys in the hints (the footer text before the Main screen task)
+// Scenario: status-line > Keys in the hints > Changed key
 #[test]
 fn a_changed_key_shows_in_the_hint() {
     let state = keyed_state(&[("composer", "prompt.newline=alt+n")]);
 
-    assert_eq!(footer(&state, 100), "Enter send · Alt+N new line");
+    assert_eq!(footer(&state, 100), " Enter send  Alt+N new line");
 }
 
 // Scenario: status-line > Keys in the hints > Action with no key
@@ -742,7 +768,7 @@ fn a_changed_key_shows_in_the_hint() {
 fn an_action_with_no_key_shows_no_hint() {
     let state = keyed_state(&[("composer", "prompt.newline=")]);
 
-    assert_eq!(footer(&state, 100), "Enter send");
+    assert_eq!(footer(&state, 100), " Enter send");
 }
 
 // Scenario: status-line > Keys in the hints > Last key of the list
@@ -776,7 +802,7 @@ fn key_names_have_an_upper_case_first_letter_in_each_part() {
     }
 }
 
-// Requirement: status-line > Key names in the hints (the status row before the Main screen task)
+// Scenario: status-line > Key names in the hints > Key in the status row
 #[test]
 fn the_status_row_names_the_last_key_of_the_interrupt() {
     let mut settings = Settings::default();
@@ -794,7 +820,13 @@ fn the_status_row_names_the_last_key_of_the_interrupt() {
 
     let screen = rows(&state, 80);
     assert!(
-        screen.iter().any(|row| row.contains("Ctrl+G to interrupt")),
+        screen.last().unwrap().contains("Ctrl+G interrupt"),
+        "{screen:#?}"
+    );
+    assert!(
+        screen[..screen.len() - 1]
+            .iter()
+            .all(|row| !row.contains("Ctrl+G")),
         "{screen:#?}"
     );
 }
@@ -831,10 +863,10 @@ fn a_message_goes_after_five_seconds() {
     let start = Instant::now();
     state.update_at(Event::Tick, start);
     state.set_footer_message("No session waits for you");
-    assert_eq!(footer(&state, 100), "No session waits for you");
+    assert_eq!(footer(&state, 100), " No session waits for you");
 
     state.update_at(Event::Tick, start + Duration::from_secs(4));
-    assert_eq!(footer(&state, 100), "No session waits for you");
+    assert_eq!(footer(&state, 100), " No session waits for you");
     state.update_at(Event::Tick, start + Duration::from_secs(5));
 
     assert_eq!(footer(&state, 100), HINTS);
@@ -865,7 +897,7 @@ fn a_new_message_replaces_the_old_one_and_restarts_the_time() {
 
     state.update_at(Event::Tick, start + Duration::from_secs(8));
 
-    assert_eq!(footer(&state, 100), "Highest thought level");
+    assert_eq!(footer(&state, 100), " Highest thought level");
     state.update_at(Event::Tick, start + Duration::from_secs(9));
     assert_eq!(footer(&state, 100), HINTS);
 }
@@ -877,7 +909,7 @@ fn a_message_with_a_line_break_shows_on_one_row() {
 
     state.set_footer_message("Error -32603: boom\nsee the log");
 
-    assert_eq!(footer(&state, 100), "Error -32603: boom see the log");
+    assert_eq!(footer(&state, 100), " Error -32603: boom see the log");
 }
 
 // Scenario: status-line > Session on screen > No session

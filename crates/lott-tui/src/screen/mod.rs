@@ -14,10 +14,9 @@ use lott_core::safety::{
 use lott_core::session_list;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
-    AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
-    HistorySearchView, InlineStyle, LoginConfirmLineKind, LoginView, MentionList, Note, NoteLevel,
-    PaletteView, QueueView, SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow,
-    ValuePickerView,
+    AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView, HistorySearchView,
+    InlineStyle, LoginConfirmLineKind, LoginView, MentionList, NoteLevel, PaletteView, QueueView,
+    SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow, ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -27,9 +26,10 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::time::{Instant, SystemTime};
 
 use crate::footer;
-use crate::layout::{LiveArea, Regions};
+use crate::layout::{LiveArea, LiveKind, Regions};
 use crate::palette::Palette;
 use crate::transcript::{draw_transcript, styled_lines};
+use lott_core::icons::Icon;
 use lott_core::theme::Role;
 
 mod dialogs;
@@ -57,11 +57,11 @@ pub fn regions(state: &State, area: Rect) -> Regions {
 
 /// The regions for the rows of `live` that fit.
 fn layout(state: &State, live: &LiveArea, area: Rect) -> Regions {
-    // The row of a child view replaces the whole composer box.
+    // The row of a child view replaces the text rows of the composer.
     let region = if state.child_view_row().is_some() {
-        1
+        2
     } else {
-        text_rows(state, area).saturating_add(2)
+        text_rows(state, area).saturating_add(1)
     };
     let probe = Regions::with_composer(area, region, 0);
     let room = Regions::live_room(probe.transcript.height);
@@ -120,32 +120,19 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
         Some(session) if session.is_loading() => {
             frame.render_widget(Paragraph::new("Loading session"), regions.transcript);
         }
-        Some(session) if !session.is_starting() => {
+        // A child view shows its own timeline, also when it is empty.
+        Some(session)
+            if !session.is_starting()
+                && (session.parent.is_some() || !session.timeline.items().is_empty()) =>
+        {
             draw_transcript(state, transcript_area, frame, now);
         }
         _ => {
-            frame.render_widget(
-                Paragraph::new(start_view(state)).wrap(Wrap { trim: false }),
-                transcript_area,
-            );
+            let lines = first_screen(state, transcript_area);
+            frame.render_widget(Text::from(lines), transcript_area);
         }
     }
-    let live_width = usize::from(regions.live.width);
-    let live_options = display_options(state);
-    let mut plan_lines: Vec<Option<Line>> = styled_lines(state, live.plan_styled.clone())
-        .into_iter()
-        .map(Some)
-        .collect();
-    let rows: Vec<Line> = live
-        .fit_rows(room)
-        .into_iter()
-        .map(|(row, plan)| {
-            plan.and_then(|index| plan_lines.get_mut(index).and_then(Option::take))
-                .unwrap_or_else(|| {
-                    Line::from(truncate_to_width_ellipsis(row, live_width, live_options))
-                })
-        })
-        .collect();
+    let rows = live_lines(state, &live, room, regions.live.width);
     frame.render_widget(Text::from(rows), regions.live);
 
     if state.permission_aside() {
@@ -155,7 +142,7 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
             draw_composer_note(state, draw.composer_note, regions, frame);
         }
     } else if let Some(row) = state.child_view_row() {
-        draw_child_row(state, &row, regions.composer, frame);
+        draw_rule_and_row(state, &row, regions.composer, frame);
     } else {
         draw_composer(state, regions.composer, frame);
     }
@@ -234,46 +221,6 @@ pub(crate) fn bordered(state: &State) -> Block<'static> {
         Block::bordered().border_set(ASCII_BORDER)
     } else {
         Block::bordered()
-    }
-}
-
-/// Draw `lines`, with the selected one reversed, so that the selection shows.
-fn draw_rows(
-    pal: &Palette,
-    lines: Vec<Line<'static>>,
-    selected: usize,
-    area: Rect,
-    frame: &mut Frame,
-) {
-    let room = usize::from(area.height);
-    let total = lines.len();
-    let top = (selected + 1).saturating_sub(room);
-    crate::hits::set_list(crate::hits::ListHit {
-        area,
-        top,
-        selected,
-        len: lines.len(),
-        headings: Vec::new(),
-    });
-    let shown: Vec<Line> = lines
-        .into_iter()
-        .enumerate()
-        .skip(top)
-        .take(room)
-        .map(|(index, line)| {
-            let line = if index == selected {
-                line.style(pal.selected())
-            } else {
-                line
-            };
-            mark_row(pal, line, index == selected)
-        })
-        .collect();
-    frame.render_widget(Text::from(shown), area);
-    // The cursor of the terminal is on the first cell of the selected row.
-    if selected >= top && selected - top < room && selected < total {
-        let y = area.y + u16::try_from(selected - top).unwrap_or(0);
-        frame.set_cursor_position(Position::new(area.x, y));
     }
 }
 

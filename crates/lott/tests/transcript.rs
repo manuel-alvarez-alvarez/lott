@@ -201,7 +201,7 @@ fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary(version: V
     );
     // Typing reaches the composer directly, proving no dialog opened.
     terminal.press(b"ok");
-    wait_for_text(&terminal, "│ok");
+    wait_for_text(&terminal, " »  ok");
     terminal.press(b"\x7f\x7f");
 
     // D6: the v1 `initialize` advertises `session.notices` and

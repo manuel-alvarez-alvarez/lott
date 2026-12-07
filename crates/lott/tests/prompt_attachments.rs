@@ -107,7 +107,7 @@ fn mention_popup_embeds_file_and_records_history_on_submit(version: Version) {
 
     let mut terminal = fixture.lott();
     terminal.wait_until("session ready", |t| {
-        t.screen().contents().contains("Ask fake")
+        t.screen().contents().contains("Message fake")
     });
 
     // Trigger mention popup, wait for `notes.md` to show, accept with Enter, then submit.
@@ -175,7 +175,7 @@ fn dropped_png_file_attaches_image_chip_and_sends_base64_block(version: Version)
 
     let mut terminal = fixture.lott();
     terminal.wait_until("session ready", |t| {
-        t.screen().contents().contains("Ask fake")
+        t.screen().contents().contains("Message fake")
     });
 
     // Send bracketed paste with the absolute path of the PNG file.

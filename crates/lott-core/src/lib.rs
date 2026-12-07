@@ -596,6 +596,28 @@ struct SlashState {
     dismissed: bool,
 }
 
+/// A row of the queue in the live area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveRow {
+    pub kind: LiveRowKind,
+    /// The text of the row.
+    pub text: String,
+    /// The fact at the right edge of the row.
+    pub fact: Option<String>,
+}
+
+/// The kind of a row of the queue in the live area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveRowKind {
+    /// A prompt that waits for the agent to take it.
+    Sending,
+    /// The row `Queue paused`.
+    Paused,
+    Queued,
+    /// The row `+<N> more`.
+    More,
+}
+
 /// The status row of a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusRow {
@@ -1656,6 +1678,11 @@ impl State {
     /// The home directory of the user, shown as `~` in the session list.
     pub fn set_home(&mut self, home: Option<PathBuf>) {
         self.home = home;
+    }
+
+    /// The home directory of the user, if it is known.
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
     }
 
     /// The working directory of this run.
@@ -3460,8 +3487,10 @@ impl State {
         (!parts.is_empty()).then(|| format!("Background: {}", parts.join(", ")))
     }
 
-    /// The rows of the queue in the live area of the visible session.
-    pub fn queue_rows(&self) -> Vec<String> {
+    /// The rows of the queue in the live area of the visible session: the
+    /// sending row, the row `Queue paused`, one row for each of the first 3
+    /// queued prompts, and `+<N> more`.
+    pub fn queue_rows(&self) -> Vec<LiveRow> {
         if self.in_child_view() {
             return Vec::new();
         }
@@ -3470,51 +3499,77 @@ impl State {
         };
         let mut rows = Vec::new();
         if let Some(sending) = session.sending_content() {
-            rows.push(format!("Sending: {}", turn::prompt_preview(sending)));
+            rows.push(LiveRow {
+                kind: LiveRowKind::Sending,
+                text: turn::prompt_preview(sending),
+                fact: Some("sending".to_owned()),
+            });
         }
         if session.queue_paused && !session.queue.is_empty() {
-            let text = match self
+            let fact = self
                 .keymap
-                .keys(Context::Composer, "prompt.send_now")
-                .last()
-            {
-                Some(key) => {
-                    let dot = if self.settings.ui.ascii { "-" } else { "·" };
-                    format!("Queue paused {dot} {} to send", key.label())
-                }
-                None => "Queue paused".to_owned(),
-            };
-            rows.push(text);
+                .hint(Context::Composer, "prompt.send_now", "send", |_| false)
+                .map(|hint| hint.to_string());
+            rows.push(LiveRow {
+                kind: LiveRowKind::Paused,
+                text: "Queue paused".to_owned(),
+                fact,
+            });
         }
+        let last = session.queue.len().min(3).saturating_sub(1);
+        let edit = self
+            .keymap
+            .hint(Context::Composer, "queue.pull_last", "edit", |_| false);
         for (index, prompt) in session.queue.iter().take(3).enumerate() {
-            rows.push(format!(
-                "Queued {}: {}",
-                index + 1,
-                turn::prompt_preview(prompt)
-            ));
+            let fact = match &edit {
+                // The last queued prompt is the one that `queue.pull_last` takes.
+                Some(hint) if index == last && session.queue.len() <= 3 => {
+                    format!("queued {} {hint}", self.dot())
+                }
+                _ => "queued".to_owned(),
+            };
+            rows.push(LiveRow {
+                kind: LiveRowKind::Queued,
+                text: turn::prompt_preview(prompt),
+                fact: Some(fact),
+            });
         }
         if session.queue.len() > 3 {
-            rows.push(format!("+{} more", session.queue.len() - 3));
+            rows.push(LiveRow {
+                kind: LiveRowKind::More,
+                text: format!("+{} more", session.queue.len() - 3),
+                fact: None,
+            });
         }
         rows
     }
 
+    /// The middle dot of a fact: `·`, ASCII `-`.
+    fn dot(&self) -> &'static str {
+        if self.settings.ui.ascii { "-" } else { "·" }
+    }
+
     /// The footer hint of `prompt.send_now` while the visible session is busy.
-    pub fn send_now_hint(&self) -> Option<String> {
+    pub fn send_now_hint(&self) -> Option<Hint> {
         let session = self.visible().filter(|session| !session.is_starting())?;
         if session.activity() == Activity::Idle {
             return None;
         }
-        let key = self
-            .keymap
-            .keys(Context::Composer, "prompt.send_now")
-            .last()?;
-        let effect = if self.abilities.steering {
+        let effect = if self.protocol_version() == Some(2) {
+            "send now"
+        } else if self.abilities.steering {
             "steer"
         } else {
             "interrupt and send"
         };
-        Some(format!("{}: {effect}", key.label()))
+        self.keymap
+            .hint(Context::Composer, "prompt.send_now", effect, |_| false)
+    }
+
+    /// The protocol version that the handshake selected. `None`: no
+    /// handshake yet.
+    pub fn protocol_version(&self) -> Option<u8> {
+        self.handshake.as_ref().map(|handshake| handshake.protocol)
     }
 
     /// The rows of the queue overlay for the current filter.
@@ -3684,16 +3739,7 @@ impl State {
                         (ReportedState::Other(name), _) => format!(" ({})", safe_text(name)),
                         _ => String::new(),
                     };
-                    let mut text = format!("Working{name} {elapsed}");
-                    if let Some(key) = self
-                        .keymap
-                        .keys(Context::Global, "app.interrupt")
-                        .last()
-                        .filter(|_| session.parent.is_none())
-                    {
-                        let dot = if self.settings.ui.ascii { "-" } else { "·" };
-                        text.push_str(&format!(" {dot} {} to interrupt", key.label()));
-                    }
+                    let text = format!("Working{name} {elapsed}");
                     (true, text)
                 }
             }
@@ -3701,14 +3747,12 @@ impl State {
         Some(StatusRow { spinner, text })
     }
 
-    /// The labels of the top border of the composer, from the left: the mode
-    /// name, the vim mode label, then `stash`.
+    /// The labels of the rule of the composer, from the left: `shell` in
+    /// shell mode, the vim mode label, then `stash`.
     pub fn border_labels(&self) -> Vec<String> {
         let mut labels = Vec::new();
         if self.composer().shell_mode() {
             labels.push("shell".to_owned());
-        } else {
-            labels.extend(self.visible().and_then(composer::mode_label));
         }
         labels.extend(vim_keys::label(self));
         if self.composer().has_stash() {
@@ -4172,8 +4216,9 @@ impl State {
         self.say(message);
     }
 
+    /// The columns of the text of the composer: 4 before it and 4 after it.
     fn composer_text_width(&self) -> usize {
-        usize::from(self.screen.columns.saturating_sub(2)).max(1)
+        usize::from(self.screen.columns.saturating_sub(8)).max(1)
     }
 
     fn composer_visible_rows(&self) -> usize {
@@ -4476,16 +4521,20 @@ impl State {
                 .is_empty()
                 .then(|| SHELL_PLACEHOLDER.to_owned());
         }
-        self.composer().is_empty().then(|| match &self.connection {
+        if !self.composer().is_empty() {
+            return None;
+        }
+        match &self.connection {
             Connection::Connected { .. } if self.visible().is_some_and(|s| s.lost) => {
-                safety::ascii_form(LOST_PLACEHOLDER, self.settings.ui.ascii)
+                Some(safety::ascii_form(LOST_PLACEHOLDER, self.settings.ui.ascii))
             }
             Connection::Connected { .. } => self
                 .suggestion()
-                .unwrap_or_else(|| composer::placeholder(&self.connection)),
-            Connection::Connecting if self.package_start_text().is_some() => "Starting".to_owned(),
-            _ => composer::placeholder(&self.connection),
-        })
+                .or_else(|| Some(composer::placeholder(&self.connection))),
+            // The first screen shows the state of the connection.
+            Connection::Unselected | Connection::Connecting => None,
+            Connection::Failed(_) => Some(composer::placeholder(&self.connection)),
+        }
     }
 
     /// Take the draft passed to `prompt.submit`, if one is pending.
@@ -5802,30 +5851,32 @@ impl State {
         let text_rows = if self.composer().is_empty() {
             1
         } else {
-            let width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+            // The text of the draft has 8 columns less than the screen.
+            let width = usize::from(self.screen.columns.saturating_sub(8)).max(1);
             self.composer().layout(width).rows.len().clamp(1, limit)
         };
         let composer_box = u16::try_from(text_rows)
             .unwrap_or(u16::MAX)
-            .saturating_add(2)
+            .saturating_add(1)
             .min(total.saturating_sub(footer + 1));
-        // The row of a child view replaces the composer box.
+        // The row of a child view replaces the text rows of the composer.
         let composer_box = if self.in_child_view() {
-            1.min(total.saturating_sub(footer + 1))
+            2.min(total.saturating_sub(footer + 1))
         } else {
             composer_box
         };
         let left = total.saturating_sub(footer + composer_box);
         let room = left.saturating_sub(1).min(8);
 
-        let live_rows = if let Some(session) = self.visible() {
+        let live_rows = if self.visible().is_some() {
             let status = usize::from(self.status_row(self.clock()).is_some())
-                + usize::from(self.subagents_row().is_some());
+                + usize::from(self.subagents_row().is_some())
+                + usize::from(self.background_row().is_some());
             let mut plan: usize = self.plan_rows(self.screen.columns).len();
             let mut queue = if self.in_child_view() {
                 0
             } else {
-                session.queue.len()
+                self.queue_rows().len()
             };
             let room_usize = usize::from(room);
             if status + plan + queue > room_usize {

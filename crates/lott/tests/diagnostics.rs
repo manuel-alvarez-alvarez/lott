@@ -379,7 +379,7 @@ fn missing_log_directory_still_completes_handshake_and_shows_note(version: Versi
         agent.as_os_str(),
     ]);
 
-    wait_for_text(&terminal, "Connected: Fake Agent");
+    wait_for_text(&terminal, "Fake Agent");
     let expected_prefix = format!("Cannot write the log file {}:", bad_log.display());
     wait_for_text(&terminal, &expected_prefix);
     let screen = flowing_text(&terminal.screen());

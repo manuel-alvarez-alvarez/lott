@@ -415,7 +415,7 @@ fn send_prompt(terminal: &mut Terminal, ready: &str) {
     wait_for_output(terminal, ready);
     terminal.press(b"go");
     terminal.press(ENTER);
-    wait_for_text(terminal, "to interrupt");
+    wait_for_text(terminal, "Esc interrupt");
 }
 
 /// Run one turn of the title `title` to its end, and return what the
@@ -456,7 +456,7 @@ fn turn_output_when(
     send_prompt(&mut terminal, ready);
     let mark = terminal.mark();
     fixture.touch_go();
-    wait_for_text_gone(&terminal, "to interrupt");
+    wait_for_text_gone(&terminal, "Esc interrupt");
     let output = terminal.output_since(mark);
     quit(&mut terminal);
     output
@@ -647,7 +647,7 @@ fn an_interrupt_by_the_user_sends_nothing(version: Version) {
     send_prompt(&mut terminal, "Port race · lott");
     let mark = terminal.mark();
     terminal.press(ESCAPE);
-    wait_for_text_gone(&terminal, "to interrupt");
+    wait_for_text_gone(&terminal, "Esc interrupt");
     let output = terminal.output_since(mark);
     assert!(osc9_notifications(&output).is_empty(), "{output:?}");
     quit(&mut terminal);
@@ -1374,9 +1374,9 @@ fn a_click_moves_the_caret_only_with_the_on_setting(version: Version) {
         terminal.press(b"abc");
         wait_for_text(&terminal, "abc");
         let screen_rows = u16::from(terminal.screen().size().0);
-        // The composer text is the row above the bottom border. Its first cell is the column 2.
-        let row = screen_rows - 2;
-        terminal.press(format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m").as_bytes());
+        // The composer text is the row above the footer. Its first cell is the column 5.
+        let row = screen_rows - 1;
+        terminal.press(format!("\x1b[<0;6;{row}M\x1b[<0;6;{row}m").as_bytes());
         terminal.press(b"X");
         wait_for_text(&terminal, expected);
         terminal.press(b"\x03");
@@ -1527,7 +1527,7 @@ fn a_wrapped_link_has_the_same_id_on_each_row(version: Version) {
         config: "[ui]\nhyperlinks = \"on\"\n",
         ..Start::default()
     });
-    wait_for_text(&terminal, "end");
+    wait_for_text(&terminal, "word word");
     let output = terminal.output();
     let ids: Vec<&str> = output
         .split(LINK_OPEN)
@@ -1681,41 +1681,33 @@ fn a_click_with_the_wheel_setting_does_not_open_a_tool_call(version: Version) {
 /// The rows above the composer and the footer.
 fn transcript_rows(terminal: &Terminal) -> Vec<String> {
     let mut all = rows(terminal);
-    all.truncate(all.len() - 4);
+    all.truncate(all.len() - 3);
     all
 }
 
-/// The text of the rows inside the border of the composer.
+/// The text of the rows under the rule of the composer, from column 4 and
+/// with no send icon.
 fn composer_rows(terminal: &Terminal) -> Vec<String> {
     let all = rows(terminal);
-    let bottom = all.iter().rposition(|row| row.starts_with('└')).unwrap();
-    let top = all[..bottom]
+    let rule = all[..all.len() - 1]
         .iter()
-        .rposition(|row| row.starts_with('┌'))
-        .unwrap();
-    all[top + 1..bottom]
+        .rposition(|row| row.starts_with('─'))
+        .expect("the rule of the composer");
+    all[rule + 1..all.len() - 1]
         .iter()
         .map(|row| {
-            row.trim_start_matches('│')
-                .trim_end_matches('│')
-                .trim_end()
-                .to_owned()
+            let text: String = row.chars().skip(4).collect();
+            text.trim_end().trim_end_matches('⏎').trim_end().to_owned()
         })
         .collect()
 }
 
-/// The text of the composer line, without the border.
+/// The text of the first composer row, with no gutter.
 fn composer_text(terminal: &Terminal) -> String {
-    let all = rows(terminal);
-    let bottom = all
-        .iter()
-        .rposition(|row| row.starts_with('└'))
-        .expect("the composer border");
-    all[bottom - 1]
-        .trim_start_matches('│')
-        .trim_end_matches('│')
-        .trim_end()
-        .to_owned()
+    composer_rows(terminal)
+        .into_iter()
+        .next()
+        .expect("a composer row")
 }
 
 /// A script with a permission request for the visible session `s1`.
@@ -1831,7 +1823,7 @@ fn the_click_table_has_its_effects(version: Version) {
     terminal.press(b"abc");
     wait_for_text(&terminal, "abc");
     let row = row_of(&terminal, "abc");
-    click(&mut terminal, 2, row);
+    click(&mut terminal, 5, row);
     terminal.press(b"X");
     wait_for_text(&terminal, "aXbc");
     drop(terminal);

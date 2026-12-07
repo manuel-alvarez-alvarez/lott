@@ -1,75 +1,130 @@
 use super::*;
 
-/// Draw the row that replaces the composer in a child view.
-pub(super) fn draw_child_row(state: &State, row: &str, area: Rect, frame: &mut Frame) {
+/// The role of the rule, the user icon and the send icon of the composer.
+fn composer_role(state: &State) -> Role {
+    if state.composer().shell_mode() {
+        Role::Shell
+    } else if state.focus() == Focus::Composer {
+        Role::BorderFocus
+    } else {
+        Role::Border
+    }
+}
+
+/// Draw the rule of the composer on the row `area`: `── ` and the labels,
+/// then `─` up to the last column. With no label, the rule has only `─`.
+fn draw_composer_rule(state: &State, area: Rect, frame: &mut Frame) {
     let pal = Palette::of(state);
+    let style = pal.text(composer_role(state));
+    let labels = state.border_labels();
+    let line = if labels.is_empty() {
+        let dash = if state.settings().ui.ascii {
+            "-"
+        } else {
+            "─"
+        };
+        Line::styled(dash.repeat(usize::from(area.width)), style)
+    } else {
+        let ascii = state.settings().ui.ascii;
+        let dash = if ascii { "-" } else { "─" };
+        let separator = if ascii { " - " } else { " · " };
+        let text = format!("{dash}{dash} {} ", labels.join(separator));
+        let text =
+            truncate_to_width_ellipsis(&text, usize::from(area.width), display_options(state));
+        let rest = usize::from(area.width).saturating_sub(display_width(&text));
+        Line::from(vec![
+            Span::styled(text, style),
+            Span::styled(dash.repeat(rest), style),
+        ])
+    };
+    frame.render_widget(line, area);
+}
+
+/// Draw the user icon and the send icon on the row `row` of the composer.
+fn draw_composer_icons(state: &State, row: Rect, frame: &mut Frame) {
+    let style = Palette::of(state).text(composer_role(state));
+    let form = state.icon_form();
+    if row.width < 3 {
+        return;
+    }
+    let user = Rect::new(row.x + 1, row.y, 1, 1);
+    frame.render_widget(Line::styled(Icon::User.glyph(form), style), user);
+    let send = Rect::new(row.x + row.width - 2, row.y, 1, 1);
+    frame.render_widget(Line::styled(Icon::Send.glyph(form), style), send);
+}
+
+/// The columns of the text of the composer: from column 4, ending 3 columns
+/// before the send icon.
+const COMPOSER_MARGIN: u16 = 8;
+
+/// Draw the rule of the composer and one row under it, in place of the text
+/// rows, for a child view or a request that waits: the
+/// text and the fact at the right edge, dim.
+pub(super) fn draw_rule_and_row(
+    state: &State,
+    row: &(String, Option<String>),
+    area: Rect,
+    frame: &mut Frame,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let cut = truncate_to_width_ellipsis(row, usize::from(area.width), display_options(state));
-    // The row sits at the bottom of the region of the composer.
-    let rect = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-    frame.render_widget(Line::from(cut).style(pal.dim()), rect);
+    draw_composer_rule(state, Rect::new(area.x, area.y, area.width, 1), frame);
+    if area.height < 2 {
+        return;
+    }
+    let pal = Palette::of(state);
+    let line = gutter_line(
+        state,
+        GutterRow {
+            text: vec![Span::styled(row.0.clone(), pal.dim())],
+            fact: row.1.clone().map(|fact| Span::styled(fact, pal.dim())),
+            ..GutterRow::default()
+        },
+        area.width,
+    );
+    frame.render_widget(line, Rect::new(area.x, area.y + 1, area.width, 1));
 }
 
-/// Draw the composer box, its placeholder or wrapped visible rows, and place
-/// the terminal cursor at the caret when the composer has the focus.
-/// The area of the text of the draft inside the composer box at `area`.
+/// The area of the text of the draft inside the composer at `area`: under
+/// the rule, from column 4, with the rows of the shell chips taken off.
 pub(crate) fn composer_text_area(state: &State, area: Rect) -> Rect {
-    let inner = bordered(state).inner(area);
+    let rows = area.height.saturating_sub(1);
     let chips = state.shell_chips().len();
-    let chip_height =
-        u16::try_from(chips.min(usize::from(inner.height).saturating_sub(1))).unwrap_or(0);
+    let chip_height = u16::try_from(chips.min(usize::from(rows).saturating_sub(1))).unwrap_or(0);
     Rect::new(
-        inner.x,
-        inner.y + chip_height,
-        inner.width,
-        inner.height.saturating_sub(chip_height),
+        area.x + TEXT_COLUMN.min(area.width),
+        area.y + 1 + chip_height,
+        area.width.saturating_sub(COMPOSER_MARGIN),
+        rows.saturating_sub(chip_height),
     )
 }
 
+/// Draw the composer: its rule, the user icon and the send icon, the
+/// placeholder or the visible rows of the draft. Place the terminal cursor at
+/// the caret when the composer has the focus.
 pub(super) fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let pal = Palette::of(state);
-    let mut block = bordered(state);
-    let labels = state.border_labels();
-    for label in &labels {
-        block = block.title(format!(" {label} "));
-    }
-    // The role `mode_other` shows while a mode name shows. The label gives the
-    // state without the colour.
-    let mode_shown = state.visible().and_then(composer::mode_label).is_some();
-    if state.composer().shell_mode() {
-        block = block.border_style(pal.text(Role::Shell));
-    } else if mode_shown {
-        block = block.border_style(pal.text(Role::ModeOther));
-    } else if state.focus() == Focus::Composer {
-        block = block.border_style(pal.text(Role::BorderFocus));
-    } else {
-        block = block.border_style(pal.text(Role::Border));
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+    if area.height == 0 {
         return;
     }
+    draw_composer_rule(state, Rect::new(area.x, area.y, area.width, 1), frame);
+    let inner = composer_text_area(state, area);
+    if area.height < 2 || inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    draw_composer_icons(state, Rect::new(area.x, area.y + 1, area.width, 1), frame);
     // The shell chips are rows of their own above the text of the draft.
     let chips = state.shell_chips();
-    let chip_rows = chips.len().min(usize::from(inner.height) - 1);
+    let chip_rows = usize::from(inner.y - area.y - 1);
     let first_chip = chips.len() - chip_rows;
     let chip_lines: Vec<Line> = chips[first_chip..]
         .iter()
         .map(|chip| Line::from(chip.clone()).style(pal.text(Role::Shell)))
         .collect();
-    let chip_height = u16::try_from(chip_rows).unwrap_or(0);
     frame.render_widget(
         Text::from(chip_lines),
-        Rect::new(inner.x, inner.y, inner.width, chip_height),
-    );
-    let inner = Rect::new(
-        inner.x,
-        inner.y + chip_height,
-        inner.width,
-        inner.height - chip_height,
+        Rect::new(inner.x, area.y + 1, inner.width, inner.y - area.y - 1),
     );
 
     let text_width = usize::from(inner.width);
@@ -138,16 +193,18 @@ pub(super) fn composer_row(
     };
     let Some((start, end)) = selection.filter(|(s, e)| *s <= visual.end && *e > visual.start)
     else {
-        return Line::from(layout.display_row(draft, row, options));
+        return Line::styled(
+            layout.display_row(draft, row, options),
+            pal.text(Role::Text),
+        );
     };
+    let plain = pal.text(Role::Text);
     let selected = pal.selected();
     let (a, b) = (start.max(visual.start), end.min(visual.end));
-    let mut spans = vec![Span::raw(layout.display_slice(
-        draft,
-        visual.start,
-        a,
-        options,
-    ))];
+    let mut spans = vec![Span::styled(
+        layout.display_slice(draft, visual.start, a, options),
+        plain,
+    )];
     if a < b {
         spans.push(Span::styled(
             layout.display_slice(draft, a, b, options),
@@ -157,38 +214,99 @@ pub(super) fn composer_row(
         // The selection holds the line break of this row.
         spans.push(Span::styled(" ", selected));
     }
-    spans.push(Span::raw(layout.display_slice(
-        draft,
-        b.max(a),
-        visual.end,
-        options,
-    )));
+    spans.push(Span::styled(
+        layout.display_slice(draft, b.max(a), visual.end, options),
+        plain,
+    ));
     Line::from(spans)
 }
 
-/// Draw the slash list above the composer.
-pub(super) fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
-    let pal = Palette::of(state);
-    let height = u16::try_from(list.rows.len())
+/// Draw the rows of a popup above the composer rule `composer`: the
+/// selected row has the selection bar, and the list scrolls to keep it in view.
+fn draw_popup(
+    state: &State,
+    rows: Vec<GutterRow>,
+    selected: Option<usize>,
+    composer: Rect,
+    frame: &mut Frame,
+) {
+    let height = u16::try_from(rows.len())
         .unwrap_or(u16::MAX)
-        .min(composer.y)
-        .min(8);
+        .min(composer.y);
     if height == 0 || composer.width == 0 {
         return;
     }
     let area = Rect::new(composer.x, composer.y - height, composer.width, height);
     frame.render_widget(Clear, area);
-    let width = usize::from(area.width);
+    let room = usize::from(height);
+    let top = selected.map_or(0, |selected| (selected + 1).saturating_sub(room));
+    crate::hits::set_list(crate::hits::ListHit {
+        area,
+        top,
+        selected: selected.unwrap_or(usize::MAX),
+        len: rows.len(),
+        headings: Vec::new(),
+    });
+    let lines: Vec<Line> = rows
+        .into_iter()
+        .enumerate()
+        .skip(top)
+        .take(room)
+        .map(|(index, mut row)| {
+            if Some(index) == selected {
+                return selected_line(state, row, area.width);
+            }
+            // The text of a row that is not selected has the role `text`.
+            let text = Palette::of(state).text(Role::Text);
+            row.text = row
+                .text
+                .into_iter()
+                .map(|span| Span::styled(span.content, text.patch(span.style)))
+                .collect();
+            gutter_line(state, row, area.width)
+        })
+        .collect();
+    frame.render_widget(Text::from(lines), area);
+    // The cursor of the terminal is on the first cell of the selected row.
+    if let Some(selected) = selected.filter(|selected| *selected >= top && selected - top < room) {
+        let y = area.y + u16::try_from(selected - top).unwrap_or(0);
+        frame.set_cursor_position(Position::new(area.x, y));
+    }
+}
+
+/// Draw the slash list above the composer: the name, the description and the
+/// source of each command, in aligned columns.
+pub(super) fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
+    // The description takes the columns that the name and the source leave.
+    let widest = |part: fn(&lott_core::SlashRow) -> &str| {
+        list.rows
+            .iter()
+            .map(|row| display_width(part(row)))
+            .max()
+            .unwrap_or(0)
+    };
+    let (names, sources) = (widest(|row| &row.name), widest(|row| &row.source));
+    let room = usize::from(composer.width)
+        .saturating_sub(1 + usize::from(TEXT_COLUMN))
+        .saturating_sub(names + sources + 4);
     let options = display_options(state);
-    let lines = list
+    let rows: Vec<Vec<String>> = list
         .rows
         .iter()
         .map(|row| {
-            let text = format!("{}  {}  {}", row.name, row.description, row.source);
-            Line::from(truncate_to_width_ellipsis(&text, width, options))
+            vec![
+                row.name.clone(),
+                truncate_to_width_ellipsis(&row.description, room, options),
+                row.source.clone(),
+            ]
         })
         .collect();
-    draw_rows(&pal, lines, list.selected, area, frame);
+    let height = usize::from(composer.y).min(8);
+    let rows = list_columns(state, &rows, composer.width);
+    let shown = rows.len().min(height);
+    let top = (list.selected + 1).saturating_sub(shown);
+    let window: Vec<GutterRow> = rows.into_iter().skip(top).take(shown).collect();
+    draw_popup(state, window, Some(list.selected - top), composer, frame);
 }
 
 /// Draw the mention list above the composer: at most 8 rows including the
@@ -207,58 +325,50 @@ pub(super) fn draw_mention_list(
     if max_height == 0 || composer.width == 0 {
         return;
     }
-    let width = usize::from(composer.width);
+    let room_width = usize::from(composer.width)
+        .saturating_sub(1)
+        .saturating_sub(usize::from(TEXT_COLUMN));
     let options = display_options(state);
     let banners = usize::from(list.indexing) + usize::from(list.at_limit);
     let room = usize::from(max_height).saturating_sub(banners);
+    let banner = |text: &str| GutterRow {
+        text: vec![Span::styled(truncate_to_width(text, room_width), pal.dim())],
+        ..GutterRow::default()
+    };
 
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(max_height));
+    let mut before: Vec<GutterRow> = Vec::new();
+    let mut after: Vec<GutterRow> = Vec::new();
+    let mut paths: Vec<GutterRow> = Vec::new();
+    let mut selected = None;
     if list.indexing {
-        lines.push(
-            Line::from(truncate_to_width(attachments::INDEXING_BANNER, width)).style(pal.dim()),
-        );
+        before.push(banner(attachments::INDEXING_BANNER));
     }
     if list.rows.is_empty() {
         if !list.indexing && room > 0 {
-            lines.push(
-                Line::from(truncate_to_width(attachments::NO_FILE_MATCHES, width)).style(pal.dim()),
-            );
+            before.push(banner(attachments::NO_FILE_MATCHES));
         }
     } else if room > 0 {
         let top = (list.selected + 1).saturating_sub(room);
-        for (index, entry) in list.rows.iter().enumerate().skip(top).take(room) {
-            let text = truncate_start_ellipsis(&entry.path, width, options);
-            let line = Line::from(text);
-            let line = if index == list.selected {
-                line.style(pal.selected())
-            } else {
-                line
-            };
-            lines.push(mark_row(&pal, line, index == list.selected));
+        for entry in list.rows.iter().skip(top).take(room) {
+            paths.push(GutterRow {
+                text: vec![Span::raw(truncate_start_ellipsis(
+                    &entry.path,
+                    room_width,
+                    options,
+                ))],
+                ..GutterRow::default()
+            });
         }
+        selected = Some(list.selected - top + before.len());
     }
     if list.at_limit {
-        lines.push(
-            Line::from(truncate_to_width(
-                &ascii_form(
-                    attachments::TOO_MANY_FILES_BANNER,
-                    state.settings().ui.ascii,
-                ),
-                width,
-            ))
-            .style(pal.dim()),
-        );
+        after.push(banner(&ascii_form(
+            attachments::TOO_MANY_FILES_BANNER,
+            state.settings().ui.ascii,
+        )));
     }
-
-    let height = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .min(max_height);
-    if height == 0 {
-        return;
-    }
-    let area = Rect::new(composer.x, composer.y - height, composer.width, height);
-    frame.render_widget(Clear, area);
-    frame.render_widget(Text::from(lines), area);
+    let rows: Vec<GutterRow> = before.into_iter().chain(paths).chain(after).collect();
+    draw_popup(state, rows, selected, composer, frame);
 }
 
 /// The rows of text of the composer.
@@ -267,25 +377,12 @@ pub(super) fn text_rows(state: &State, area: Rect) -> u16 {
     let draft_rows = if state.composer().is_empty() {
         1
     } else {
-        let width = usize::from(area.width.saturating_sub(2)).max(1);
+        let width = usize::from(area.width.saturating_sub(COMPOSER_MARGIN)).max(1);
         state.composer().layout(width).rows.len()
     };
     // The rows of the shell chips count as text rows.
     let rows = (draft_rows + state.shell_chips().len()).clamp(1, limit);
     u16::try_from(rows).unwrap_or(u16::MAX)
-}
-
-/// The text of the status row at `now`, with its spinner frame.
-pub(super) fn status_text(state: &State, now: Instant) -> Option<String> {
-    let row = state.status_row(now)?;
-    if !row.spinner {
-        return Some(row.text);
-    }
-    Some(format!(
-        "{} {}",
-        lott_core::spinner_glyph(state.spinner_step(now), state.icon_form()),
-        row.text
-    ))
 }
 
 /// The rows of the live area of the visible session. The task of each
@@ -294,101 +391,453 @@ pub(super) fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
     if state.visible().is_none() {
         return LiveArea::default();
     }
-    let status = status_text(state, now);
+    let row = state.status_row(now);
+    let spinner = row
+        .as_ref()
+        .filter(|row| row.spinner)
+        .map(|_| lott_core::spinner_glyph(state.spinner_step(now), state.icon_form()).to_owned());
     let plan_styled = state.plan_rows(width);
     let plan = plan_styled.iter().map(|row| row.plain_text()).collect();
-    let queue = state.queue_rows();
+    let queue_rows = state.queue_rows();
     LiveArea {
         subagents: state.subagents_row(),
         background: state.background_row(),
-        status,
+        status: row.map(|row| row.text),
+        spinner,
         plan,
         plan_styled,
-        queue,
+        queue: queue_rows.iter().map(|row| row.text.clone()).collect(),
+        queue_rows,
     }
+}
+
+/// `row` as a label and a rest: the label is the first word, in the role
+/// `text`, and the rest is in the role `text_dim`.
+fn label_row(state: &State, row: &str, width: u16) -> Line<'static> {
+    let pal = Palette::of(state);
+    let (label, rest) = row.split_once(' ').unwrap_or((row, ""));
+    let mut text = vec![Span::styled(label.to_owned(), pal.text(Role::Text))];
+    if !rest.is_empty() {
+        text.push(Span::styled(format!(" {rest}"), pal.dim()));
+    }
+    gutter_line(
+        state,
+        GutterRow {
+            text,
+            ..GutterRow::default()
+        },
+        width,
+    )
+}
+
+/// `spans` with the first word in the role `text` and the rest in the role
+/// `text_dim`. The other styles of a span stay.
+fn label_spans(pal: &Palette, spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    let mut label = true;
+    let mut out = Vec::new();
+    for span in spans {
+        let mut rest = span.content.as_ref();
+        while !rest.is_empty() {
+            let (part, tail) = if label {
+                match rest.find(' ') {
+                    Some(index) => (&rest[..index], &rest[index..]),
+                    None => (rest, ""),
+                }
+            } else {
+                (rest, "")
+            };
+            let style = span.style.patch(if label {
+                pal.text(Role::Text)
+            } else {
+                pal.dim()
+            });
+            if !part.is_empty() {
+                out.push(Span::styled(part.to_owned(), style));
+            }
+            if label && !tail.is_empty() {
+                label = false;
+                rest = tail;
+            } else {
+                rest = "";
+            }
+        }
+    }
+    out
+}
+
+/// The rows of the live area that fit in `room` rows, each drawn on the
+/// gutter and the text column.
+pub(super) fn live_lines(
+    state: &State,
+    live: &LiveArea,
+    room: u16,
+    width: u16,
+) -> Vec<Line<'static>> {
+    use lott_core::LiveRowKind;
+    let pal = Palette::of(state);
+    let mut plan_lines: Vec<Option<Line>> = styled_lines(state, live.plan_styled.clone())
+        .into_iter()
+        .map(Some)
+        .collect();
+    live.fit_rows(room)
+        .into_iter()
+        .map(|(row, kind)| match kind {
+            LiveKind::Status => gutter_line(
+                state,
+                GutterRow {
+                    icon: live
+                        .spinner
+                        .clone()
+                        .map(|glyph| Span::styled(glyph, pal.text(Role::Accent))),
+                    text: vec![Span::styled(row.to_owned(), pal.text(Role::Text))],
+                    ..GutterRow::default()
+                },
+                width,
+            ),
+            LiveKind::Subagents | LiveKind::Background => label_row(state, row, width),
+            LiveKind::Plan(index) => match plan_lines.get_mut(index).and_then(Option::take) {
+                Some(line) => {
+                    let spans = if index == 0 {
+                        label_spans(&pal, line.spans)
+                    } else {
+                        line.spans
+                    };
+                    gutter_line(
+                        state,
+                        GutterRow {
+                            text: spans,
+                            ..GutterRow::default()
+                        },
+                        width,
+                    )
+                }
+                None => label_row(state, row, width),
+            },
+            LiveKind::Queue(index) => {
+                let Some(queue) = live.queue_rows.get(index) else {
+                    return label_row(state, row, width);
+                };
+                let fact = queue.fact.clone().map(|fact| Span::styled(fact, pal.dim()));
+                let queued = |style: Style| GutterRow {
+                    icon: Some(Span::styled(Icon::User.glyph(state.icon_form()), pal.dim())),
+                    text: vec![Span::styled(queue.text.clone(), style)],
+                    fact: fact.clone(),
+                    ..GutterRow::default()
+                };
+                let row = match queue.kind {
+                    LiveRowKind::Sending | LiveRowKind::Queued => {
+                        queued(pal.on(Role::Text, Role::UserBackground))
+                    }
+                    LiveRowKind::Paused => GutterRow {
+                        text: vec![Span::styled(queue.text.clone(), pal.text(Role::Warning))],
+                        fact,
+                        ..GutterRow::default()
+                    },
+                    LiveRowKind::More => GutterRow {
+                        text: vec![Span::styled(queue.text.clone(), pal.dim())],
+                        ..GutterRow::default()
+                    },
+                };
+                let planed = matches!(queue.kind, LiveRowKind::Sending | LiveRowKind::Queued);
+                let text_width = display_width(&queue.text);
+                let fact_width = queue.fact.as_deref().map_or(0, display_width);
+                let line = gutter_line(state, row, width);
+                if !planed {
+                    return line;
+                }
+                // The plane covers the text and one cell before and after it.
+                let edge = usize::from(width).saturating_sub(1);
+                let text_room = edge
+                    .saturating_sub(usize::from(TEXT_COLUMN))
+                    .saturating_sub(if fact_width > 0 { fact_width + 2 } else { 0 });
+                let mut end = usize::from(TEXT_COLUMN) + text_width.min(text_room) + 1;
+                if fact_width > 0 {
+                    end = end.min(edge.saturating_sub(fact_width + 1));
+                }
+                let plane = pal.fill(Role::UserBackground);
+                paint_columns(line, usize::from(TEXT_COLUMN) - 1, end, plane)
+            }
+        })
+        .collect()
+}
+
+/// `line` with the background of `plane` on the columns `from` to `to`
+/// (the end is not included).
+fn paint_columns(line: Line<'static>, from: usize, to: usize, plane: Style) -> Line<'static> {
+    let mut column = 0;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for span in line.spans {
+        for character in span.content.chars() {
+            let width = display_width(&character.to_string());
+            let style = if column >= from && column < to {
+                match plane.bg {
+                    Some(bg) => span.style.bg(bg),
+                    None => span.style,
+                }
+            } else {
+                span.style
+            };
+            column += width;
+            match spans.last_mut() {
+                Some(last) if last.style == style => last.content.to_mut().push(character),
+                _ => spans.push(Span::styled(character.to_string(), style)),
+            }
+        }
+    }
+    Line::from(spans)
 }
 
 /// The start view text for an agent that offers no sessions.
 pub(super) const NO_SESSIONS: &str = "The agent offers no sessions";
 
-/// The name and the version, the connection state, then each note.
-pub(super) fn start_view(state: &State) -> Text<'_> {
+/// `text` in rows of at most `width` columns, wrapped at the spaces. A word
+/// that is wider than a row takes more than one row.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split(' ') {
+        let joined = if current.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{current} {word}")
+        };
+        if display_width(&joined) <= width {
+            current = joined;
+            continue;
+        }
+        if !current.is_empty() {
+            rows.push(std::mem::take(&mut current));
+        }
+        let mut parts = lott_core::safety::wrap_to_width(word, width);
+        current = parts.pop().unwrap_or_default();
+        rows.extend(parts);
+    }
+    rows.push(current);
+    rows
+}
+
+/// The welcome text of the first screen. `{key}` is the key of
+/// `transcript.view`.
+const WELCOME: &str = "Write a request. The conversation comes first; each run of tool calls takes one row until you select it with";
+
+/// The hints of the hint row of the first screen, from the key map.
+fn first_screen_hints(state: &State) -> Vec<lott_core::Hint> {
+    use lott_core::Context;
+    let keymap = state.keymap();
+    let character = |key: &str, verb: &str| lott_core::Hint {
+        key: key.to_owned(),
+        verb: verb.to_owned(),
+    };
+    let mut hints = vec![
+        Some(character("?", "keys")),
+        keymap.hint(Context::Global, "app.palette", "commands", |_| false),
+        Some(character("@", "files")),
+    ];
+    if state.settings().shell.enabled {
+        hints.push(Some(character("!", "shell")));
+    }
+    if state.footer_option("mode").is_some() {
+        hints.push(keymap.hint(Context::Global, "session.mode_cycle", "mode", |_| false));
+    }
+    hints.into_iter().flatten().collect()
+}
+
+/// The rows of the first screen of `area`: the empty rows above, the title
+/// row, the welcome text, the hint row and the state rows, from column 4,
+/// with one empty row between two parts.
+pub(super) fn first_screen(state: &State, area: Rect) -> Vec<Line<'static>> {
     let pal = Palette::of(state);
-    let mut text = Text::from(Line::from(format!("lott {VERSION}")).style(pal.text(Role::Accent)));
-    text.lines.extend(connection(state).lines);
-    text.lines
-        .extend(state.registry_start_lines().into_iter().map(Line::from));
+    let width = area.width;
+    let room = usize::from(width)
+        .saturating_sub(1)
+        .saturating_sub(usize::from(TEXT_COLUMN));
+    let ascii = state.settings().ui.ascii;
+    let dot = if ascii { "  -  " } else { "  ·  " };
+    let mut title_rows: Vec<Line<'static>> = Vec::new();
+    let mut welcome_rows: Vec<Line<'static>> = Vec::new();
+    let mut hint_rows: Vec<Line<'static>> = Vec::new();
+
+    // The title row.
+    let agent = match state.connection() {
+        Connection::Connected { name } => Some(name.clone()),
+        _ => state
+            .selected_agent()
+            .and_then(SelectedAgent::display_name)
+            .map(str::to_owned),
+    };
+    let mut title = vec![Span::styled(
+        format!("lott {VERSION}"),
+        pal.text(Role::Accent).bold(),
+    )];
+    let directory = lott_core::session_list::format_directory(state.directory(), state.home());
+    for part in agent
+        .into_iter()
+        .chain((!directory.is_empty()).then_some(directory))
+    {
+        title.push(Span::styled(format!("{dot}{part}"), pal.dim()));
+    }
+    title_rows.push(gutter_line(
+        state,
+        GutterRow {
+            icon: Some(Span::styled(
+                Icon::Agent.glyph(state.icon_form()),
+                pal.text(Role::Avatar),
+            )),
+            text: title,
+            ..GutterRow::default()
+        },
+        width,
+    ));
+
+    // The welcome text and the hint row.
+    let key = state
+        .keymap()
+        .hint_key(lott_core::Context::Global, "transcript.view", |_| false)
+        .map(|key| key.hint_label());
+    let welcome = match key {
+        Some(key) => format!("{WELCOME} {key}."),
+        None => format!("{}.", WELCOME.trim_end_matches(" until you select it with")),
+    };
+    welcome_rows.push(Line::default());
+    for row in wrap_words(&welcome, room) {
+        welcome_rows.push(gutter_line(
+            state,
+            GutterRow {
+                text: vec![Span::styled(row, pal.text(Role::Text))],
+                ..GutterRow::default()
+            },
+            width,
+        ));
+    }
+    hint_rows.push(Line::default());
+    let mut hints = first_screen_hints(state);
+    // A hint that does not fit leaves, from the end, with the hints after it.
+    let hints_width = |hints: &[lott_core::Hint]| {
+        hints
+            .iter()
+            .map(|hint| display_width(&hint.key) + 1 + display_width(&hint.verb))
+            .sum::<usize>()
+            + 3 * hints.len().saturating_sub(1)
+    };
+    while hints.len() > 1 && hints_width(&hints) > room {
+        hints.pop();
+    }
+    let mut hint_row: Vec<Span<'static>> = Vec::new();
+    for (index, hint) in hints.into_iter().enumerate() {
+        if index > 0 {
+            hint_row.push(Span::raw("   "));
+        }
+        hint_row.push(Span::styled(hint.key, pal.text(Role::User)));
+        hint_row.push(Span::styled(format!(" {}", hint.verb), pal.dim()));
+    }
+    hint_rows.push(gutter_line(
+        state,
+        GutterRow {
+            text: hint_row,
+            ..GutterRow::default()
+        },
+        width,
+    ));
+
+    // The state rows.
+    let mut states: Vec<Line<'static>> = Vec::new();
+    let mut plain = |text: &str, style: Style| {
+        for row in wrap_words(text, room) {
+            states.push(gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::styled(row, style)],
+                    ..GutterRow::default()
+                },
+                width,
+            ));
+        }
+    };
+    let text = pal.text(Role::Text);
+    match state.connection() {
+        Connection::Unselected => {}
+        Connection::Connecting => match state.package_start_text() {
+            Some(text_) => plain(&text_, text),
+            None => plain("Connecting", text),
+        },
+        Connection::Connected { .. } => plain("Connected", text),
+        Connection::Failed(failure) => {
+            plain(&failure.kind.to_string(), pal.text(Role::Error));
+            for hint in state.failure_hints() {
+                plain(&hint, text);
+            }
+            if !failure.error_output.is_empty() {
+                plain("Agent error output:", pal.dim());
+                for line in &failure.error_output {
+                    plain(line, text);
+                }
+            }
+        }
+    }
+    for line in state.registry_start_lines() {
+        plain(&line, text);
+    }
     if let Some(error) = state.setup_failure() {
-        text.lines
-            .push(Line::from("Session failed").style(pal.text(Role::Error)));
-        text.lines.push(Line::from(error));
+        plain("Session failed", pal.text(Role::Error));
+        plain(error, text);
     } else if state.abilities().no_sessions
         && matches!(state.connection(), Connection::Connected { .. })
     {
-        text.lines.push(Line::from(NO_SESSIONS));
-    } else if let Some(notice) = state.start_login_notice() {
-        text.lines
-            .push(Line::from(notice).style(pal.text(Role::Warning)));
+        plain(NO_SESSIONS, text);
     } else if state.visible().is_some_and(|session| session.is_starting()) {
-        text.lines.push(Line::from("Starting session"));
+        plain("Starting session", text);
     }
-    if !state.notes().is_empty() || !state.pending_session_notes().is_empty() {
-        text.lines.push(Line::default());
+    if !states.is_empty() {
+        states.insert(0, Line::default());
     }
-    text.lines
-        .extend(state.notes().iter().map(|n| note(&pal, n)));
-    text.lines.extend(
-        state
-            .pending_session_notes()
-            .iter()
-            .map(|n| Line::from(format!("Warning: {}", n.text)).style(pal.text(Role::Warning))),
-    );
-    text
-}
 
-pub(super) fn note<'a>(pal: &Palette, note: &'a Note) -> Line<'a> {
-    match note.level {
-        NoteLevel::Warning => {
-            Line::from(format!("Warning: {}", note.text)).style(pal.text(Role::Warning))
+    // The notes, with the mark of their kind.
+    let mut notes: Vec<Line<'static>> = Vec::new();
+    if let Some(notice) = state.start_login_notice() {
+        notes.extend(note_lines(
+            state,
+            lott_core::model::NoteKind::Warning,
+            notice,
+            width,
+        ));
+    }
+    for note in state.notes() {
+        let kind = match note.level {
+            NoteLevel::Warning => lott_core::model::NoteKind::Warning,
+        };
+        notes.extend(note_lines(state, kind, &note.text, width));
+    }
+    for note in state.pending_session_notes() {
+        notes.extend(note_lines(state, note.kind, &note.text, width));
+    }
+    if !notes.is_empty() {
+        notes.insert(0, Line::default());
+    }
+
+    // The first screen has to fit: first the empty rows above it get fewer,
+    // then the hint row and the welcome text leave. The title row, the state
+    // rows and the notes stay, because they say what is wrong.
+    let height = usize::from(area.height);
+    let kept = title_rows.len() + states.len() + notes.len();
+    let mut above = height / 4;
+    while kept + welcome_rows.len() + hint_rows.len() + above > height {
+        if above > 0 {
+            above -= 1;
+        } else if !hint_rows.is_empty() {
+            hint_rows.clear();
+        } else if !welcome_rows.is_empty() {
+            welcome_rows.clear();
+        } else {
+            break;
         }
     }
-}
-
-/// The text of the connection state. The state holds only safe agent text.
-pub(super) fn connection(state: &State) -> Text<'_> {
-    match state.connection() {
-        Connection::Unselected => Text::default(),
-        Connection::Connecting if state.package_start_text().is_some() => {
-            Text::from(state.package_start_text().unwrap_or_default())
-        }
-        Connection::Connecting => {
-            match state.selected_agent().and_then(SelectedAgent::display_name) {
-                Some(name) => Text::from(format!("Connecting: {name}")),
-                None => Text::from("Connecting"),
-            }
-        }
-        Connection::Connected { name } => Text::from(format!("Connected: {name}")),
-        Connection::Failed(failure) => failed(&Palette::of(state), failure, &state.failure_hints()),
-    }
-}
-
-pub(super) fn failed<'a>(pal: &Palette, failure: &'a AgentFailure, hints: &[String]) -> Text<'a> {
-    let summary = failure.kind.to_string();
-    let mut lines = vec![Line::from(summary).style(pal.text(Role::Error))];
-    for hint in hints {
-        lines.push(Line::from(hint.clone()));
-    }
-    if !failure.error_output.is_empty() {
-        lines.push(Line::default());
-        lines.push(Line::from("Agent error output:").style(pal.dim()));
-        lines.extend(
-            failure
-                .error_output
-                .iter()
-                .map(|line| Line::from(line.as_str())),
-        );
-    }
-    Text::from(lines)
+    let mut lines: Vec<Line<'static>> = vec![Line::default(); above];
+    lines.extend(title_rows);
+    lines.extend(welcome_rows);
+    lines.extend(hint_rows);
+    lines.extend(states);
+    lines.extend(notes);
+    lines
 }
 
 /// The rows of a note outside the transcript: the mark of its kind in

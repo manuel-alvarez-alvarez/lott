@@ -57,7 +57,7 @@ use signal_hook::iterator::Signals;
 
 pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
-pub use layout::{LIVE_ROWS, LiveArea, Regions};
+pub use layout::{LIVE_ROWS, LiveArea, LiveKind, Regions};
 pub use palette::{FADE_TIME, fade};
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeResults, Rgb, write_probe_queries};
 pub use screen::{

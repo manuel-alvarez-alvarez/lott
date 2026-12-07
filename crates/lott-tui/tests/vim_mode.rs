@@ -118,7 +118,7 @@ fn the_selection_shows_in_reverse_video() {
     let terminal = screen_of(&state);
     let area = terminal.backend().buffer().area;
     let composer = lott_tui::regions(&state, area).composer;
-    let inner = Rect::new(composer.x + 1, composer.y + 1, 4, 1);
+    let inner = Rect::new(composer.x + 4, composer.y + 1, 4, 1);
     let buffer = terminal.backend().buffer();
     let reversed: Vec<bool> = (inner.x..inner.right())
         .map(|x| buffer[(x, inner.y)].modifier.contains(Modifier::REVERSED))

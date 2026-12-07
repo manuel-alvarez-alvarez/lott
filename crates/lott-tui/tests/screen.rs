@@ -1,4 +1,4 @@
-//! Snapshots of the start view on a backend in memory.
+//! Snapshots of the first screen on a backend in memory.
 
 use insta::assert_snapshot;
 use lott_core::{AgentEvent, AgentFailure, Event, FailureKind, ProcessEnd, State};
@@ -16,24 +16,38 @@ fn screen_of(state: &State, columns: u16, rows: u16) -> Terminal<TestBackend> {
 fn screen_after(event: AgentEvent) -> Terminal<TestBackend> {
     let mut state = State::default();
     state.update(Event::Agent(event));
-    screen_of(&state, 40, 10)
+    screen_of(&state, 40, 24)
 }
 
 #[test]
 fn the_first_screen_shows_the_name_and_the_version() {
-    let terminal = screen_of(&State::default(), 40, 10);
+    let terminal = screen_of(&State::default(), 40, 24);
 
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                              "
-    "Connecting                              "
     "                                        "
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Write a request. The conversation   "
+    "    comes first; each run of tool calls "
+    "    takes one row until you select it   "
+    "    with F3.                            "
+    "                                        "
+    "    ? keys   Ctrl+P commands   @ files  "
+    "                                        "
+    "    Connecting                          "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  ? keys  / commands         "
     "#);
 }
 
@@ -45,16 +59,30 @@ fn a_connected_agent_shows_its_name_and_the_session_start() {
     });
 
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                              "
-    "Connected: Fake Agent                   "
-    "Starting session                        "
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Ask Fake Agent                        │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "                                        "
+    " ◇  lott 0.1.0  ·  Fake Agent           "
+    "                                        "
+    "    Write a request. The conversation   "
+    "    comes first; each run of tool calls "
+    "    takes one row until you select it   "
+    "    with F3.                            "
+    "                                        "
+    "    ? keys   Ctrl+P commands   @ files  "
+    "                                        "
+    "    Connected                           "
+    "    Starting session                    "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »  Message Fake Agent                ⏎ "
+    " Enter send  ? keys  / commands         "
     "#);
 }
 
@@ -66,16 +94,30 @@ fn a_failure_shows_its_cause_and_the_error_output() {
     }));
 
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                              "
-    "Agent exited: status 3                  "
     "                                        "
-    "Agent error output:                     "
-    "line-1                                  "
-    "line-2                                  "
-    "┌──────────────────────────────────────┐"
-    "│The agent exited · /restart           │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Write a request. The conversation   "
+    "    comes first; each run of tool calls "
+    "    takes one row until you select it   "
+    "    with F3.                            "
+    "                                        "
+    "    ? keys   Ctrl+P commands   @ files  "
+    "                                        "
+    "    Agent exited: status 3              "
+    "    Agent error output:                 "
+    "    line-1                              "
+    "    line-2                              "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »  The agent exited · /restart       ⏎ "
+    " Enter send  ? keys  / commands         "
     "#);
 }
 
@@ -87,18 +129,32 @@ fn the_start_view_shows_each_note_below_the_connection() {
         vec![lott_core::Note::warning("unknown setting ui.sparkle")],
     );
 
-    let terminal = screen_of(&state, 40, 10);
+    let terminal = screen_of(&state, 40, 24);
 
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                              "
-    "Connecting                              "
-    "                                        "
-    "Warning: unknown setting ui.sparkle     "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "                                        "
+    "                                        "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Write a request. The conversation   "
+    "    comes first; each run of tool calls "
+    "    takes one row until you select it   "
+    "    with F3.                            "
+    "                                        "
+    "    ? keys   Ctrl+P commands   @ files  "
+    "                                        "
+    "    Connecting                          "
+    "                                        "
+    " !  unknown setting ui.sparkle          "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  ? keys  / commands         "
     "#);
 }

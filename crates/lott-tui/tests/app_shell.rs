@@ -61,10 +61,10 @@ fn an_idle_session_with_an_empty_draft_has_the_four_regions() {
 
     let regions = lott_tui::regions(&state, Rect::new(0, 0, 80, 24));
 
-    // Rows 1 to 20, then rows 21 to 23, then row 24.
-    assert_eq!(regions.transcript, Rect::new(0, 0, 80, 20));
+    // Rows 1 to 21, then rows 22 and 23 (the rule and one text row), then row 24.
+    assert_eq!(regions.transcript, Rect::new(0, 0, 80, 21));
     assert_eq!(regions.live.height, 0);
-    assert_eq!(regions.composer, Rect::new(0, 20, 80, 3));
+    assert_eq!(regions.composer, Rect::new(0, 21, 80, 2));
     assert_eq!(regions.footer, Rect::new(0, 23, 80, 1));
 }
 
@@ -78,19 +78,26 @@ fn a_narrow_terminal_shows_the_transcript_the_composer_and_the_footer() {
 
     let regions = lott_tui::regions(&state, Rect::new(0, 0, 40, 10));
     assert!(regions.transcript.height >= 1);
-    assert_eq!(regions.composer.height, 3);
+    assert_eq!(regions.composer.height, 2);
+    assert!(regions.screen.width == 40 && regions.screen.height == 10);
+    assert!(terminal.backend().buffer().content.chunks(40).all(|row| {
+        row.iter()
+            .map(|cell| lott_core::safety::display_width(cell.symbol()))
+            .sum::<usize>()
+            <= 40
+    }));
     assert_eq!(regions.footer, Rect::new(0, 9, 40, 1));
     assert_snapshot!(terminal.backend(), @r#"
-    "lott 0.1.0                              "
-    "Connecting                              "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Connecting                          "
     "                                        "
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "Ctrl+C again to quit                    "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Ctrl+C again to quit                   "
     "#);
 }
 
@@ -119,6 +126,7 @@ fn rows_go_in_the_order_of_the_removal_until_they_fit() {
         plan: vec!["plan 1".into(), "plan 2".into()],
         plan_styled: Vec::new(),
         queue: vec!["queue 1".into(), "queue 2".into()],
+        ..LiveArea::default()
     };
 
     let fits: Vec<Vec<&str>> = (1..=8).rev().map(|room| live.fit(room)).collect();
@@ -190,16 +198,16 @@ fn the_live_area_of_a_busy_session_shows_the_status_row_above_the_composer() {
         .expect("the screen draws");
 
     assert_snapshot!(terminal.backend(), @r#"
-    "Type a prompt. ? for help.              "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Connecting                          "
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
-    "⠋ Working 0s · Esc to interrupt         "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "Enter queue · Ctrl+X: interrupt and send"
+    " ⠋  Working 0s                          "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter queue  Ctrl+X interrupt and send "
     "#);
 }
 
@@ -212,7 +220,7 @@ fn the_footer_stays_under_the_transcript_viewer() {
     let terminal = screen_of(&state, 50, 10);
 
     let regions = lott_tui::regions(&state, Rect::new(0, 0, 50, 10));
-    assert_eq!(regions.overlay(), Rect::new(0, 0, 50, 6));
+    assert_eq!(regions.overlay(), Rect::new(0, 0, 50, 7));
     assert_eq!(regions.footer, Rect::new(0, 9, 50, 1));
     assert_snapshot!(terminal.backend(), @r#"
     "No items                                          "
@@ -220,10 +228,10 @@ fn the_footer_stays_under_the_transcript_viewer() {
     "                                                  "
     "                                                  "
     "                                                  "
+    "                                                  "
     "Transcript · item 0 of 0                          "
-    "┌────────────────────────────────────────────────┐"
-    "│Connecting                                      │"
-    "└────────────────────────────────────────────────┘"
+    "──────────────────────────────────────────────────"
+    " »                                              ⏎ "
     "                                                  "
     "#);
 }
@@ -241,9 +249,9 @@ fn the_quit_confirmation_shows_the_count_of_the_sessions_that_work() {
 
     assert_eq!(state.exit(), None);
     assert_snapshot!(terminal.backend(), @r#"
-    "Type a prompt. ? for help.               "
+    " ◇  lott 0.1.0                           "
     "                                         "
-    "                                         "
+    "    Connecting                           "
     "                                         "
     "                                         "
     "▌   Quit                                 "

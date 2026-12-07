@@ -1164,7 +1164,7 @@ fn a_suggestion_with_only_an_image_leaves_the_name_placeholder() {
         data: None,
     };
     state.update(suggestions("s1", vec![vec![image]]));
-    assert_eq!(state.placeholder().as_deref(), Some("Ask Fake Agent"));
+    assert_eq!(state.placeholder().as_deref(), Some("Message Fake Agent"));
 }
 
 // Scenario: composer > Accept a prompt suggestion > Accept with Tab
@@ -1205,7 +1205,7 @@ fn typing_drops_the_suggestion() {
     state.update(suggestions("s1", vec![vec![text_block("Run the tests")]]));
     apply(&mut state, typed("x"));
     state.update(key("backspace"));
-    assert_eq!(state.placeholder().as_deref(), Some("Ask Fake Agent"));
+    assert_eq!(state.placeholder().as_deref(), Some("Message Fake Agent"));
 }
 
 // Scenario: composer > End of a prompt suggestion > Empty list
@@ -1214,7 +1214,7 @@ fn an_empty_list_leaves_no_suggestion() {
     let mut state = state_with_agent("Fake Agent");
     state.update(suggestions("s1", vec![vec![text_block("Run the tests")]]));
     state.update(suggestions("s1", vec![]));
-    assert_eq!(state.placeholder().as_deref(), Some("Ask Fake Agent"));
+    assert_eq!(state.placeholder().as_deref(), Some("Message Fake Agent"));
 }
 
 // Scenario: composer > End of a prompt suggestion > Suggestion of a child session
@@ -1233,7 +1233,7 @@ fn the_suggestion_of_a_child_session_does_not_show() {
     assert!(state.sessions().get(&"child".into()).is_some());
     state.update(suggestions("child", vec![vec![text_block("Child idea")]]));
     assert_eq!(state.suggestion(), None);
-    assert_eq!(state.placeholder().as_deref(), Some("Ask Fake Agent"));
+    assert_eq!(state.placeholder().as_deref(), Some("Message Fake Agent"));
     let child = state
         .sessions()
         .get(&"child".into())
@@ -1481,7 +1481,7 @@ fn modes(current: &str, names: &[&str]) -> Event {
 fn the_border_shows_a_mode_that_is_not_the_first() {
     let mut state = state_with_agent("Fake Agent");
     state.update(modes("Plan", &["Default", "Plan"]));
-    assert_eq!(state.border_labels(), ["Plan"]);
+    assert!(state.border_labels().is_empty());
 }
 
 // Scenario: composer > Border labels > First mode
@@ -1492,22 +1492,13 @@ fn the_border_shows_no_first_mode() {
     assert!(state.border_labels().is_empty());
 }
 
-// Scenario: composer > Long mode name > Mode name of 30 characters
+// Scenario: composer > Border labels > Session without a mode option
 #[test]
-fn a_long_mode_name_is_cut_to_19_characters_and_an_ellipsis() {
+fn the_rule_shows_stash_and_no_other_label_without_a_mode_option() {
     let mut state = state_with_agent("Fake Agent");
-    let long = "m".repeat(30);
-    state.update(modes(&long, &["Default", &long]));
-    assert_eq!(state.border_labels(), [format!("{}…", "m".repeat(19))]);
-}
-
-#[test]
-fn the_stash_label_comes_after_the_mode() {
-    let mut state = state_with_agent("Fake Agent");
-    state.update(modes("Plan", &["Default", "Plan"]));
     apply(&mut state, typed("half"));
     state.update(key("ctrl+s"));
-    assert_eq!(state.border_labels(), ["Plan", "stash"]);
+    assert_eq!(state.border_labels(), ["stash"]);
 }
 
 // Scenario: composer > Draft of each session > Switch between two sessions

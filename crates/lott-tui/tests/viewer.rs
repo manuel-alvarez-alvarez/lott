@@ -125,7 +125,7 @@ fn screen(state: &State, columns: u16, rows: u16) -> Vec<String> {
 
 /// The status row of the viewer: the last row above the composer.
 fn status(state: &State, columns: u16, rows: u16) -> String {
-    screen(state, columns, rows)[usize::from(rows) - 5].clone()
+    screen(state, columns, rows)[usize::from(rows) - 4].clone()
 }
 
 fn many_agent_messages(state: &mut State, count: usize) {
@@ -142,10 +142,10 @@ fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
     press(&mut state, "f3");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[6], "▌◇  item 57");
-    assert_eq!(rows[7], "Transcript · item 57 of 57");
+    assert_eq!(rows[7], "▌◇  item 57");
+    assert_eq!(rows[8], "Transcript · item 57 of 57");
     assert!(
-        rows[..6].iter().all(|row| !row.starts_with('▌')),
+        rows[..7].iter().all(|row| !row.starts_with('▌')),
         "only the rows of the cursor item have the mark"
     );
 }
@@ -660,10 +660,10 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     "                                        "
     "                                        "
     "                                        "
+    "                                        "
     "Transcript · item 1 of 1                "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
     "                                        "
     "#);
 
@@ -677,10 +677,10 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     "                                        "
     "                                        "
     "                                        "
+    "                                        "
     "Transcript · item 1 of 2                "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
     "                                        "
     "#);
 }

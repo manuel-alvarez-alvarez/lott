@@ -82,7 +82,7 @@ impl Fixture {
         command.env("SHELL", "/bin/sh");
         let terminal = Terminal::start(command);
         terminal.wait_until("the session is ready", |terminal| {
-            terminal.screen().contents().contains("Ask fake")
+            terminal.screen().contents().contains("Message fake")
         });
         terminal
     }

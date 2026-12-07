@@ -9,7 +9,6 @@ use lott_core::{
 use lott_tui::view;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::style::Modifier;
 
 fn screen_of(state: &State, width: u16, height: u16) -> Terminal<TestBackend> {
     let backend = TestBackend::new(width, height);
@@ -20,22 +19,24 @@ fn screen_of(state: &State, width: u16, height: u16) -> Terminal<TestBackend> {
     terminal
 }
 
+/// The rows of the screen from column 4, the text column, with no trailing space.
 fn rows_of(terminal: &Terminal<TestBackend>) -> Vec<String> {
     let buf = terminal.backend().buffer();
     (0..buf.area.height)
         .map(|y| {
-            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            let line: String = (4..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
             line.trim_end().to_owned()
         })
         .collect()
 }
 
+/// The text of each row that has the selection bar `▌` in column 0.
 fn reversed_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
     let buf = terminal.backend().buffer();
     (0..buf.area.height)
-        .filter(|&y| (0..buf.area.width).any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED)))
+        .filter(|&y| buf[(0, y)].symbol() == "▌")
         .map(|y| {
-            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            let line: String = (4..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
             line.trim_end().to_owned()
         })
         .collect()
@@ -134,7 +135,8 @@ fn long_path_on_narrow_screen_is_cut_at_start_with_ellipsis() {
         "row was: {}",
         selected[0]
     );
-    assert_eq!(selected[0].chars().count(), 40);
+    // The text column ends before the last column.
+    assert_eq!(selected[0].chars().count(), 35);
 }
 
 #[test]
@@ -144,7 +146,10 @@ fn popup_renders_indexing_no_match_and_too_many_files_banners() {
     state.set_directory(PathBuf::from("/work/app"));
     typed(&mut state, "@");
     let indexing_rows = rows_of(&screen_of(&state, 60, 24));
-    assert!(indexing_rows.iter().any(|r| r == "Indexing"));
+    assert!(
+        indexing_rows.iter().any(|r| r == "Indexing"),
+        "{indexing_rows:#?}"
+    );
 
     // 2. No file matches after build completes with empty matches.
     let generation = match state.take_index_requests().as_slice() {

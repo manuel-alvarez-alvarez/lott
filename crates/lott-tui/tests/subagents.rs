@@ -103,7 +103,7 @@ fn the_live_area_shows_the_subagents_row() {
     assert!(
         screen
             .iter()
-            .any(|row| row == "Subagents: 2 working, 1 waiting"),
+            .any(|row| row == "    Subagents: 2 working, 1 waiting"),
         "{screen:#?}"
     );
 }
@@ -131,17 +131,24 @@ fn the_row_of_a_child_view_shows_in_place_of_the_composer() {
 
     let screen = rows(&state, 60, 12);
 
+    // The rule stays, and the one row under it replaces the text rows.
+    let rule = screen
+        .iter()
+        .position(|row| row.starts_with('─'))
+        .expect("the rule of the composer");
+    let row = &screen[rule + 1];
     assert!(
-        screen
-            .iter()
-            .any(|row| row == "Subagent Explore · read only · Esc: back"),
+        row.starts_with("    Subagent Explore · read only"),
         "{screen:#?}"
     );
+    assert!(row.ends_with("Esc back"), "{screen:#?}");
     assert!(
-        screen
-            .iter()
-            .all(|row| !row.contains('┌') && !row.contains('─')),
+        screen.iter().all(|row| !row.contains('┌')),
         "no composer box: {screen:#?}"
+    );
+    assert!(
+        screen.iter().all(|row| !row.contains('»')),
+        "no composer text row: {screen:#?}"
     );
 }
 
@@ -168,7 +175,7 @@ fn the_child_view_shows_state_unknown_in_its_status_row() {
     let screen = rows(&state, 60, 12);
 
     assert!(
-        screen.iter().any(|row| row == "State unknown"),
+        screen.iter().any(|row| row == "    State unknown"),
         "{screen:#?}"
     );
 }

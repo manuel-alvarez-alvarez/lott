@@ -50,11 +50,34 @@ fn status_row(state: &State, now: Instant) -> String {
         .chunks(width)
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
         .collect();
-    rows.into_iter()
+    let row = rows
+        .into_iter()
         .find(|row| row.contains("Working"))
-        .expect("the status row shows")
+        .expect("the status row shows");
+    // The spinner is in column 1 and the text starts in column 4.
+    let icon: String = row.chars().nth(1).map(String::from).unwrap_or_default();
+    let text: String = row.chars().skip(4).collect();
+    format!("{icon} {}", text.trim_end())
+        .trim_start()
+        .to_owned()
+}
+
+/// The part of `row` from column 4, with no trailing spaces.
+fn body(row: &str) -> String {
+    row.chars()
+        .skip(4)
+        .collect::<String>()
         .trim_end()
         .to_owned()
+}
+
+/// The place of the row with `text` and `fact`: the text starts in column 4 and
+/// the fact ends the row.
+fn find_row(rows: &[String], text: &str, fact: &str) -> Option<usize> {
+    rows.iter().position(|row| {
+        let body = body(row);
+        body.starts_with(text) && body.ends_with(fact)
+    })
 }
 
 // Scenario: prompt-turn > Spinner > Spinner moves
@@ -92,7 +115,7 @@ fn the_screen_shows_the_status_row_with_the_elapsed_time() {
 
     let row = status_row(&state, base + Duration::from_secs(12));
 
-    assert_eq!(row, "⠋ Working 12s · Esc to interrupt");
+    assert_eq!(row, "⠋ Working 12s");
 }
 
 #[test]
@@ -162,7 +185,7 @@ fn the_live_area_draws_the_background_row() {
     let rows = render(&state, 60, 12, base);
     assert!(
         rows.iter()
-            .any(|row| row == "Background: 2 terminals, 1 tool call, 1 subagent"),
+            .any(|row| body(row) == "Background: 2 terminals, 1 tool call, 1 subagent"),
         "{rows:#?}"
     );
 
@@ -184,8 +207,8 @@ fn the_live_area_shows_queued_prompts_in_order() {
 
     let rows = render(&state, 60, 12, base);
 
-    let first = rows.iter().position(|r| r == "Queued 1: a");
-    let second = rows.iter().position(|r| r == "Queued 2: b");
+    let first = find_row(&rows, "a", "queued");
+    let second = find_row(&rows, "b", "queued · Alt+Up edit");
     assert!(
         first.is_some() && second == first.map(|i| i + 1),
         "{rows:#?}"
@@ -203,10 +226,10 @@ fn the_live_area_shows_three_queued_rows_and_a_more_row() {
 
     let rows = render(&state, 60, 14, base);
 
-    let first = rows.iter().position(|r| r == "Queued 1: one");
-    let second = rows.iter().position(|r| r == "Queued 2: two");
-    let third = rows.iter().position(|r| r == "Queued 3: three");
-    let more = rows.iter().position(|r| r == "+2 more");
+    let first = find_row(&rows, "one", "queued");
+    let second = find_row(&rows, "two", "queued");
+    let third = find_row(&rows, "three", "queued");
+    let more = rows.iter().position(|r| body(r) == "+2 more");
     assert!(
         first.is_some()
             && second == first.map(|i| i + 1)
@@ -232,12 +255,17 @@ fn the_live_area_shows_no_text_for_an_image_only_prompt_and_cuts_long_rows() {
 
     let rows = render(&state, 40, 12, base);
 
-    assert!(rows.iter().any(|r| r == "Queued 1: (no text)"), "{rows:#?}");
+    assert!(
+        find_row(&rows, "(no text)", "queued").is_some(),
+        "{rows:#?}"
+    );
     let second = rows
         .iter()
-        .find(|r| r.starts_with("Queued 2: "))
+        .find(|r| body(r).starts_with("a very long"))
         .expect("second queued row");
-    assert!(second.ends_with('…'), "{second:?}");
+    // The text ends with `…` and the fact stays.
+    assert!(body(second).contains('…'), "{second:?}");
+    assert!(body(second).ends_with("queued · Alt+Up edit"), "{second:?}");
 }
 
 // Scenario: prompt-turn > Paused queue > Turn ends with an interrupt
@@ -263,10 +291,8 @@ fn the_live_area_shows_the_paused_row_before_the_queued_rows() {
     assert!(state.take_commands().is_empty());
     let rows = render(&state, 60, 12, base);
 
-    let paused = rows
-        .iter()
-        .position(|r| r == "Queue paused · Ctrl+X to send");
-    let queued = rows.iter().position(|r| r == "Queued 1: a");
+    let paused = find_row(&rows, "Queue paused", "Ctrl+X send");
+    let queued = find_row(&rows, "a", "queued · Alt+Up edit");
     assert!(
         paused.is_some() && queued == paused.map(|i| i + 1),
         "{rows:#?}"
@@ -296,8 +322,8 @@ fn the_live_area_shows_sending_as_the_first_queue_row() {
 
     let rows = render(&state, 60, 12, base);
 
-    let sending = rows.iter().position(|r| r == "Sending: use the other file");
-    let queued = rows.iter().position(|r| r == "Queued 1: and the tests");
+    let sending = find_row(&rows, "use the other file", "sending");
+    let queued = find_row(&rows, "and the tests", "queued · Alt+Up edit");
     assert!(
         sending.is_some() && queued == sending.map(|i| i + 1),
         "{rows:#?}"
@@ -354,7 +380,7 @@ fn the_footer_shows_the_send_now_hint_for_v1_with_and_without_steering() {
     let without = render(&state, 60, 12, base);
     assert_eq!(
         without.last().map(String::as_str),
-        Some("Enter queue · Ctrl+X: interrupt and send")
+        Some(" Enter queue  Ctrl+X interrupt and send  Esc interrupt")
     );
 
     state.update_at(
@@ -371,6 +397,6 @@ fn the_footer_shows_the_send_now_hint_for_v1_with_and_without_steering() {
     let with = render(&state, 60, 12, base);
     assert_eq!(
         with.last().map(String::as_str),
-        Some("Enter queue · Ctrl+X: steer")
+        Some(" Enter queue  Ctrl+X steer  Esc interrupt")
     );
 }

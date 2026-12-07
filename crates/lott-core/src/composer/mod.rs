@@ -1115,7 +1115,7 @@ pub fn placeholder(connection: &Connection) -> String {
     match connection {
         Connection::Unselected => String::new(),
         Connection::Connecting => "Connecting".to_owned(),
-        Connection::Connected { name } => format!("Ask {name}"),
+        Connection::Connected { name } => format!("Message {name}"),
         Connection::Failed(failure) => match failure.kind {
             FailureKind::Exit(_) => "The agent exited · /restart".to_owned(),
             FailureKind::Start { .. }

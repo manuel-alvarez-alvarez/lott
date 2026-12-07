@@ -12,6 +12,18 @@ use lott_core::{Event, Key, KeyCode, State, action};
 use lott_fake_agent::{initialize_result, permission_request, session_update};
 use serde_json::{Value, json};
 
+/// Each row of the queue in the live area: its text, and its fact after `|`.
+fn queue_lines(state: &State) -> Vec<String> {
+    state
+        .queue_rows()
+        .into_iter()
+        .map(|row| match row.fact {
+            Some(fact) => format!("{} | {fact}", row.text),
+            None => row.text,
+        })
+        .collect()
+}
+
 struct Loop {
     machine: Machine,
     state: State,
@@ -366,7 +378,13 @@ fn an_interrupt_gives_the_waiting_permission_request_the_cancelled_outcome(versi
 fn steering_method_not_found_updates_the_state_hint_and_falls_back() {
     let mut run = Loop::with_steering();
     run.send("first");
-    assert_eq!(run.state.send_now_hint().as_deref(), Some("Ctrl+X: steer"));
+    assert_eq!(
+        run.state
+            .send_now_hint()
+            .map(|hint| hint.to_string())
+            .as_deref(),
+        Some("Ctrl+X steer")
+    );
     for c in "now".chars() {
         run.state.update(Event::Key(Key::plain(KeyCode::Char(c))));
     }
@@ -376,8 +394,11 @@ fn steering_method_not_found_updates_the_state_hint_and_falls_back() {
     run.respond_error(steering, -32601, "Method not found");
 
     assert_eq!(
-        run.state.send_now_hint().as_deref(),
-        Some("Ctrl+X: interrupt and send")
+        run.state
+            .send_now_hint()
+            .map(|hint| hint.to_string())
+            .as_deref(),
+        Some("Ctrl+X interrupt and send")
     );
     assert_eq!(run.count("session/cancel"), 1);
     let first = run.id_of("session/prompt");
@@ -398,7 +419,7 @@ fn a_prompt_queued_while_starting_sends_when_session_new_answers(version: Versio
     run.send("hello");
 
     assert_eq!(run.count("session/prompt"), 0);
-    assert_eq!(run.state.queue_rows(), ["Queued 1: hello"]);
+    assert_eq!(queue_lines(&run.state), ["hello | queued · Alt+Up edit"]);
 
     run.respond(new_id, json!({ "sessionId": "s1" }));
 
@@ -428,7 +449,7 @@ fn a_normal_end_writes_done_in_before_the_next_queued_user_message(version: Vers
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "a" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Queued 1: b"]);
+    assert_eq!(queue_lines(&run.state), ["b | queued · Alt+Up edit"]);
     let items = run.session().timeline.items();
     let done_pos = items
         .iter()
@@ -486,11 +507,11 @@ fn a_cancelled_turn_pauses_the_queue_and_ctrl_x_resumes_it(version: Version) {
 
     assert_eq!(run.count("session/prompt"), 1);
     assert_eq!(
-        run.state.queue_rows(),
+        queue_lines(&run.state),
         [
-            "Queue paused · Ctrl+X to send",
-            "Queued 1: a",
-            "Queued 2: b"
+            "Queue paused | Ctrl+X send",
+            "a | queued",
+            "b | queued · Alt+Up edit"
         ]
     );
 
@@ -522,8 +543,8 @@ fn an_error_pauses_the_queue_and_enter_with_a_new_draft_goes_first(version: Vers
 
     assert_eq!(run.count("session/prompt"), 1);
     assert_eq!(
-        run.state.queue_rows(),
-        ["Queue paused · Ctrl+X to send", "Queued 1: a"]
+        queue_lines(&run.state),
+        ["Queue paused | Ctrl+X send", "a | queued · Alt+Up edit"]
     );
 
     run.send("first");
@@ -561,7 +582,7 @@ fn steering_shows_sending_until_injected_then_joins_the_timeline() {
         steering["params"]["prompt"],
         json!([{ "type": "text", "text": "use the other file" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Sending: use the other file"]);
+    assert_eq!(queue_lines(&run.state), ["use the other file | sending"]);
     assert!(!run.session().timeline.items().iter().any(|item| {
         matches!(
             item,
@@ -574,7 +595,7 @@ fn steering_shows_sending_until_injected_then_joins_the_timeline() {
     let steering_id = run.id_of("_session/steering");
     run.respond(steering_id, json!({ "outcome": "injected" }));
 
-    assert!(run.state.queue_rows().is_empty());
+    assert!(queue_lines(&run.state).is_empty());
     match run.session().timeline.items().last() {
         Some(Item::Message(msg)) => {
             assert_eq!(msg.kind, MessageKind::User);
@@ -601,8 +622,11 @@ fn a_refused_steering_request_returns_to_the_front_of_the_queue_with_a_footer_me
     run.respond_error(steering_id, -32603, "boom");
 
     assert_eq!(
-        run.state.queue_rows(),
-        ["Queued 1: use the other file", "Queued 2: later"]
+        queue_lines(&run.state),
+        [
+            "use the other file | queued",
+            "later | queued · Alt+Up edit"
+        ]
     );
     assert_eq!(
         run.state.footer_message(),
@@ -626,8 +650,8 @@ fn send_now_without_steering_interrupts_and_sends_after_cancel() {
 
     assert_eq!(run.count("session/cancel"), 1);
     assert_eq!(
-        run.state.queue_rows(),
-        ["Queued 1: stop that", "Queued 2: later"]
+        queue_lines(&run.state),
+        ["stop that | queued", "later | queued · Alt+Up edit"]
     );
 
     run.respond(first_id, json!({ "stopReason": "cancelled" }));
@@ -637,7 +661,7 @@ fn send_now_without_steering_interrupts_and_sends_after_cancel() {
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "stop that" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
+    assert_eq!(queue_lines(&run.state), ["later | queued · Alt+Up edit"]);
 }
 
 // Scenario: prompt-turn > No prompt without the user > Prompt suggestion arrives
@@ -679,7 +703,7 @@ fn an_advertised_agent_command_is_queued_in_a_busy_session(version: Version) {
     run.send("/compact");
 
     assert_eq!(run.count("session/prompt"), 1);
-    assert_eq!(run.state.queue_rows(), ["Queued 1: /compact"]);
+    assert_eq!(queue_lines(&run.state), ["/compact | queued · Alt+Up edit"]);
 }
 
 /// The suffix of the notification of each event: `turn_end` and `error`.
@@ -754,8 +778,8 @@ fn steering_prompt_required_keeps_sending_until_the_turn_ends_and_goes_before_th
 
     // Still waiting for the running turn to finish.
     assert_eq!(
-        run.state.queue_rows(),
-        ["Sending: steer", "Queued 1: later"]
+        queue_lines(&run.state),
+        ["steer | sending", "later | queued · Alt+Up edit"]
     );
     assert_eq!(run.count("session/prompt"), 1);
 
@@ -766,7 +790,7 @@ fn steering_prompt_required_keeps_sending_until_the_turn_ends_and_goes_before_th
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "steer" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
+    assert_eq!(queue_lines(&run.state), ["later | queued · Alt+Up edit"]);
 }
 
 // Only v1: the test uses the v1 steering extension `_session/steering`.
@@ -791,7 +815,7 @@ fn a_normal_end_before_injected_steering_drains_the_queue_after_the_reply() {
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "later" }])
     );
-    assert!(run.state.queue_rows().is_empty());
+    assert!(queue_lines(&run.state).is_empty());
 }
 
 // Only v1: the test uses the v1 steering extension `_session/steering`.
@@ -814,7 +838,7 @@ fn a_normal_end_before_refused_steering_drains_the_returned_prompt_first() {
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "steer" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
+    assert_eq!(queue_lines(&run.state), ["later | queued · Alt+Up edit"]);
 }
 
 // Only v1: the test uses the v1 steering extension `_session/steering`.
@@ -834,8 +858,8 @@ fn an_abnormal_end_before_steering_reply_pauses_the_queue_after_the_reply() {
 
     assert_eq!(run.count("session/prompt"), 1);
     assert_eq!(
-        run.state.queue_rows(),
-        ["Queue paused · Ctrl+X to send", "Queued 1: later"]
+        queue_lines(&run.state),
+        ["Queue paused | Ctrl+X send", "later | queued · Alt+Up edit"]
     );
 
     // Refused after cancelled turn -> returned prompt is first and queue pauses.
@@ -852,11 +876,11 @@ fn an_abnormal_end_before_steering_reply_pauses_the_queue_after_the_reply() {
 
     assert_eq!(run.count("session/prompt"), 1);
     assert_eq!(
-        run.state.queue_rows(),
+        queue_lines(&run.state),
         [
-            "Queue paused · Ctrl+X to send",
-            "Queued 1: steer",
-            "Queued 2: later"
+            "Queue paused | Ctrl+X send",
+            "steer | queued",
+            "later | queued · Alt+Up edit"
         ]
     );
 }
@@ -884,7 +908,7 @@ fn a_normal_end_before_prompt_required_sends_only_the_steered_prompt() {
         run.last("session/prompt")["params"]["prompt"],
         json!([{ "type": "text", "text": "steer" }])
     );
-    assert_eq!(run.state.queue_rows(), ["Queued 1: later"]);
+    assert_eq!(queue_lines(&run.state), ["later | queued · Alt+Up edit"]);
 }
 
 in_both_versions!(

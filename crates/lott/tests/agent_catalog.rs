@@ -435,7 +435,7 @@ args = ["--picked"]
 
     terminal.press(b"\r");
     fixture.wait_for_lines("start.jsonl", 1);
-    wait_for_text(&terminal, "Connected: Fake Agent");
+    wait_for_text(&terminal, "Fake Agent");
 
     assert_eq!(fixture.records("start.jsonl")[0].args, ["--picked"]);
     assert!(!terminal.screen().contents().contains("Start fake?"));

@@ -73,7 +73,7 @@ fn row_text(buffer: &Buffer, y: u16) -> String {
 
 /// The row of the screen that starts with `prefix`.
 fn row_with(buffer: &Buffer, prefix: &str) -> Option<u16> {
-    (0..buffer.area.height).find(|&y| row_text(buffer, y).starts_with(prefix))
+    (0..buffer.area.height).find(|&y| row_text(buffer, y).trim_start().starts_with(prefix))
 }
 
 /// The column of the first cell of `needle` on row `y`.
@@ -96,7 +96,9 @@ fn the_plan_row_shows_inline_markdown() {
     let terminal = draw(&state, 60, 12);
     let buffer = terminal.backend().buffer();
     let y = row_with(buffer, "Plan").expect("a plan row");
-    assert_eq!(row_text(buffer, y), "Plan 0/1 ▸ Fix all tests");
+    assert_eq!(row_text(buffer, y).trim_start(), "Plan 0/1 ▸ Fix all tests");
+    // The plan row starts in column 4.
+    assert_eq!(column_of(buffer, y, "Plan"), 4);
     let all = column_of(buffer, y, "all");
     assert!(buffer[(all, y)].modifier.contains(Modifier::BOLD));
     let fix = column_of(buffer, y, "Fix");
@@ -117,9 +119,10 @@ fn a_long_entry_gives_one_row_that_ends_with_an_ellipsis() {
         .collect();
     assert_eq!(rows.len(), 1);
     let text = row_text(buffer, rows[0]);
-    assert!(text.starts_with("Plan 0/1 ▸ x"));
+    assert!(text.starts_with("    Plan 0/1 ▸ x"));
     assert!(text.ends_with('…'));
-    assert_eq!(text.chars().count(), 40);
+    // The last column stays empty.
+    assert_eq!(text.chars().count(), 39);
 }
 
 fn entry_table() -> Vec<PlanEntry> {
@@ -139,9 +142,12 @@ fn open_plan_rows(settings: Settings) -> (Vec<String>, Vec<Modifier>, Vec<Modifi
     let buffer = terminal.backend().buffer();
     let head = row_with(buffer, "Plan 1/4").expect("the open plan");
     let rows = (head + 1..head + 6).collect::<Vec<u16>>();
-    let text = rows.iter().map(|&y| row_text(buffer, y)).collect();
+    let text = rows
+        .iter()
+        .map(|&y| row_text(buffer, y).trim_start().to_owned())
+        .collect();
     // The modifiers of the mark and of the content of each entry.
-    let marks = rows.iter().map(|&y| buffer[(0, y)].modifier).collect();
+    let marks = rows.iter().map(|&y| buffer[(4, y)].modifier).collect();
     let contents = rows
         .iter()
         .map(|&y| {
@@ -195,7 +201,7 @@ fn the_smallest_screen_keeps_the_composer_and_the_plan_stays_in_the_view() {
     let buffer = terminal.backend().buffer();
     let regions = lott_tui::regions(&state, buffer.area);
     assert!(regions.transcript.height >= 1);
-    assert!(regions.composer.height >= 3);
+    assert!(regions.composer.height >= 2);
     assert_eq!(regions.footer.height, 1);
 
     // The plan view shows the four entries.

@@ -46,7 +46,7 @@ fn lott_draws_the_first_screen_on_the_alternate_screen() {
     assert!(terminal.output().contains(ENTER_ALTERNATE_SCREEN));
     let screen = terminal.screen();
     assert!(screen.alternate_screen());
-    assert!(screen.contents().starts_with(NAME_AND_VERSION));
+    assert!(screen.contents().contains(NAME_AND_VERSION));
 
     terminal.press(QUIT);
     terminal.wait_for_exit();
@@ -60,14 +60,13 @@ fn lott_draws_the_screen_again_when_the_terminal_shrinks() {
 
     terminal.resize(60, 20);
 
-    // The composer has rows 17 to 19 and the footer has row 20, with the hints.
+    // The composer has rows 18 and 19 and the footer has row 20, with the hints.
     terminal.wait_until("lott draws for 60x20", |terminal| {
         let screen = screen_of(terminal.output_since(seen).as_bytes(), 60, 20);
         let rows: Vec<String> = screen.rows(0, 60).collect();
-        rows[16].starts_with('┌')
-            && rows[16].ends_with('┐')
-            && rows[18].starts_with('└')
-            && rows[19].starts_with("? help")
+        rows[17].starts_with('─')
+            && rows[18].starts_with(" »")
+            && rows[19].starts_with(" Enter send")
     });
     // The parser of a 60-column screen keeps no wider row.
     let new_output = &terminal.output().into_bytes()[seen..];
@@ -94,12 +93,14 @@ fn one_ctrl_c_shows_the_hint_and_does_not_quit() {
     let mut terminal = lott();
 
     terminal.press(CTRL_C);
-    terminal.wait_until("the footer shows the hint", |t| footer(t) == QUIT_HINT);
+    terminal.wait_until("the footer shows the hint", |t| {
+        footer(t).trim() == QUIT_HINT
+    });
     thread::sleep(Duration::from_secs(3));
 
     assert!(terminal.is_running());
     // The hint ends with the 2 seconds of the second `Ctrl+C`.
-    assert_eq!(footer(&terminal), "? help · / commands · @ files");
+    assert_eq!(footer(&terminal).trim(), "Enter send  ? keys  / commands");
     terminal.press(QUIT);
     terminal.wait_for_exit();
 }
@@ -110,7 +111,7 @@ fn q_does_not_quit() {
 
     terminal.press(b"q");
     terminal.wait_until("the composer shows q", |t| {
-        rows(t).iter().any(|row| row.starts_with("│q "))
+        rows(t).iter().any(|row| row.starts_with(" »  q "))
     });
 
     assert!(terminal.is_running());

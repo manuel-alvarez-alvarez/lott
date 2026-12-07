@@ -209,7 +209,7 @@ fn enter_sends_the_prompt_and_the_row_shows_working(version: Version) {
     );
     wait_for_text(&terminal, "Working");
     wait_for_text(&terminal, "»  fix the test");
-    wait_for_text(&terminal, "│Ask Fake Agent");
+    wait_for_text(&terminal, "Message Fake Agent");
     std::fs::write(fixture.path("gate"), "").unwrap();
     wait_for_text_gone(&terminal, "Working");
     quit(&mut terminal);
@@ -231,7 +231,7 @@ fn a_finished_turn_clears_the_status_row(version: Version) {
     let mut terminal = ready(&fixture);
     terminal.press(b"go\r");
     wait_for_text(&terminal, "Working");
-    wait_for_text(&terminal, "Esc to interrupt");
+    wait_for_text(&terminal, "Esc interrupt");
 
     std::fs::write(fixture.path("gate"), "").unwrap();
 
@@ -265,7 +265,6 @@ fn esc_sends_the_cancel_and_the_row_shows_interrupting(version: Version) {
     assert_eq!(cancel["method"], "session/cancel");
     assert_eq!(cancel["params"]["sessionId"], "s1");
     wait_for_text(&terminal, "Interrupting");
-    assert!(!terminal.screen().contents().contains("Esc to interrupt"));
     std::fs::write(fixture.path("gate"), "").unwrap();
     wait_for_text_gone(&terminal, "Interrupting");
     quit(&mut terminal);
@@ -318,13 +317,13 @@ fn queue_while_starting_sends_when_session_becomes_ready(version: Version) {
     wait_for_text(&terminal, "Starting session");
 
     terminal.press(b"hello\r");
-    wait_for_text(&terminal, "Queued 1: hello");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
     assert!(lines(&fixture.path("prompts.jsonl")).is_empty());
 
     std::fs::write(fixture.path("ready"), "").unwrap();
     let sent = fixture.wait_for_lines("prompts.jsonl");
     assert_eq!(prompt_of(&sent[0]), ("s1".to_owned(), "hello".to_owned()));
-    wait_for_text_gone(&terminal, "Queued 1: hello");
+    wait_for_text_gone(&terminal, "queued · Alt+Up edit");
     // The keys quit only when the turn has ended. Its note shows then.
     wait_for_text(&terminal, "Done in");
     quit(&mut terminal);
@@ -354,14 +353,14 @@ fn queued_prompt_sends_after_normal_turn_end(version: Version) {
     // In v2, send now sends the prompt into the running turn, so the hint
     // differs (acp-v2, Prompt request of version 2).
     let hint = match version {
-        Version::V1 => "Ctrl+X: interrupt and send",
-        Version::V2 => "Ctrl+X: steer",
+        Version::V1 => "Ctrl+X interrupt and send",
+        Version::V2 => "Ctrl+X send now",
     };
     wait_for_text(&terminal, hint);
 
     terminal.press(b"then run the tests\r");
-    wait_for_text(&terminal, "Queued 1: then run the tests");
-    wait_for_text(&terminal, "Ask Fake Agent");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
+    wait_for_text(&terminal, "Message Fake Agent");
     assert_eq!(lines(&fixture.path("prompts.jsonl")).len(), 1);
 
     std::fs::write(fixture.path("gate1"), "").unwrap();
@@ -370,7 +369,7 @@ fn queued_prompt_sends_after_normal_turn_end(version: Version) {
         prompt_of(&sent[1]),
         ("s1".to_owned(), "then run the tests".to_owned())
     );
-    wait_for_text_gone(&terminal, "Queued 1: then run the tests");
+    wait_for_text_gone(&terminal, "queued · Alt+Up edit");
 
     std::fs::write(fixture.path("gate2"), "").unwrap();
     wait_for_text_gone(&terminal, "Working");
@@ -401,7 +400,7 @@ fn send_now_with_steering_shows_sending_and_clears_when_injected(version: Versio
     let mut terminal = ready(&fixture);
     terminal.press(b"first\r");
     wait_for_text(&terminal, "Working");
-    wait_for_text(&terminal, "Ctrl+X: steer");
+    wait_for_text(&terminal, "Ctrl+X steer");
 
     terminal.press(b"use the other file\x18");
     let received = fixture.wait_for_n_lines("messages.jsonl", 2);
@@ -412,10 +411,10 @@ fn send_now_with_steering_shows_sending_and_clears_when_injected(version: Versio
         steering["params"]["prompt"][0]["text"],
         "use the other file"
     );
-    wait_for_text(&terminal, "Sending: use the other file");
+    wait_for_text(&terminal, "sending");
 
     std::fs::write(fixture.path("steer"), "").unwrap();
-    wait_for_text_gone(&terminal, "Sending: use the other file");
+    wait_for_text_gone(&terminal, "sending");
 
     std::fs::write(fixture.path("done"), "").unwrap();
     wait_for_text_gone(&terminal, "Working");
@@ -451,7 +450,7 @@ fn send_now_with_refused_steering_returns_prompt_to_queue(version: Version) {
     wait_for_text(&terminal, "Working");
 
     terminal.press(b"use the other file\x18");
-    wait_for_text(&terminal, "Queued 1: use the other file");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
     wait_for_text(&terminal, "The agent did not take the message");
 
     std::fs::write(fixture.path("done"), "").unwrap();
@@ -489,18 +488,21 @@ fn send_now_without_steering_interrupts_and_sends_prompt(version: Version) {
     terminal.press(b"first\r");
     wait_for_text(&terminal, "Working");
     terminal.press(b"later\r");
-    wait_for_text(&terminal, "Queued 1: later");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
 
     terminal.press(b"stop that\x18");
     let cancel: Value = serde_json::from_str(&fixture.wait_for_lines("cancel.jsonl")[0]).unwrap();
     assert_eq!(cancel["method"], "session/cancel");
-    wait_for_text(&terminal, "Queued 1: stop that");
-    wait_for_text(&terminal, "Queued 2: later");
+    terminal.wait_until("the two queue rows show", |terminal| {
+        let screen = terminal.screen().contents();
+        screen.contains("stop that")
+            && screen.contains("later")
+            && screen.contains("queued · Alt+Up edit")
+            // The draft leaves the composer for the queue, above `later`.
+            && screen.find("stop that") < screen.rfind("later")
+    });
     let screen = terminal.screen().contents();
-    assert!(
-        screen.find("Queued 1: stop that") < screen.find("Queued 2: later"),
-        "{screen}"
-    );
+    assert!(screen.find("stop that") < screen.rfind("later"), "{screen}");
 
     std::fs::write(fixture.path("gate1"), "").unwrap();
     let sent = fixture.wait_for_n_lines("prompts.jsonl", 2);
@@ -508,13 +510,16 @@ fn send_now_without_steering_interrupts_and_sends_prompt(version: Version) {
         prompt_of(&sent[1]),
         ("s1".to_owned(), "stop that".to_owned())
     );
-    wait_for_text(&terminal, "Queued 1: later");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
     assert!(!terminal.screen().contents().contains("Queue paused"));
 
     std::fs::write(fixture.path("gate2"), "").unwrap();
     // `later` runs next on `end_turn`; quit confirms while `later` works.
     terminal.wait_until("later leaves the queue", |terminal| {
-        !terminal.screen().contents().contains("Queued 1: later")
+        !terminal
+            .screen()
+            .contents()
+            .contains("queued · Alt+Up edit")
     });
     // `Ctrl+C` interrupts a busy session, so `/quit` asks to quit.
     terminal.press(b"/quit\r");
@@ -541,21 +546,21 @@ fn agent_exit_pauses_the_queue_and_alt_up_pulls_it_back(version: Version) {
     terminal.press(b"first\r");
     wait_for_text(&terminal, "Working");
     terminal.press(b"queued work\r");
-    wait_for_text(&terminal, "Queued 1: queued work");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
 
     std::fs::write(fixture.path("exit"), "").unwrap();
-    wait_for_text(&terminal, "Queue paused · Ctrl+X to send");
-    wait_for_text(&terminal, "Queued 1: queued work");
+    wait_for_text(&terminal, "Ctrl+X send");
+    wait_for_text(&terminal, "queued · Alt+Up edit");
     wait_for_text_gone(&terminal, "Working");
     let screen = terminal.screen().contents();
     assert!(
-        screen.find("Queue paused · Ctrl+X to send") < screen.find("Queued 1: queued work"),
+        screen.find("Queue paused") < screen.find("queued work"),
         "{screen}"
     );
     assert_eq!(lines(&fixture.path("prompts.jsonl")).len(), 1);
 
     terminal.press(b"\x1b[1;3A");
-    wait_for_text_gone(&terminal, "Queued 1: queued work");
+    wait_for_text_gone(&terminal, "queued · Alt+Up edit");
     wait_for_text(&terminal, "queued work");
 
     terminal.press(b"\x03");

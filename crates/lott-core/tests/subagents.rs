@@ -502,8 +502,11 @@ fn the_child_view_shows_a_read_only_row_in_place_of_the_composer() {
     press(&mut state, "enter");
 
     assert_eq!(
-        state.child_view_row().as_deref(),
-        Some("Subagent Explore · read only · Esc: back")
+        state.child_view_row(),
+        Some((
+            "Subagent Explore · read only".to_owned(),
+            Some("Esc back".to_owned())
+        ))
     );
     assert!(state.child_view_open());
 }
@@ -516,8 +519,11 @@ fn the_row_of_a_child_with_no_title_has_no_title() {
     press(&mut state, "enter");
 
     assert_eq!(
-        state.child_view_row().as_deref(),
-        Some("Subagent · read only · Esc: back")
+        state.child_view_row(),
+        Some((
+            "Subagent · read only".to_owned(),
+            Some("Esc back".to_owned())
+        ))
     );
 }
 

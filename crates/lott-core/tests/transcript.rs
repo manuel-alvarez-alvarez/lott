@@ -329,7 +329,7 @@ fn page_up_scrolls_up_by_half_the_transcript_height() {
     let mut state = State::default();
     state.update(Event::Resize {
         columns: 80,
-        rows: 24,
+        rows: 23,
     });
     state.update(opened("s1"));
     // 200 rows: 200 consecutive notes (no empty row between notes).

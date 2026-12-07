@@ -331,31 +331,23 @@ fn rows(terminal: &Terminal) -> Vec<String> {
         .collect()
 }
 
+/// The text of the rows under the rule of the composer, from column 4 and
+/// with no send icon.
 fn composer_lines(terminal: &Terminal) -> Vec<String> {
     let all = rows(terminal);
-    let mut lines = Vec::new();
-    let mut inside = false;
-    for row in all {
-        if row.starts_with('┌') && !row.starts_with("┌Transcript") && !row.starts_with("┌Sessions")
-        {
-            inside = true;
-            continue;
-        }
-        if inside {
-            if row.starts_with('└') {
-                break;
-            }
-            let inner = row
-                .strip_prefix('│')
-                .unwrap_or(&row)
-                .strip_suffix('│')
-                .unwrap_or(&row)
-                .trim_end()
-                .to_owned();
-            lines.push(inner);
-        }
-    }
-    lines
+    let Some(rule) = all[..all.len() - 1]
+        .iter()
+        .rposition(|row| row.starts_with('─'))
+    else {
+        return Vec::new();
+    };
+    all[rule + 1..all.len() - 1]
+        .iter()
+        .map(|row| {
+            let text: String = row.chars().skip(4).collect();
+            text.trim_end().trim_end_matches('⏎').trim_end().to_owned()
+        })
+        .collect()
 }
 
 // Scenario: terminal-integration > Start probes > Probe table
@@ -516,7 +508,7 @@ fn shift_and_enter_with_the_protocol(version: Version) {
 
     // The agent saves its input after it read the request, so wait for its answer.
     terminal.wait_until("the agent connects", |t| {
-        t.screen().contents().contains("Connected: Echo")
+        t.screen().contents().contains("Echo")
     });
     terminal.press(CTRL_C);
     terminal.press(QUIT);
@@ -624,7 +616,7 @@ fn paste_with_a_line_break(version: Version) {
 
     // The agent saves its input after it read the request, so wait for its answer.
     terminal.wait_until("the agent connects", |t| {
-        t.screen().contents().contains("Connected: PasteAgent")
+        t.screen().contents().contains("PasteAgent")
     });
     terminal.press(CTRL_C);
     terminal.press(QUIT);
@@ -671,7 +663,7 @@ fn frame_with_synchronized_output_support(version: Version) {
     // The terminal can show the cells before the end of the frame arrives.
     terminal.wait_until("agent update draws and the frame ends", |t| {
         let delta = t.output_since(seen);
-        t.screen().contents().contains("Connected: SyncAgent")
+        t.screen().contents().contains("SyncAgent")
             && delta.rfind(END_SYNC) > delta.find("SyncAgent")
     });
 
@@ -701,7 +693,7 @@ fn frame_without_synchronized_output_support(version: Version) {
     let seen = terminal.mark();
     fs::write(&go, "").expect("trigger agent");
     terminal.wait_until("agent update draws", |t| {
-        t.screen().contents().contains("Connected: PlainAgent")
+        t.screen().contents().contains("PlainAgent")
     });
 
     let delta = &terminal.output_since(seen);
@@ -720,13 +712,13 @@ fn one_footer_change_writes_no_transcript_cell(version: Version) {
     let seen = terminal.mark();
     terminal.press(CTRL_C);
     terminal.wait_until("footer shows quit hint", |t| {
-        rows(t).last().map(String::as_str) == Some(QUIT_HINT)
+        rows(t).last().map(|row| row.trim()) == Some(QUIT_HINT)
     });
 
     let delta = &terminal.output_since(seen);
     let fresh = screen_of(delta.as_bytes(), 100, 30);
-    // Transcript occupies rows 0..26 on a 100x30 terminal with empty draft.
-    for row in 0..26 {
+    // Transcript occupies rows 0..27 on a 100x30 terminal with empty draft.
+    for row in 0..27 {
         let line: String = (0..100)
             .map(|col| fresh.cell(row, col).unwrap().contents())
             .collect();
@@ -924,7 +916,7 @@ fn agent_writes_while_lott_is_stopped(version: Version) {
     fs::write(env.path("continue"), "").expect("continue written");
 
     terminal.wait_until("lott reads agent messages after SIGCONT", |t| {
-        t.screen().contents().contains("Connected: abc")
+        t.screen().contents().contains("abc")
     });
     assert!(
         rustix::process::test_kill_process(agent_pid).is_ok(),

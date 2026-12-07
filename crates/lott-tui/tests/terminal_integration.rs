@@ -210,10 +210,10 @@ fn cursor_is_shown_at_caret_in_composer_and_hidden_in_viewer() {
         .draw(|frame| lott_tui::view(&state, frame))
         .unwrap();
     let regions = lott_tui::regions(&state, ratatui::layout::Rect::new(0, 0, 40, 10));
-    // Border is 1 cell wide, `a` is at x+1, `b` at x+2, `c` at x+3.
+    // The draft starts in column 4: `a` is at x+4, `b` at x+5, `c` at x+6.
     assert_eq!(
         terminal.backend_mut().get_cursor_position().unwrap(),
-        Position::new(regions.composer.x + 1 + 2, regions.composer.y + 1)
+        Position::new(regions.composer.x + 4 + 2, regions.composer.y + 1)
     );
 
     // Open the transcript viewer: no cursor position is set, so the cursor is hidden.
@@ -271,7 +271,7 @@ fn a_small_screen_shows_one_line_and_keeps_the_draft() {
     resize(&mut state, 80, 24);
     let large = screen_rows(&state, 80, 24);
     assert!(
-        large.iter().any(|row| row.starts_with("│abc ")),
+        large.iter().any(|row| row.starts_with(" »  abc ")),
         "the composer shows the draft: {large:#?}"
     );
     assert_eq!(state.draft(), "abc");
@@ -287,10 +287,10 @@ fn the_smallest_screen_shows_the_composer_and_the_footer() {
         !rows.iter().any(|row| row.contains("Terminal too small")),
         "{rows:#?}"
     );
-    // The composer border and the footer are the last rows.
+    // The composer rule, the composer row and the footer are the last rows.
     assert!(
-        rows[6].starts_with('┌') && rows[8].starts_with('└'),
+        rows[7].starts_with('─') && rows[8].starts_with(" »"),
         "{rows:#?}"
     );
-    assert!(rows[9].starts_with("? help"), "{rows:#?}");
+    assert!(rows[9].starts_with(" Enter send"), "{rows:#?}");
 }

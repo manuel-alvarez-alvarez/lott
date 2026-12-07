@@ -105,7 +105,7 @@ fn only_the_elapsed_time_changes_in_a_busy_turn_without_animations() {
         previous = next;
     }
     // The still mark is the `in progress` icon of the `icons` capability.
-    assert_eq!(previous[(0, y)].symbol(), "●", "a still mark");
+    assert_eq!(previous[(1, y)].symbol(), "●", "a still mark");
     assert_eq!(
         state.deadline().map(|d| d - base),
         Some(Duration::from_secs(1))
@@ -120,7 +120,7 @@ fn the_spinner_cell_changes_in_a_busy_turn_with_animations() {
     let first = frame_at(&state, base);
     let y = row_of(&first, "Working");
     let later = frame_at(&state, base + Duration::from_millis(300));
-    assert!(changed(&first, &later).contains(&(0, y)));
+    assert!(changed(&first, &later).contains(&(1, y)));
 }
 
 // Scenario: accessibility > Elapsed time > One update for each second
@@ -352,29 +352,22 @@ fn the_shared_symbols_have_their_ascii_forms() {
     state.set_footer_message("A long message that cannot fit in the footer of this screen at all");
     let terminal = screen(&state);
     let rows = lines(terminal.backend().buffer());
-    // The corners, the horizontal line and the vertical line of a border.
-    let top = rows
+    // The rule of the composer has `-`, and its row has the ASCII icons.
+    let rule = rows
         .iter()
-        .position(|r| r.starts_with('+'))
-        .expect("a border");
-    assert!(
-        rows[top].starts_with('+') && rows[top].ends_with('+'),
-        "{}",
-        rows[top]
-    );
-    assert!(rows[top][1..rows[top].len() - 1].chars().all(|c| c == '-'));
-    assert!(rows[top + 1].starts_with('|') && rows[top + 1].ends_with('|'));
-    let bottom = rows[top + 1..]
-        .iter()
-        .position(|r| r.starts_with('+'))
-        .expect("a bottom");
-    assert!(rows[top + 1 + bottom].ends_with('+'));
+        .position(|r| !r.is_empty() && r.chars().all(|c| c == '-'))
+        .expect("a rule");
+    let row = &rows[rule + 1];
+    assert_eq!(row.chars().nth(1), Some('>'), "{row:?}");
+    assert_eq!(row.trim_end().chars().last(), Some('<'), "{row:?}");
     // The ellipsis of a cut message.
     assert!(rows.last().unwrap().contains("..."), "{rows:?}");
-    // The separator of the status row.
+    // The spinner of the status row is an ASCII mark in column 1: a frame, or the
+    // still mark of a screen with no motion.
     assert!(
-        rows.iter()
-            .any(|r| r.contains("Working") && r.contains(" - ")),
+        rows.iter().any(
+            |r| r.contains("Working") && r.chars().nth(1).is_some_and(|c| "|/-\\*".contains(c))
+        ),
         "{rows:?}"
     );
 }

@@ -591,11 +591,18 @@ fn the_resume_line_comes_after_the_terminal_restore(version: Version) {
             .end_turn("end_turn"),
     );
     let mut terminal = fixture.lott();
-    wait_for_text(&terminal, "Type a prompt");
+    terminal.wait_until("the first session is ready", |t| {
+        let screen = t.screen().contents();
+        screen.contains("Write a request.")
+            && screen.contains("Connected")
+            && !screen.contains("Starting session")
+    });
 
     terminal.press(b"hi\r");
     wait_for_text(&terminal, "»  hi");
     wait_for_text_gone(&terminal, "Working");
+    // The keys quit only when the turn has ended. Its note shows then.
+    wait_for_text(&terminal, "Done in");
     quit(&mut terminal);
 
     let output = terminal.output();

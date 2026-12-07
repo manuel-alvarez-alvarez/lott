@@ -83,7 +83,7 @@ impl Fixture {
         command.env("XDG_STATE_HOME", self.path("state"));
         let terminal = Terminal::start(command);
         terminal.wait_until("the session is ready", |terminal| {
-            terminal.screen().contents().contains("Ask fake")
+            terminal.screen().contents().contains("Message fake")
         });
         terminal
     }
@@ -120,7 +120,7 @@ fn the_editor_has_the_primary_screen_and_lott_draws_again_after_it(version: Vers
     fixture.release();
     terminal.wait_until("the full screen is back", |terminal| {
         let screen = terminal.screen();
-        screen.alternate_screen() && screen.contents().contains("Ask fake")
+        screen.alternate_screen() && screen.contents().contains("Message fake")
     });
     assert!(terminal.input_mode_changed());
 

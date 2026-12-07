@@ -459,7 +459,7 @@ fn assert_name(version: Version, result: Value, expected: &str) {
     let fixture = Fixture::new(version, Script::new().handshake(result));
     let mut terminal = fixture.lott_with_agent();
 
-    wait_for_text(&terminal, &format!("Connected: {expected}"));
+    wait_for_text(&terminal, expected);
 
     quit(&mut terminal);
 }
@@ -483,7 +483,11 @@ fn the_agent_name_is_the_name_without_a_title(version: Version) {
 
     wait_for_text(&terminal, "Connected");
 
-    assert!(rows(&terminal).contains(&"Connected: fake".to_owned()));
+    assert!(
+        rows(&terminal)
+            .iter()
+            .any(|row| row.contains("lott ") && row.contains("fake"))
+    );
     quit(&mut terminal);
 }
 
@@ -724,11 +728,11 @@ fn a_failure_shows_the_last_10_error_lines(version: Version) {
     let rows = rows(&terminal);
     for number in 3..=12 {
         assert!(
-            rows.contains(&format!("line-{number}")),
+            rows.contains(&format!("    line-{number}")),
             "line-{number}: {rows:?}"
         );
     }
-    assert!(!rows.contains(&"line-2".to_owned()), "{rows:?}");
+    assert!(!rows.contains(&"    line-2".to_owned()), "{rows:?}");
     quit(&mut terminal);
 }
 
@@ -762,7 +766,7 @@ fn an_escape_sequence_in_the_name_does_not_reach_the_terminal(version: Version) 
     );
     let mut terminal = fixture.lott_with_agent();
 
-    wait_for_text(&terminal, "Connected: Evil");
+    wait_for_text(&terminal, "Evil");
 
     assert!(!terminal.output().contains("\x1b]0;pwned"));
     quit(&mut terminal);
@@ -852,7 +856,7 @@ fn a_notification_and_an_invalid_line_keep_the_connection(version: Version) {
 
     thread::sleep(Duration::from_millis(200));
     assert!(terminal.is_running());
-    wait_for_text(&terminal, "Connected: Fake Agent");
+    wait_for_text(&terminal, "Fake Agent");
     let screen = terminal.screen().contents();
     assert!(!screen.contains("hello"), "{screen}");
     quit(&mut terminal);

@@ -149,10 +149,10 @@ fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -173,10 +173,10 @@ fn interleaved_message_ids_assemble_in_first_seen_order() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -275,10 +275,10 @@ fn image_block_between_texts_shows_on_its_own_line_between_them() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -365,11 +365,11 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     "                                        "
     "                                        "
     "                                        "
-    "⠋ Working 0s · Esc to interrupt         "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "Enter queue · Ctrl+X: interrupt and send"
+    "                                        "
+    " ⠋  Working 0s                          "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter queue  Ctrl+X interrupt and send "
     "#);
     // The gutter is empty, and the text starts in column 4 on the plane.
     for x in 0..4 {
@@ -415,10 +415,10 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -588,10 +588,10 @@ fn open_code_fence_shows_label_and_code_with_no_backticks() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -790,10 +790,10 @@ fn ten_column_table_on_40_col_screen_renders_as_stacked_records() {
     "    C10: v10                            "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -895,10 +895,10 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
     "    }                                   "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
     let buf = terminal.backend().buffer();
     // `fn` is highlighted via `.rs` extension.
@@ -994,7 +994,7 @@ fn thoughts_toggle_updates_visible_session_and_footer_only() {
     assert_eq!(row_text(buf, 0).trim_end(), " ∴  a1");
     assert_eq!(row_text(buf, 2).trim_end(), "    a2");
     // The footer also shows the agent and the session count after the message.
-    assert!(row_text(buf, 9).trim_end().starts_with("Thoughts shown"));
+    assert!(row_text(buf, 9).trim_end().starts_with(" Thoughts shown"));
 
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
     assert_eq!(transcript_rows(&state, 40, 10)[0], " ∴  Thought · b1");
@@ -1026,7 +1026,7 @@ fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
     let buf = terminal.backend().buffer();
     assert_eq!(row_text(buf, 0).trim_end(), " ∴  one");
     assert_eq!(row_text(buf, 2).trim_end(), "    two");
-    assert!(row_text(buf, 9).trim_end().starts_with("Full detail"));
+    assert!(row_text(buf, 9).trim().starts_with("Full detail"));
 
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
     assert_eq!(transcript_rows(&state, 40, 10)[0], " ∴  Thought · one");
@@ -1089,15 +1089,15 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
             }),
         ));
     }
-    // Half a page on 20-row transcript moves up by 10 rows (181..=200 -> 171..=190).
+    // Half a page on 21-row transcript moves up by 10 rows (180..=200 -> 170..=190).
     assert_eq!(
         transcript_rows(&state, 60, 24).last().unwrap(),
         " ·  row 200"
     );
     state.update(key("pageup"));
     let scrolled = transcript_rows(&state, 60, 24);
-    assert_eq!(scrolled[0], " ·  row 171");
-    assert_eq!(scrolled[19], " ·  row 190");
+    assert_eq!(scrolled[0], " ·  row 170");
+    assert_eq!(scrolled[20], " ·  row 190");
 
     // Three new items -> `↓ 3 new` on the last transcript row, rows above stay unchanged.
     state.update(update("s1", agent_chunk(None, &"extra\n\n".repeat(25))));
@@ -1110,21 +1110,21 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
         tool_call("t2", Some("Read 2"), Some(ToolStatus::Completed)),
     ));
     let with_new = transcript_rows(&state, 60, 24);
-    assert_eq!(&scrolled[..19], &with_new[..19]);
-    assert_eq!(with_new[19], "    ↓ 3 new");
+    assert_eq!(&scrolled[..20], &with_new[..20]);
+    assert_eq!(with_new[20], "    ↓ 3 new");
 
     // Ctrl+End returns to the end and clears `↓ 3 new`.
     state.update(key("ctrl+end"));
     let back = transcript_rows(&state, 60, 24);
     assert_eq!(
-        back[19],
+        back[20],
         "    • Read 2                                              ✓"
     );
     assert!(back.iter().all(|r| !r.contains("new")));
 
     // New text while following stays in view.
     state.update(update("s1", agent_chunk(None, "new line")));
-    assert_eq!(transcript_rows(&state, 60, 24)[19], " ◇  new line");
+    assert_eq!(transcript_rows(&state, 60, 24)[20], " ◇  new line");
 
     // Growing item after scroll up shows no `new` row.
     state.update(key("pageup"));
@@ -1267,10 +1267,10 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
     assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
 
@@ -1327,10 +1327,10 @@ fn spacing_leaves_one_empty_row_around_messages_and_a_run_of_tool_calls() {
     " ◇  Last                                "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 }
 
@@ -1343,16 +1343,16 @@ fn empty_session_shows_hint_until_first_item_arrives() {
 
     let empty = draw(&state, 40, 10);
     assert_snapshot!(empty.backend(), @r#"
-    "Type a prompt. ? for help.              "
+    " ◇  lott 0.1.0                          "
+    "                                        "
+    "    Connecting                          "
     "                                        "
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  ? keys  / commands         "
     "#);
 
     typed(&mut state, "hello");
@@ -1506,10 +1506,10 @@ fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
     assert_eq!(buf[(1, 0)].fg, Color::Yellow);
     for x in 4..(4 + "Rate limit near".len() as u16) {
@@ -1582,7 +1582,7 @@ fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark(
     assert_eq!(row_text(buf, 0).trim_end(), " ✗  Upstream fault");
     assert_eq!(buf[(1, 0)].fg, Color::Red);
     assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
-    assert!(row_text(buf, 5).contains("Working"));
+    assert!(row_text(buf, 6).contains("Working"));
 }
 
 // Scenario: transcript > Notices are not history > Session opened again
@@ -1658,10 +1658,10 @@ fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 
     // Spinner advances on the next frame for both `in_progress` and unknown status.
@@ -1711,10 +1711,10 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
     "                                        "
     "                                        "
     "                                        "
-    "┌──────────────────────────────────────┐"
-    "│Connecting                            │"
-    "└──────────────────────────────────────┘"
-    "? help · / commands · @ files           "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    " Enter send  F3 select  ? keys          "
     "#);
 
     // Open the summary with `Ctrl+O`: shows Markdown `final` in bold and not `one`.

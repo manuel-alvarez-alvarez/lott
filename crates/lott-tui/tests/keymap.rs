@@ -19,6 +19,18 @@ use lott_core::{
 };
 use lott_tui::{Decoded, Decoder, ESC_TIMEOUT};
 
+/// Each row of the queue in the live area: its text, and its fact after `|`.
+fn queue_lines(state: &State) -> Vec<String> {
+    state
+        .queue_rows()
+        .into_iter()
+        .map(|row| match row.fact {
+            Some(fact) => format!("{} | {fact}", row.text),
+            None => row.text,
+        })
+        .collect()
+}
+
 /// A row of a key table: the action and its keys.
 type Row = (&'static str, &'static [&'static str]);
 
@@ -525,7 +537,7 @@ fn the_byte_of_ctrl_x_runs_send_now_while_the_session_is_busy() {
         state.take_commands(),
         [ModelCommand::Interrupt("s1".into())]
     );
-    assert_eq!(state.queue_rows(), ["Queued 1: stop"]);
+    assert_eq!(queue_lines(&state), ["stop | queued · Alt+Up edit"]);
 }
 
 // Scenario: keymap > Key names > Upper case letter
