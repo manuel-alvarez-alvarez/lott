@@ -1,14 +1,16 @@
 //! The footer: the hints or the message on the left, the items of the
 //! session on screen on the right.
 
+use lott_core::composer;
 use lott_core::model::{Activity, Session, token_count};
 use lott_core::safety::{DisplayOptions, display_width, truncate_to_width_ellipsis};
-use lott_core::settings::{Colors, footer_names};
+use lott_core::settings::footer_names;
+use lott_core::theme::Role;
 use lott_core::{Connection, Context, State};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::QUIT_HINT;
+use crate::palette::Palette;
 
 /// The text between two parts of a side.
 const SEPARATOR: &str = " · ";
@@ -37,6 +39,8 @@ struct Item {
     level: Level,
     /// `true` while a set request for this option is pending.
     dim: bool,
+    /// The colour role of an item that has its own.
+    role: Option<Role>,
 }
 
 /// The footer of `state` as one line of `width` columns.
@@ -90,19 +94,29 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
     let left_text = left.join(SEPARATOR);
     let right_width = joined_width(items.iter().map(|item| item.text.as_str()));
     let pad = width.saturating_sub(display_width(&left_text) + right_width);
-    let mut spans = vec![Span::raw(left_text), Span::raw(" ".repeat(pad))];
-    let colour = state.settings().ui.colors != Colors::None;
+    let pal = Palette::of(state);
+    // The hints have less weight than a message.
+    let left_style = if left_is_message {
+        pal.text(Role::Text)
+    } else {
+        pal.dim()
+    };
+    let mut spans = vec![
+        Span::styled(left_text, left_style),
+        Span::raw(" ".repeat(pad)),
+    ];
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw(SEPARATOR));
         }
-        let mut style = match item.level {
-            Level::Warning if colour => Style::new().yellow(),
-            Level::Error if colour => Style::new().red(),
-            _ => Style::new(),
+        let mut style = match (item.level, item.role) {
+            (Level::Warning, _) => pal.text(Role::Warning),
+            (Level::Error, _) => pal.text(Role::Error),
+            (Level::Normal, Some(role)) => pal.text(role),
+            (Level::Normal, None) => pal.text(Role::Text),
         };
         if item.dim {
-            style = style.dim();
+            style = style.patch(pal.dim());
         }
         spans.push(Span::styled(item.text, style));
     }
@@ -171,9 +185,18 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
         .filter_map(|name| {
             let mut level = Level::Normal;
             let mut dim = false;
+            let mut role = None;
             let text = match name {
                 "agent" => connected.map(|name| cut(name, AGENT_WIDTH)),
                 "mode" | "model" | "thought_level" => {
+                    if name == "mode" {
+                        // The mode name has the first value of the option while it is the default.
+                        role = Some(if session.and_then(composer::mode_label).is_some() {
+                            Role::ModeOther
+                        } else {
+                            Role::ModeDefault
+                        });
+                    }
                     state.footer_option(name).map(|(text, pending)| {
                         dim = pending;
                         cut(&text, NAME_WIDTH)
@@ -235,6 +258,7 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
                 text,
                 level,
                 dim,
+                role,
             })
         })
         .collect()

@@ -952,7 +952,7 @@ fn wrap_plain(spans: &[TranscriptSpan], width: usize) -> Vec<TranscriptRow> {
     rows
 }
 
-fn terminal_span(span: &StyledSpan) -> TranscriptSpan {
+pub(super) fn terminal_span(span: &StyledSpan) -> TranscriptSpan {
     let TerminalStyle {
         fg,
         bg,

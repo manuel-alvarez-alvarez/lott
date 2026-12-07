@@ -140,7 +140,9 @@ impl LinkBackend {
             let mut out = io::stdout().lock();
             write!(out, "\x1b]8;id={};{}\x1b\\", link.number(), link.target())?;
         }
-        self.inner.draw(cells.into_iter())?;
+        // The bytes come from `sgr`, so that an ANSI colour has its own code.
+        let bytes = crate::sgr::encode(cells.into_iter());
+        io::stdout().lock().write_all(&bytes)?;
         if link.is_some() {
             // A hyperlink ends before the next cell, and a style stays on.
             let mut out = io::stdout().lock();

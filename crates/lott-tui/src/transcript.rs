@@ -5,16 +5,17 @@ use std::time::Instant;
 
 use lott_core::State;
 use lott_core::mouse::SelectView;
-use lott_core::safety::{AnsiColor, TerminalColor};
-use lott_core::settings::{Background, Colors};
+use lott_core::theme::Role;
 use lott_core::transcript::{
     Highlight, RowBg, SpanRole, SpanStyle, TranscriptRow, ViewerFrame, WordBg,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear};
+
+use crate::palette::Palette;
 
 /// Render the visible session's transcript into `area`.
 pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now: Instant) {
@@ -22,9 +23,7 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
         return;
     }
     let tf = state.transcript_frame_at(area.width, area.height, now);
-    let settings = state.settings();
-    let colors_enabled = settings.ui.colors != Colors::None;
-    let theme = ThemePalette::from_settings(settings);
+    let theme = Palette::of(state);
     let fill_width =
         u16::try_from(tf.text_width.min(usize::from(area.width))).unwrap_or(area.width);
     let hyperlinks = state.hyperlinks_on();
@@ -37,13 +36,9 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
             break;
         }
         let row_rect = Rect::new(area.x, area.y + rel_y, fill_width, 1);
-        let row_bg = if colors_enabled {
-            theme.row_bg(row.bg)
-        } else {
-            None
-        };
-        if let Some(bg) = row_bg {
-            let mut bg_style = Style::new().bg(bg);
+        let row_bg = row_background(row.bg);
+        if let Some(role) = row_bg {
+            let mut bg_style = theme.fill(role);
             if row.dimmed {
                 bg_style = bg_style.add_modifier(Modifier::DIM);
             }
@@ -61,16 +56,21 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
                 x = x.saturating_add(width);
             }
         }
-        let line = to_ratatui_line(
-            row,
-            row_bg,
-            colors_enabled,
-            &theme,
-            spinner_frame(state, now),
-        );
+        let line = to_ratatui_line(row, row_bg, &theme, spinner_frame(state, now));
         frame.render_widget(line, row_rect);
     }
     show_selection(state, SelectView::Transcript, area, fill_width, frame);
+}
+
+/// The role of the background of a row.
+fn row_background(bg: RowBg) -> Option<Role> {
+    match bg {
+        RowBg::None => None,
+        RowBg::User => Some(Role::UserBackground),
+        RowBg::Code => Some(Role::CodeBackground),
+        RowBg::DiffAdded => Some(Role::DiffAddedBackground),
+        RowBg::DiffRemoved => Some(Role::DiffRemovedBackground),
+    }
 }
 
 /// Show the selected cells of `view` with the roles `selection_background`
@@ -80,7 +80,7 @@ fn show_selection(state: &State, view: SelectView, origin: Rect, width: u16, fra
     let Some(cells) = state.selection().filter(|cells| cells.view == view) else {
         return;
     };
-    let style = selection_style(state.settings());
+    let style = Palette::of(state).selected();
     for row in cells.start.1..=cells.end.1 {
         if row >= origin.height {
             break;
@@ -102,61 +102,12 @@ fn show_selection(state: &State, view: SelectView, origin: Rect, width: u16, fra
     }
 }
 
-/// The style of the selected row: the roles `selection_background` and
-/// `selection_text` of the theme. The theme `terminal` and the depth `none`
-/// give `reverse` and the default text colour.
-pub(crate) fn selection_style(settings: &lott_core::Settings) -> Style {
-    if settings.ui.colors == Colors::None {
-        return Style::new().add_modifier(Modifier::REVERSED);
-    }
-    let pick = |truecolor: (Color, Color), ansi256: (Color, Color), ansi16: (Color, Color)| {
-        let (bg, fg) = match settings.ui.colors {
-            Colors::Ansi256 => ansi256,
-            Colors::Ansi16 => ansi16,
-            _ => truecolor,
-        };
-        Style::new().bg(bg).fg(fg)
-    };
-    match settings.ui.theme.as_str() {
-        "dark" | "dark-colorblind" => pick(
-            (Color::Rgb(68, 68, 68), Color::Rgb(255, 255, 255)),
-            (Color::Indexed(238), Color::Indexed(231)),
-            (Color::DarkGray, Color::White),
-        ),
-        "light" | "light-colorblind" => pick(
-            (Color::Rgb(208, 208, 208), Color::Rgb(0, 0, 0)),
-            (Color::Indexed(252), Color::Indexed(16)),
-            (Color::Gray, Color::Black),
-        ),
-        _ => Style::new().add_modifier(Modifier::REVERSED),
-    }
-}
-
 /// Split `line` at the highlights, and style each highlighted run.
-fn highlighted(
-    line: Line<'static>,
-    highlights: &[Highlight],
-    colors_enabled: bool,
-    theme: &ThemePalette,
-) -> Line<'static> {
+fn highlighted(line: Line<'static>, highlights: &[Highlight], theme: &Palette) -> Line<'static> {
     if highlights.is_empty() {
         return line;
     }
-    let style_of = |current: bool| {
-        if colors_enabled && theme.match_colors {
-            let bg = match (current, theme.light_bg) {
-                (true, false) => Color::Rgb(176, 112, 0),
-                (false, false) => Color::Rgb(84, 76, 0),
-                (true, true) => Color::Rgb(255, 170, 60),
-                (false, true) => Color::Rgb(255, 235, 150),
-            };
-            Style::new().bg(bg)
-        } else if current {
-            Style::new().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::new().add_modifier(Modifier::UNDERLINED)
-        }
-    };
+    let style_of = |current: bool| theme.found(current);
     let mut out: Vec<Span<'static>> = Vec::new();
     let mut at = 0usize;
     for span in line.spans {
@@ -204,15 +155,14 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         list,
     } = view;
     let settings = state.settings();
-    let colors_enabled = settings.ui.colors != Colors::None;
-    let theme = ThemePalette::from_settings(settings);
+    let theme = Palette::of(state);
     let mark = if settings.ui.ascii { "|" } else { "\u{258c}" };
     let body = area.height.saturating_sub(1);
     let fill = u16::try_from(text_width.min(usize::from(area.width.saturating_sub(1))))
         .unwrap_or(area.width);
     if empty {
         frame.render_widget(
-            Line::from("No items").dim(),
+            Line::from("No items").style(theme.dim()),
             Rect::new(area.x, area.y, area.width, 1.min(body)),
         );
     }
@@ -225,24 +175,19 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         }
         let y = area.y + rel_y;
         if viewer_row.marked {
-            let mut style = Style::new();
-            if colors_enabled {
-                style = style.fg(Color::Cyan);
-            }
-            frame.render_widget(Span::styled(mark, style), Rect::new(area.x, y, 1, 1));
+            frame.render_widget(
+                Span::styled(mark, theme.text(Role::Accent)),
+                Rect::new(area.x, y, 1, 1),
+            );
         }
         let row = viewer_row.row;
         let row_rect = Rect::new(area.x + 1, y, fill, 1);
-        let row_bg = if colors_enabled {
-            theme.row_bg(row.bg)
-        } else {
-            None
-        };
-        if let Some(bg) = row_bg {
-            frame.buffer_mut().set_style(row_rect, Style::new().bg(bg));
+        let row_bg = row_background(row.bg);
+        if let Some(role) = row_bg {
+            frame.buffer_mut().set_style(row_rect, theme.fill(role));
         }
-        let line = to_ratatui_line(row, row_bg, colors_enabled, &theme, " ");
-        let line = highlighted(line, &viewer_row.highlights, colors_enabled, &theme);
+        let line = to_ratatui_line(row, row_bg, &theme, " ");
+        let line = highlighted(line, &viewer_row.highlights, &theme);
         frame.render_widget(line, row_rect);
     }
     let rows_area = Rect::new(area.x + 1, area.y, fill, body);
@@ -259,7 +204,9 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         let top = area.y + body - height;
         let rect = Rect::new(area.x, top, area.width, height);
         frame.render_widget(Clear, rect);
-        let block = Block::bordered().title("Code blocks");
+        let block = Block::bordered()
+            .border_style(theme.text(Role::BorderFocus))
+            .title(Line::styled("Code blocks", theme.text(Role::Accent)));
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         for (idx, text) in list.rows.iter().enumerate() {
@@ -271,7 +218,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
             }
             let line = Line::from(text.clone());
             let line = if idx == list.selected {
-                line.style(Style::new().add_modifier(Modifier::REVERSED))
+                line.style(theme.selected())
             } else {
                 line
             };
@@ -290,31 +237,28 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
                 .min(area.width.saturating_sub(1));
         frame.set_cursor_position(Position::new(x, status_rect.y));
     } else {
-        frame.render_widget(Line::from(status).bold(), status_rect);
+        frame.render_widget(
+            Line::from(status).style(theme.text(Role::Accent)),
+            status_rect,
+        );
     }
 }
 
 /// The lines of `rows`, styled as the transcript styles its rows.
 pub(crate) fn styled_lines(state: &State, rows: Vec<TranscriptRow>) -> Vec<Line<'static>> {
-    let colors_enabled = state.settings().ui.colors != Colors::None;
-    let theme = ThemePalette::from_settings(state.settings());
+    let theme = Palette::of(state);
     rows.into_iter()
         .map(|row| {
-            let row_bg = if colors_enabled {
-                theme.row_bg(row.bg)
-            } else {
-                None
-            };
-            to_ratatui_line(row, row_bg, colors_enabled, &theme, " ")
+            let row_bg = row_background(row.bg);
+            to_ratatui_line(row, row_bg, &theme, " ")
         })
         .collect()
 }
 
 fn to_ratatui_line(
     row: TranscriptRow,
-    row_bg: Option<Color>,
-    colors_enabled: bool,
-    theme: &ThemePalette,
+    row_bg: Option<Role>,
+    theme: &Palette,
     spinner: &str,
 ) -> Line<'static> {
     let dimmed = row.dimmed;
@@ -322,7 +266,7 @@ fn to_ratatui_line(
         .spans
         .into_iter()
         .map(|s| {
-            let style = span_style(s.style, dimmed, row_bg, colors_enabled, theme);
+            let style = span_style(s.style, dimmed, row_bg, theme);
             let text = if s.style.spinner {
                 spinner.to_owned()
             } else {
@@ -334,26 +278,57 @@ fn to_ratatui_line(
     Line::from(spans)
 }
 
-fn span_style(
-    s: SpanStyle,
-    row_dimmed: bool,
-    row_bg: Option<Color>,
-    colors_enabled: bool,
-    theme: &ThemePalette,
-) -> Style {
-    let mut style = Style::new();
-    if colors_enabled {
-        if let Some(fg) = s.fg.and_then(terminal_colour).or_else(|| theme.fg(s.role)) {
-            style = style.fg(fg);
-        }
-        let bg = if s.code_bg {
-            theme.code_bg.or(row_bg)
-        } else {
-            s.bg.and_then(terminal_colour).or(row_bg)
-        };
-        if let Some(bg) = bg {
-            style = style.bg(bg);
-        }
+/// The role of the colour of a span.
+fn role_of(role: SpanRole) -> Role {
+    match role {
+        SpanRole::Text => Role::Text,
+        SpanRole::TextDim => Role::TextDim,
+        SpanRole::Accent => Role::Accent,
+        SpanRole::User => Role::User,
+        SpanRole::Agent => Role::Agent,
+        SpanRole::Thought => Role::Thought,
+        SpanRole::Success => Role::Success,
+        SpanRole::Warning => Role::Warning,
+        SpanRole::Error => Role::Error,
+        SpanRole::Info => Role::Info,
+        SpanRole::Border => Role::Border,
+        SpanRole::Link => Role::Link,
+        SpanRole::SyntaxKeyword => Role::SyntaxKeyword,
+        SpanRole::SyntaxString => Role::SyntaxString,
+        SpanRole::SyntaxComment => Role::SyntaxComment,
+        SpanRole::SyntaxNumber => Role::SyntaxNumber,
+        SpanRole::SyntaxType => Role::SyntaxType,
+        SpanRole::SyntaxFunction => Role::SyntaxFunction,
+        SpanRole::SyntaxConstant => Role::SyntaxConstant,
+        SpanRole::SyntaxOperator => Role::SyntaxOperator,
+        SpanRole::SyntaxPunctuation => Role::SyntaxPunctuation,
+        SpanRole::Shell => Role::Shell,
+        SpanRole::DiffAdded => Role::DiffAdded,
+        SpanRole::DiffRemoved => Role::DiffRemoved,
+        SpanRole::DiffContext => Role::DiffContext,
+    }
+}
+
+fn span_style(s: SpanStyle, row_dimmed: bool, row_bg: Option<Role>, theme: &Palette) -> Style {
+    let word_bg = match s.word_bg {
+        WordBg::None => None,
+        WordBg::Added => Some(Role::DiffAddedWordBackground),
+        WordBg::Removed => Some(Role::DiffRemovedWordBackground),
+    };
+    let bg_role = word_bg
+        .or(s.code_bg.then_some(Role::CodeBackground))
+        .or(row_bg);
+    let role = role_of(s.role);
+    // The colour sequences of command output come before the role.
+    let mut style = match bg_role {
+        Some(bg) => theme.on(role, bg),
+        None => theme.text(role),
+    };
+    if let Some(fg) = s.fg.and_then(|colour| theme.output(colour)) {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = s.bg.and_then(|colour| theme.output(colour)) {
+        style = style.bg(bg);
     }
     let mut mods = Modifier::empty();
     if s.bold {
@@ -371,125 +346,13 @@ fn span_style(
     if s.strike {
         mods |= Modifier::CROSSED_OUT;
     }
-    // The theme `terminal` shows a changed word with reverse video.
-    if s.reverse || (colors_enabled && s.word_bg != WordBg::None) {
+    if s.reverse {
         mods |= Modifier::REVERSED;
     }
     if !mods.is_empty() {
         style = style.add_modifier(mods);
     }
     style
-}
-
-struct ThemePalette {
-    light_bg: bool,
-    /// The theme has colours for the matches of a search.
-    match_colors: bool,
-    user_bg: Option<Color>,
-    code_bg: Option<Color>,
-    diff_added_bg: Option<Color>,
-    diff_removed_bg: Option<Color>,
-}
-
-impl ThemePalette {
-    fn from_settings(settings: &lott_core::Settings) -> Self {
-        let name = settings.ui.theme.as_str();
-        let light_bg = matches!(name, "light" | "light-colorblind")
-            || (name == "terminal" && settings.ui.background == Background::Light);
-        let (user_bg, code_bg) = match name {
-            "dark" | "dark-colorblind" => {
-                (Some(Color::Rgb(48, 48, 48)), Some(Color::Rgb(42, 42, 42)))
-            }
-            "light" | "light-colorblind" => (
-                Some(Color::Rgb(235, 235, 235)),
-                Some(Color::Rgb(242, 242, 242)),
-            ),
-            _ => {
-                // `terminal` theme: only ANSI 16 colours and default background for code.
-                let ubg = if light_bg {
-                    Color::Gray
-                } else {
-                    Color::DarkGray
-                };
-                (Some(ubg), None)
-            }
-        };
-        let (diff_added_bg, diff_removed_bg) = match name {
-            "dark" | "dark-colorblind" => {
-                (Some(Color::Rgb(20, 56, 28)), Some(Color::Rgb(72, 24, 28)))
-            }
-            "light" | "light-colorblind" => (
-                Some(Color::Rgb(218, 244, 222)),
-                Some(Color::Rgb(250, 222, 224)),
-            ),
-            _ => (None, None),
-        };
-        ThemePalette {
-            light_bg,
-            match_colors: name != "terminal",
-            user_bg,
-            code_bg,
-            diff_added_bg,
-            diff_removed_bg,
-        }
-    }
-
-    fn row_bg(&self, bg: RowBg) -> Option<Color> {
-        match bg {
-            RowBg::None => None,
-            RowBg::User => self.user_bg,
-            RowBg::Code => self.code_bg,
-            RowBg::DiffAdded => self.diff_added_bg,
-            RowBg::DiffRemoved => self.diff_removed_bg,
-        }
-    }
-
-    fn fg(&self, role: SpanRole) -> Option<Color> {
-        match role {
-            SpanRole::Text
-            | SpanRole::TextDim
-            | SpanRole::User
-            | SpanRole::Agent
-            | SpanRole::Thought
-            | SpanRole::DiffContext
-            | SpanRole::Border
-            | SpanRole::SyntaxComment
-            | SpanRole::SyntaxOperator
-            | SpanRole::SyntaxPunctuation => None,
-            SpanRole::Accent | SpanRole::Link => Some(Color::Cyan),
-            SpanRole::Shell => Some(Color::Magenta),
-            SpanRole::Success | SpanRole::DiffAdded => Some(Color::Green),
-            SpanRole::DiffRemoved => Some(Color::Red),
-            SpanRole::Warning => Some(Color::Yellow),
-            SpanRole::Error => Some(Color::Red),
-            SpanRole::Info => Some(Color::Blue),
-            SpanRole::SyntaxKeyword => Some(if self.light_bg {
-                Color::Magenta
-            } else {
-                Color::LightMagenta
-            }),
-            SpanRole::SyntaxString => Some(if self.light_bg {
-                Color::Green
-            } else {
-                Color::LightGreen
-            }),
-            SpanRole::SyntaxNumber | SpanRole::SyntaxConstant => Some(if self.light_bg {
-                Color::Cyan
-            } else {
-                Color::LightCyan
-            }),
-            SpanRole::SyntaxType => Some(if self.light_bg {
-                Color::Yellow
-            } else {
-                Color::LightYellow
-            }),
-            SpanRole::SyntaxFunction => Some(if self.light_bg {
-                Color::Blue
-            } else {
-                Color::LightBlue
-            }),
-        }
-    }
 }
 
 /// The frames of the spinner.
@@ -511,30 +374,4 @@ fn spinner_frame(state: &State, now: Instant) -> &'static str {
     )
     .unwrap_or(0);
     frames[step % frames.len()]
-}
-
-fn terminal_colour(colour: TerminalColor) -> Option<Color> {
-    Some(match colour {
-        TerminalColor::Default => return None,
-        TerminalColor::Indexed(index) => Color::Indexed(index),
-        TerminalColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
-        TerminalColor::Ansi(ansi) => match ansi {
-            AnsiColor::Black => Color::Black,
-            AnsiColor::Red => Color::Red,
-            AnsiColor::Green => Color::Green,
-            AnsiColor::Yellow => Color::Yellow,
-            AnsiColor::Blue => Color::Blue,
-            AnsiColor::Magenta => Color::Magenta,
-            AnsiColor::Cyan => Color::Cyan,
-            AnsiColor::White => Color::Gray,
-            AnsiColor::BrightBlack => Color::DarkGray,
-            AnsiColor::BrightRed => Color::LightRed,
-            AnsiColor::BrightGreen => Color::LightGreen,
-            AnsiColor::BrightYellow => Color::LightYellow,
-            AnsiColor::BrightBlue => Color::LightBlue,
-            AnsiColor::BrightMagenta => Color::LightMagenta,
-            AnsiColor::BrightCyan => Color::LightCyan,
-            AnsiColor::BrightWhite => Color::White,
-        },
-    })
 }

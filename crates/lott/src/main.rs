@@ -98,6 +98,20 @@ impl lott_tui::Host for ProcessHost {
             .map(|value| value.to_string_lossy().into_owned())
     }
 
+    fn variable(&self, name: &str) -> Option<String> {
+        self.env
+            .get(name)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    fn theme_files(&self) -> Vec<lott_core::theme::ThemeFile> {
+        self.config
+            .file()
+            .and_then(|file| file.path.parent())
+            .map(lott_host::read_theme_files)
+            .unwrap_or_default()
+    }
+
     fn start_shell(
         &self,
         id: u64,

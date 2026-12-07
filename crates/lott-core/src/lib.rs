@@ -15,6 +15,8 @@ pub mod diagnostics;
 mod editor;
 mod key;
 mod keymap;
+pub mod look;
+pub mod look_ops;
 pub mod model;
 pub mod mouse;
 pub mod permission;
@@ -30,6 +32,7 @@ mod start;
 mod status;
 mod subagents;
 pub mod terminal_signals;
+pub mod theme;
 pub mod transcript;
 pub mod turn;
 mod viewer;
@@ -261,6 +264,8 @@ pub struct State {
     quit_armed: Option<Instant>,
     /// The count of the requests to draw each cell again.
     redraws: u64,
+    /// The theme, the colour depth and the theme picker.
+    look: look::Look,
     abilities: Abilities,
     auth_methods: Vec<AuthMethod>,
     /// The requests of the connection that wait for the user.
@@ -646,13 +651,16 @@ impl State {
                 ..note
             })
             .collect();
-        State {
+        let mut state = State {
             history: History::new(usize::try_from(settings.composer.history_size).unwrap_or(0)),
             settings,
             notes,
             keymap,
             ..State::default()
-        }
+        };
+        state.refresh_theme();
+        state.redraws = 0;
+        state
     }
 
     /// Change the state as `event` tells, at the time of now.
@@ -2492,6 +2500,7 @@ impl State {
             "session.mode" => self.run_category_action("mode", argument),
             "session.model" => self.run_category_action("model", argument),
             "session.thought_level" => self.run_category_action("thought_level", argument),
+            "theme.pick" => self.theme_action(argument),
             "session.mode_cycle" => self.cycle_mode(),
             "session.thought_raise" => self.step_thought(true),
             "session.thought_lower" => self.step_thought(false),
@@ -2608,6 +2617,9 @@ impl State {
             }
             id if self.focus() == Focus::Overlay(Overlay::ConfigList) => {
                 self.run_config_list(id);
+            }
+            id if self.focus() == Focus::Overlay(Overlay::ThemePicker) => {
+                self.run_theme_picker(id);
             }
             id if self.focus() == Focus::Overlay(Overlay::ValuePicker) => {
                 self.run_value_picker(id);
@@ -5395,7 +5407,11 @@ impl State {
     ) {
         let (keymap, key_notes) = Keymap::new(&settings.keys);
         let footer_notes = settings::footer_notes(&settings.footer);
+        if settings.ui.theme != self.settings.ui.theme {
+            self.look.chosen = None;
+        }
         self.settings = settings;
+        self.refresh_theme();
         self.keymap = keymap;
         self.notes.extend(
             notes

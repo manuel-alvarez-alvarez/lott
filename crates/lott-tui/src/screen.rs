@@ -11,7 +11,6 @@ use lott_core::safety::{
     truncate_to_width, truncate_to_width_ellipsis, wrap_to_width,
 };
 use lott_core::session_list;
-use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
@@ -21,14 +20,16 @@ use lott_core::{
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::time::{Instant, SystemTime};
 
 use crate::footer;
 use crate::layout::{LiveArea, Regions};
-use crate::transcript::{draw_transcript, selection_style, styled_lines};
+use crate::palette::Palette;
+use crate::transcript::{draw_transcript, styled_lines};
+use lott_core::theme::Role;
 
 /// The version of `lott`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -68,6 +69,7 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 /// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
 pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
     crate::hits::clear();
+    let pal = Palette::of(state);
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
@@ -113,7 +115,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     let dialog_shown = state.views().overlay().is_none()
         && (state.views().dialog().is_some() || permission.is_some());
     if state.permission_aside() {
-        let block = Block::bordered();
+        let block = Block::bordered().border_style(pal.text(Role::Border));
         let inner = block.inner(regions.composer);
         frame.render_widget(block, regions.composer);
         frame.render_widget(
@@ -152,7 +154,9 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             } else {
                 overlay_title(state, overlay)
             };
-            let block = Block::bordered().title(title);
+            let block = Block::bordered()
+                .border_style(pal.text(Role::BorderFocus))
+                .title(Line::styled(title, pal.text(Role::Accent)));
             let inner = block.inner(area);
             frame.render_widget(block, area);
             if let Some(search) = state.history_search() {
@@ -174,6 +178,8 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
                 draw_agent_picker(state, &picker, inner, frame);
             } else if let Some(list) = state.config_list() {
                 draw_config_list(state, &list, inner, frame);
+            } else if let Some(picker) = state.theme_picker() {
+                draw_theme_picker(state, &picker, inner, frame);
             } else if let Some(picker) = state.value_picker() {
                 draw_value_picker(state, &picker, inner, frame);
             } else if let Some(queue) = state.queue_view() {
@@ -208,7 +214,9 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             } else {
                 0
             };
-            let mut block = Block::bordered().title(title);
+            let mut block = Block::bordered()
+                .border_style(pal.text(Role::BorderFocus))
+                .title(Line::styled(title, pal.text(Role::Accent)));
             if rows > visible {
                 block = block.title_bottom("Up/Down: scroll");
             }
@@ -242,19 +250,38 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
 }
 
+/// Draw the theme picker: one row for each theme. The selected row shows the
+/// theme on the whole screen, so the rows stay plain.
+fn draw_theme_picker(
+    state: &State,
+    picker: &lott_core::look_ops::ThemePickerView,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let pal = Palette::of(state);
+    let lines: Vec<Line<'static>> = picker
+        .names
+        .iter()
+        .map(|name| Line::from(name.clone()))
+        .collect();
+    draw_rows(&pal, lines, picker.selected, area, frame);
+}
+
 /// Draw the row that replaces the composer in a child view.
 fn draw_child_row(state: &State, row: &str, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
     let cut = truncate_to_width_ellipsis(row, usize::from(area.width), display_options(state));
     // The row sits at the bottom of the region of the composer.
     let rect = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-    frame.render_widget(Line::from(cut).dim(), rect);
+    frame.render_widget(Line::from(cut).style(pal.dim()), rect);
 }
 
 /// Draw the subagent list: the title row, then one row for each child.
 fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -263,7 +290,7 @@ fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
     };
     let width = usize::from(area.width);
     frame.render_widget(
-        Line::from("Subagents").bold(),
+        Line::from("Subagents").style(pal.text(Role::Accent)),
         Rect::new(area.x, area.y, area.width, 1),
     );
     if area.height < 2 {
@@ -277,7 +304,7 @@ fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
         .map(|row| Line::from(truncate_to_width_ellipsis(&row.text(ascii), width, options)))
         .collect();
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-    draw_rows(lines, list.selected, body, frame);
+    draw_rows(&pal, lines, list.selected, body, frame);
 }
 
 /// Draw the permission dialog. The full view takes the screen above the footer.
@@ -287,6 +314,7 @@ fn draw_permission(
     regions: Regions,
     frame: &mut Frame,
 ) {
+    let pal = Palette::of(state);
     let area = if layout.full {
         let screen = frame.area();
         Rect::new(
@@ -300,7 +328,7 @@ fn draw_permission(
         regions.dialog(rows.saturating_add(2))
     };
     frame.render_widget(Clear, area);
-    let block = Block::bordered();
+    let block = Block::bordered().border_style(pal.text(Role::BorderFocus));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // The options of the dialog are the targets of a click.
@@ -338,6 +366,7 @@ pub(crate) fn composer_text_area(state: &State, area: Rect) -> Rect {
 }
 
 fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     let mut block = Block::bordered();
     let labels = state.border_labels();
     for label in &labels {
@@ -346,13 +375,14 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     // The role `mode_other` shows while a mode name shows. The label gives the
     // state without the colour.
     let mode_shown = state.visible().and_then(composer::mode_label).is_some();
-    if state.settings().ui.colors != Colors::None {
-        if state.composer().shell_mode() {
-            // The colour role `shell`.
-            block = block.border_style(Style::new().magenta());
-        } else if mode_shown {
-            block = block.border_style(Style::new().magenta());
-        }
+    if state.composer().shell_mode() {
+        block = block.border_style(pal.text(Role::Shell));
+    } else if mode_shown {
+        block = block.border_style(pal.text(Role::ModeOther));
+    } else if state.focus() == Focus::Composer {
+        block = block.border_style(pal.text(Role::BorderFocus));
+    } else {
+        block = block.border_style(pal.text(Role::Border));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -365,7 +395,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let first_chip = chips.len() - chip_rows;
     let chip_lines: Vec<Line> = chips[first_chip..]
         .iter()
-        .map(|chip| Line::from(chip.clone()).magenta())
+        .map(|chip| Line::from(chip.clone()).style(pal.text(Role::Shell)))
         .collect();
     let chip_height = u16::try_from(chip_rows).unwrap_or(0);
     frame.render_widget(
@@ -388,7 +418,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         if let Some(placeholder) = state.placeholder() {
             let first_line = placeholder.lines().next().unwrap_or_default();
             let cut = truncate_to_width_ellipsis(first_line, text_width, options);
-            let line = Line::from(cut).dim();
+            let line = Line::from(cut).style(pal.dim());
             frame.render_widget(line, Rect::new(inner.x, inner.y, inner.width, 1));
         }
         if state.focus() == Focus::Composer {
@@ -402,7 +432,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let end = (top + visible_rows).min(layout.rows.len());
     let selection = state.vim_selection();
     let lines: Vec<Line> = (top..end)
-        .map(|row| composer_row(&layout, draft, row, selection, options))
+        .map(|row| composer_row(&pal, &layout, draft, row, selection, options))
         .collect();
     frame.render_widget(Text::from(lines), inner);
 
@@ -415,7 +445,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
         let room = text_width - layout.cursor_col;
         let cut = truncate_to_width_ellipsis(&hint, room, options);
         let area = Rect::new(x, inner.y, u16::try_from(room).unwrap_or(0), 1);
-        frame.render_widget(Line::from(cut).dim(), area);
+        frame.render_widget(Line::from(cut).style(pal.dim()), area);
     }
 
     // After a scroll with the wheel, the caret can be out of view: no cursor.
@@ -429,9 +459,10 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
 }
 
 /// The line of the visual `row` of the draft, with the part in the vim
-/// selection in reverse video. The colour roles of the selection come with
-/// the `themes` capability.
+/// selection in the style of the roles `selection_background` and
+/// `selection_text`.
 fn composer_row(
+    pal: &Palette,
     layout: &composer::DraftLayout,
     draft: &lott_core::Draft,
     row: usize,
@@ -445,7 +476,7 @@ fn composer_row(
     else {
         return Line::from(layout.display_row(draft, row, options));
     };
-    let selected = Style::new().reversed();
+    let selected = pal.selected();
     let (a, b) = (start.max(visual.start), end.min(visual.end));
     let mut spans = vec![Span::raw(layout.display_slice(
         draft,
@@ -481,6 +512,7 @@ fn display_options(state: &State) -> DisplayOptions {
 
 /// Draw the query and the rows of the history search.
 fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -491,7 +523,7 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
         width,
     ))];
     if let Some(message) = search.empty_message(state.has_prompt_history()) {
-        lines.push(Line::from(message).dim());
+        lines.push(Line::from(message).style(pal.dim()));
     }
     let room = usize::from(area.height).saturating_sub(lines.len());
     let rows = search.rows();
@@ -504,7 +536,7 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
             .map(|(index, row)| {
                 let line = Line::from(truncate_to_width_ellipsis(row, width, options));
                 if index == search.selected {
-                    line.reversed()
+                    line.style(pal.selected())
                 } else {
                     line
                 }
@@ -514,7 +546,13 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
 }
 
 /// Draw `lines`, with the selected one reversed, so that the selection shows.
-fn draw_rows(lines: Vec<Line<'static>>, selected: usize, area: Rect, frame: &mut Frame) {
+fn draw_rows(
+    pal: &Palette,
+    lines: Vec<Line<'static>>,
+    selected: usize,
+    area: Rect,
+    frame: &mut Frame,
+) {
     let room = usize::from(area.height);
     let top = (selected + 1).saturating_sub(room);
     crate::hits::set_list(crate::hits::ListHit {
@@ -530,7 +568,7 @@ fn draw_rows(lines: Vec<Line<'static>>, selected: usize, area: Rect, frame: &mut
         .take(room)
         .map(|(index, line)| {
             if index == selected {
-                line.reversed()
+                line.style(pal.selected())
             } else {
                 line
             }
@@ -541,6 +579,7 @@ fn draw_rows(lines: Vec<Line<'static>>, selected: usize, area: Rect, frame: &mut
 
 /// Draw the filter and the rows of the command palette.
 fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height < 2 {
         return;
     }
@@ -560,18 +599,19 @@ fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Fr
             let text = format!("{}  {}{tail}", row.action.description, row.action.id);
             let line = Line::from(truncate_to_width_ellipsis(&text, width, options));
             if row.unavailable.is_some() {
-                line.dim()
+                line.style(pal.dim())
             } else {
                 line
             }
         })
         .collect();
     let rows = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-    draw_rows(lines, palette.selected, rows, frame);
+    draw_rows(&pal, lines, palette.selected, rows, frame);
 }
 
 /// Draw the keys and the description of each row of the help.
 fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -586,12 +626,12 @@ fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
         })
         .collect();
     let Some(hint) = help.hint.filter(|_| area.height > 1) else {
-        draw_rows(lines, help.selected, area, frame);
+        draw_rows(&pal, lines, help.selected, area, frame);
         return;
     };
     let rows = Rect::new(area.x, area.y, area.width, area.height - 1);
-    draw_rows(lines, help.selected, rows, frame);
-    let line = Line::from(truncate_to_width_ellipsis(hint, width, options)).dim();
+    draw_rows(&pal, lines, help.selected, rows, frame);
+    let line = Line::from(truncate_to_width_ellipsis(hint, width, options)).style(pal.dim());
     frame.render_widget(
         line,
         Rect::new(area.x, area.y + area.height - 1, area.width, 1),
@@ -600,6 +640,7 @@ fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
 
 /// Draw the filter, status, rows and configuration notes of the agent picker.
 fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -616,7 +657,10 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
         && let Some(status) = picker.status.line()
     {
         let text = truncate_to_width_ellipsis(&status, width, options);
-        frame.render_widget(Line::from(text).dim(), Rect::new(area.x, y, area.width, 1));
+        frame.render_widget(
+            Line::from(text).style(pal.dim()),
+            Rect::new(area.x, y, area.width, 1),
+        );
         y += 1;
     }
 
@@ -636,7 +680,7 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
         let body_area = Rect::new(area.x, y, area.width, body_height);
         if let Some(message) = picker.empty_message() {
             frame.render_widget(
-                Paragraph::new(Line::from(message).dim()).wrap(Wrap { trim: false }),
+                Paragraph::new(Line::from(message).style(pal.dim())).wrap(Wrap { trim: false }),
                 body_area,
             );
         } else {
@@ -662,7 +706,7 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
                     Line::from(truncate_to_width_ellipsis(&text, width, options))
                 })
                 .collect();
-            draw_rows(lines, picker.selected, body_area, frame);
+            draw_rows(&pal, lines, picker.selected, body_area, frame);
         }
     }
 
@@ -675,7 +719,7 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
             .map(|n| {
                 let text =
                     truncate_to_width_ellipsis(&format!("Warning: {}", n.text), width, options);
-                Line::from(text).yellow()
+                Line::from(text).style(pal.text(Role::Warning))
             })
             .collect();
         frame.render_widget(
@@ -687,6 +731,7 @@ fn draw_agent_picker(state: &State, picker: &AgentPickerView, area: Rect, frame:
 
 /// Draw the filter and rows of the `session.config` overlay.
 fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -700,7 +745,7 @@ fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mu
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if let Some(message) = list.empty_message() {
         frame.render_widget(
-            Paragraph::new(Line::from(message).dim()).wrap(Wrap { trim: false }),
+            Paragraph::new(Line::from(message).style(pal.dim())).wrap(Wrap { trim: false }),
             body,
         );
         return;
@@ -713,13 +758,13 @@ fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mu
                 Span::raw(row.name.clone()),
                 Span::raw("  "),
                 if row.pending {
-                    Span::styled(row.value_name.clone(), Style::new().dim())
+                    Span::styled(row.value_name.clone(), pal.dim())
                 } else {
                     Span::raw(row.value_name.clone())
                 },
             ];
             if let Some(desc) = &row.description {
-                let md = inline_markdown_spans(desc, options);
+                let md = inline_markdown_spans(&pal, desc, options);
                 if !md.is_empty() {
                     spans.push(Span::raw("  "));
                     spans.extend(md);
@@ -728,11 +773,12 @@ fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mu
             Line::from(truncate_spans_ellipsis(spans, width, options))
         })
         .collect();
-    draw_rows(lines, list.selected, body, frame);
+    draw_rows(&pal, lines, list.selected, body, frame);
 }
 
 /// Draw the filter, group headings and value rows of a value picker.
 fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -745,7 +791,7 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
     }
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if picker.rows.is_empty() {
-        frame.render_widget(Line::from("No match").dim(), body);
+        frame.render_widget(Line::from("No match").style(pal.dim()), body);
         return;
     }
     let check = if options.ascii { "+ " } else { "✓ " };
@@ -754,7 +800,8 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
         .iter()
         .map(|row| match row {
             ValuePickerRow::Heading(heading) => {
-                Line::from(truncate_to_width_ellipsis(heading, width, options)).bold()
+                Line::from(truncate_to_width_ellipsis(heading, width, options))
+                    .style(pal.text(Role::Accent))
             }
             ValuePickerRow::Value {
                 name,
@@ -776,14 +823,18 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
                     spans.push(Span::raw(name.clone()));
                 }
                 if let Some(desc) = description {
-                    let md = inline_markdown_spans(desc, options);
+                    let md = inline_markdown_spans(&pal, desc, options);
                     if !md.is_empty() {
                         spans.push(Span::raw("  "));
                         spans.extend(md);
                     }
                 }
                 let line = Line::from(truncate_spans_ellipsis(spans, width, options));
-                if *is_selected { line.reversed() } else { line }
+                if *is_selected {
+                    line.style(pal.selected())
+                } else {
+                    line
+                }
             }
         })
         .collect();
@@ -800,14 +851,14 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
     frame.render_widget(Text::from(shown), body);
 }
 
-fn inline_markdown_spans(text: &str, options: DisplayOptions) -> Vec<Span<'static>> {
+fn inline_markdown_spans(pal: &Palette, text: &str, options: DisplayOptions) -> Vec<Span<'static>> {
     parse_inline_markdown(text, options)
         .into_iter()
-        .map(|span| Span::styled(span.text, inline_style(span.style)))
+        .map(|span| Span::styled(span.text, inline_style(pal, span.style)))
         .collect()
 }
 
-fn inline_style(style: InlineStyle) -> Style {
+fn inline_style(pal: &Palette, style: InlineStyle) -> Style {
     let mut out = Style::new();
     if style.bold {
         out = out.bold();
@@ -816,7 +867,7 @@ fn inline_style(style: InlineStyle) -> Style {
         out = out.italic();
     }
     if style.code {
-        out = out.dim();
+        out = out.patch(pal.dim());
     }
     if style.strikethrough {
         out = out.crossed_out();
@@ -864,6 +915,7 @@ fn truncate_spans_ellipsis(
 
 /// Draw the filter and the rows of the queue overlay.
 fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -872,7 +924,7 @@ fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
     if queue.empty {
         let text = truncate_to_width("The queue is empty", width);
         frame.render_widget(
-            Line::from(text).dim(),
+            Line::from(text).style(pal.dim()),
             Rect::new(area.x, area.y, area.width, 1),
         );
         return;
@@ -887,7 +939,7 @@ fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
     if queue.rows.is_empty() {
         let text = truncate_to_width("No match", width);
         frame.render_widget(
-            Line::from(text).dim(),
+            Line::from(text).style(pal.dim()),
             Rect::new(body.x, body.y, body.width, 1),
         );
         return;
@@ -897,11 +949,12 @@ fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
         .iter()
         .map(|row| Line::from(truncate_to_width_ellipsis(&row.text, width, options)))
         .collect();
-    draw_rows(lines, queue.selected, body, frame);
+    draw_rows(&pal, lines, queue.selected, body, frame);
 }
 
 /// Draw the slash list above the composer.
 fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     let height = u16::try_from(list.rows.len())
         .unwrap_or(u16::MAX)
         .min(composer.y)
@@ -921,13 +974,14 @@ fn draw_slash_list(state: &State, list: &SlashList, composer: Rect, frame: &mut 
             Line::from(truncate_to_width_ellipsis(&text, width, options))
         })
         .collect();
-    draw_rows(lines, list.selected, area, frame);
+    draw_rows(&pal, lines, list.selected, area, frame);
 }
 
 /// Draw the mention list above the composer: at most 8 rows including the
 /// `Indexing` and `Too many files · type a longer path` banners. Long paths
 /// are cut from the start with `…` (ASCII `...`).
 fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     let max_height = u16::try_from(attachments::MENTION_POPUP_MAX_ROWS)
         .unwrap_or(8)
         .min(composer.y);
@@ -941,11 +995,15 @@ fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(max_height));
     if list.indexing {
-        lines.push(Line::from(truncate_to_width(attachments::INDEXING_BANNER, width)).dim());
+        lines.push(
+            Line::from(truncate_to_width(attachments::INDEXING_BANNER, width)).style(pal.dim()),
+        );
     }
     if list.rows.is_empty() {
         if !list.indexing && room > 0 {
-            lines.push(Line::from(truncate_to_width(attachments::NO_FILE_MATCHES, width)).dim());
+            lines.push(
+                Line::from(truncate_to_width(attachments::NO_FILE_MATCHES, width)).style(pal.dim()),
+            );
         }
     } else if room > 0 {
         let top = (list.selected + 1).saturating_sub(room);
@@ -953,14 +1011,17 @@ fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &
             let text = truncate_start_ellipsis(&entry.path, width, options);
             let line = Line::from(text);
             if index == list.selected {
-                lines.push(line.reversed());
+                lines.push(line.style(pal.selected()));
             } else {
                 lines.push(line);
             }
         }
     }
     if list.at_limit {
-        lines.push(Line::from(truncate_to_width(attachments::TOO_MANY_FILES_BANNER, width)).dim());
+        lines.push(
+            Line::from(truncate_to_width(attachments::TOO_MANY_FILES_BANNER, width))
+                .style(pal.dim()),
+        );
     }
 
     let height = u16::try_from(lines.len())
@@ -1027,6 +1088,7 @@ fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
 /// Draw the plans of the plan view, with the head row of the plan of the
 /// item cursor reversed.
 fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1041,7 +1103,7 @@ fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
         .enumerate()
         .map(|(index, line)| {
             if Some(index) == head {
-                line.reversed()
+                line.style(pal.selected())
             } else {
                 line
             }
@@ -1053,6 +1115,7 @@ fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
 /// Draw the diff review: the header, the file list and the diff of the
 /// selected file, with the selected file reversed.
 fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1060,8 +1123,9 @@ fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
     let width = usize::from(area.width);
     let options = display_options(state);
     let mut lines: Vec<Line> = vec![
-        Line::from(truncate_to_width_ellipsis(&view.header, width, options)).bold(),
-        Line::from(truncate_to_width_ellipsis(view.help, width, options)).dim(),
+        Line::from(truncate_to_width_ellipsis(&view.header, width, options))
+            .style(pal.text(Role::Accent)),
+        Line::from(truncate_to_width_ellipsis(view.help, width, options)).style(pal.dim()),
     ];
     if let Some(message) = view.message {
         lines.push(Line::from(message));
@@ -1071,7 +1135,7 @@ fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
     for file in &view.files {
         let line = Line::from(file.text.clone());
         lines.push(if file.selected {
-            line.style(selection_style(state.settings()))
+            line.style(pal.selected())
         } else {
             line
         });
@@ -1091,6 +1155,7 @@ fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
 /// Draw the session list overlay across the full overlay width: header on row 0,
 /// optional filter row when active, then live, stored and status rows.
 fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1101,7 +1166,7 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
     let options = display_options(state);
     let header = truncate_to_width(&list.header, width);
     frame.render_widget(
-        Line::from(header).bold(),
+        Line::from(header).style(pal.text(Role::Accent)),
         Rect::new(area.x, area.y, area.width, 1),
     );
     if area.height < 2 {
@@ -1117,7 +1182,6 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
     } else {
         Rect::new(area.x, area.y + 1, area.width, area.height - 1)
     };
-    let colour = state.settings().ui.colors != Colors::None;
     let lines: Vec<Line<'static>> = list
         .rows
         .iter()
@@ -1126,20 +1190,21 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
             let line = Line::from(text);
             match row {
                 SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty => {
-                    line.dim()
+                    line.style(pal.dim())
                 }
-                SessionListRow::Error(_) if colour => line.red(),
+                SessionListRow::Error(_) => line.style(pal.text(Role::Error)),
                 _ => line,
             }
         })
         .collect();
-    draw_rows(lines, list.selected, body, frame);
+    draw_rows(&pal, lines, list.selected, body, frame);
 }
 
 fn overlay_title(state: &State, overlay: Overlay) -> String {
     match overlay {
         Overlay::SessionList => "Sessions".to_owned(),
         Overlay::SubagentList => "Subagents".to_owned(),
+        Overlay::ThemePicker => "Theme".to_owned(),
         Overlay::TranscriptViewer => "Transcript".to_owned(),
         Overlay::HistorySearch => "History".to_owned(),
         Overlay::ProtocolLog => "Protocol log".to_owned(),
@@ -1158,6 +1223,7 @@ fn overlay_title(state: &State, overlay: Overlay) -> String {
 
 /// Draw the login overlay: waiting state, no-methods state, or filterable method list.
 fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1194,7 +1260,10 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
         && y < bottom
     {
         let text = truncate_to_width_ellipsis(error, width, options);
-        frame.render_widget(Line::from(text).red(), Rect::new(area.x, y, area.width, 1));
+        frame.render_widget(
+            Line::from(text).style(pal.text(Role::Error)),
+            Rect::new(area.x, y, area.width, 1),
+        );
         y += 1;
     }
 
@@ -1209,14 +1278,14 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
         let start = all_lines.len();
         let name = truncate_to_width_ellipsis(&row.name, width, options);
         let name_line = if index == login.selected {
-            Line::from(name).reversed()
+            Line::from(name).style(pal.selected())
         } else {
             Line::from(name)
         };
         all_lines.push(name_line);
         if let Some(desc) = &row.description {
             for desc_line in auth::format_description_lines(desc, width, options) {
-                all_lines.push(Line::from(desc_line).dim());
+                all_lines.push(Line::from(desc_line).style(pal.dim()));
             }
         }
         let end = all_lines.len();
@@ -1237,6 +1306,7 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
 
 /// Draw a pending connection question above the login view while waiting for `authenticate`.
 fn draw_login_question(state: &State, regions: Regions, frame: &mut Frame) {
+    let pal = Palette::of(state);
     let Some(question) = state.requests().iter().find_map(|req| match &req.kind {
         RequestKind::Question(q) => Some(q.as_ref()),
         RequestKind::Permission { .. } => None,
@@ -1272,9 +1342,11 @@ fn draw_login_question(state: &State, regions: Regions, frame: &mut Frame) {
     let title = format!("Question from {}", state.agent_name());
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(title)),
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::bordered()
+                .border_style(pal.text(Role::BorderFocus))
+                .title(Line::styled(title, pal.text(Role::Accent))),
+        ),
         area,
     );
 }
@@ -1282,6 +1354,7 @@ fn draw_login_question(state: &State, regions: Regions, frame: &mut Frame) {
 /// Draw the protocol log overlay across the full overlay width (so narrow 40-col
 /// rows keep all 40 columns without side borders).
 fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
+    let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1293,7 +1366,7 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
         usize::from(area.width),
     );
     frame.render_widget(
-        Line::from(header).bold(),
+        Line::from(header).style(pal.text(Role::Accent)),
         Rect::new(area.x, area.y, area.width, 1),
     );
 
@@ -1310,7 +1383,7 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
                 LogSection::ErrorOutput => "No error output",
             };
             frame.render_widget(
-                Line::from(truncate_to_width(empty, usize::from(area.width))).dim(),
+                Line::from(truncate_to_width(empty, usize::from(area.width))).style(pal.dim()),
                 Rect::new(body_area.x, body_area.y, body_area.width, 1),
             );
         } else {
@@ -1319,9 +1392,9 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
                 .map(|row| {
                     let line = Line::from(row.text);
                     if row.selected {
-                        line.reversed()
+                        line.style(pal.selected())
                     } else if row.is_detail {
-                        line.dim()
+                        line.style(pal.dim())
                     } else {
                         line
                     }
@@ -1346,6 +1419,7 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
 }
 
 fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
+    let pal = Palette::of(state);
     match dialog {
         Dialog::Consent => {
             let mut lines: Vec<Line> = state
@@ -1354,14 +1428,14 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
                 .into_iter()
                 .map(Line::from)
                 .collect();
-            lines.push(Line::from("Enter: start  Esc: back").dim());
+            lines.push(Line::from("Enter: start  Esc: back").style(pal.dim()));
             ("Registry agent", lines)
         }
         Dialog::Confirm => (
             "Confirm",
             vec![
                 Line::from(state.confirmation_text().unwrap_or_default().to_owned()),
-                Line::from("y: yes · n: no").dim(),
+                Line::from("y: yes · n: no").style(pal.dim()),
             ],
         ),
         Dialog::Rename => (
@@ -1377,7 +1451,7 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
             "Quit",
             vec![
                 Line::from(format!("Quit? Sessions that still work: {working}")),
-                Line::from("y: quit  n: stay").dim(),
+                Line::from("y: quit  n: stay").style(pal.dim()),
             ],
         ),
         Dialog::Restart { working } => (
@@ -1386,7 +1460,7 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
                 Line::from(format!(
                     "Restart the agent? Sessions that still work: {working}"
                 )),
-                Line::from("y: restart  n: keep the agent").dim(),
+                Line::from("y: restart  n: keep the agent").style(pal.dim()),
             ],
         ),
         // The permission dialog has its own rows.
@@ -1396,7 +1470,7 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
             "Log out",
             vec![
                 Line::from(format!("Log out of {}?", state.agent_name())),
-                Line::from("y: yes · n: no").dim(),
+                Line::from("y: yes · n: no").style(pal.dim()),
             ],
         ),
     }
@@ -1406,11 +1480,11 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
 /// wrapped command character and environment row is accessible before
 /// confirmation, even on narrow or short screens.
 fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
+    let pal = Palette::of(state);
     let Some(confirm) = state.login_confirm() else {
         return;
     };
     let ascii = state.settings().ui.ascii;
-    let color = state.settings().ui.colors != Colors::None;
     let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
     let layout = confirm.layout(inner_width, ascii);
     let requested = u16::try_from(layout.lines.len().saturating_add(1))
@@ -1418,7 +1492,12 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
         .saturating_add(2);
     let area = regions.dialog(requested);
     frame.render_widget(Clear, area);
-    let block = Block::bordered().title("Run this command to log in?");
+    let block = Block::bordered()
+        .border_style(pal.text(Role::BorderFocus))
+        .title(Line::styled(
+            "Run this command to log in?",
+            pal.text(Role::Accent),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -1444,20 +1523,14 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
             let line = Line::from(row.text);
             match row.kind {
                 LoginConfirmLineKind::Command => line,
-                LoginConfirmLineKind::Warning => {
-                    if color {
-                        line.yellow()
-                    } else {
-                        line
-                    }
-                }
+                LoginConfirmLineKind::Warning => line.style(pal.text(Role::Warning)),
                 LoginConfirmLineKind::Env {
                     risky, selected, ..
                 } => {
                     if selected {
-                        line.reversed()
-                    } else if risky && color {
-                        line.yellow()
+                        line.style(pal.selected())
+                    } else if risky {
+                        line.style(pal.text(Role::Warning))
                     } else {
                         line
                     }
@@ -1496,40 +1569,46 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
         let hint_text =
             truncate_to_width_ellipsis(&hint, usize::from(inner.width), display_options(state));
         let hint_area = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
-        frame.render_widget(Line::from(hint_text).dim(), hint_area);
+        frame.render_widget(Line::from(hint_text).style(pal.dim()), hint_area);
     }
 }
 
 /// The name and the version, the connection state, then each note.
 fn start_view(state: &State) -> Text<'_> {
-    let mut text = Text::from(Line::from(format!("lott {VERSION}")).bold());
+    let pal = Palette::of(state);
+    let mut text = Text::from(Line::from(format!("lott {VERSION}")).style(pal.text(Role::Accent)));
     text.lines.extend(connection(state).lines);
     text.lines
         .extend(state.registry_start_lines().into_iter().map(Line::from));
     if let Some(error) = state.setup_failure() {
-        text.lines.push(Line::from("Session failed").red());
+        text.lines
+            .push(Line::from("Session failed").style(pal.text(Role::Error)));
         text.lines.push(Line::from(error));
     } else if let Some(notice) = state.start_login_notice() {
-        text.lines.push(Line::from(notice).yellow());
+        text.lines
+            .push(Line::from(notice).style(pal.text(Role::Warning)));
     } else if state.visible().is_some_and(|session| session.is_starting()) {
         text.lines.push(Line::from("Starting session"));
     }
     if !state.notes().is_empty() || !state.pending_session_notes().is_empty() {
         text.lines.push(Line::default());
     }
-    text.lines.extend(state.notes().iter().map(note));
+    text.lines
+        .extend(state.notes().iter().map(|n| note(&pal, n)));
     text.lines.extend(
         state
             .pending_session_notes()
             .iter()
-            .map(|n| Line::from(format!("Warning: {}", n.text)).yellow()),
+            .map(|n| Line::from(format!("Warning: {}", n.text)).style(pal.text(Role::Warning))),
     );
     text
 }
 
-fn note(note: &Note) -> Line<'_> {
+fn note<'a>(pal: &Palette, note: &'a Note) -> Line<'a> {
     match note.level {
-        NoteLevel::Warning => Line::from(format!("Warning: {}", note.text)).yellow(),
+        NoteLevel::Warning => {
+            Line::from(format!("Warning: {}", note.text)).style(pal.text(Role::Warning))
+        }
     }
 }
 
@@ -1547,19 +1626,19 @@ fn connection(state: &State) -> Text<'_> {
             }
         }
         Connection::Connected { name } => Text::from(format!("Connected: {name}")),
-        Connection::Failed(failure) => failed(failure, &state.failure_hints()),
+        Connection::Failed(failure) => failed(&Palette::of(state), failure, &state.failure_hints()),
     }
 }
 
-fn failed<'a>(failure: &'a AgentFailure, hints: &[String]) -> Text<'a> {
+fn failed<'a>(pal: &Palette, failure: &'a AgentFailure, hints: &[String]) -> Text<'a> {
     let summary = failure.kind.to_string();
-    let mut lines = vec![Line::from(summary).red()];
+    let mut lines = vec![Line::from(summary).style(pal.text(Role::Error))];
     for hint in hints {
         lines.push(Line::from(hint.clone()));
     }
     if !failure.error_output.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::from("Agent error output:").dim());
+        lines.push(Line::from("Agent error output:").style(pal.dim()));
         lines.extend(
             failure
                 .error_output

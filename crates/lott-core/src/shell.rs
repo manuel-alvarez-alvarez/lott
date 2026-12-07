@@ -54,6 +54,8 @@ pub enum Overlay {
     Review,
     /// The subagent list of `subagents`.
     SubagentList,
+    /// The theme picker of `themes`.
+    ThemePicker,
 }
 
 impl Overlay {
@@ -74,6 +76,7 @@ impl Overlay {
             | Overlay::ValuePicker
             | Overlay::Queue
             | Overlay::Login
+            | Overlay::ThemePicker
             | Overlay::SubagentList => Context::List,
         }
     }

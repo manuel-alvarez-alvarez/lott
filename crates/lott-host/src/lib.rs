@@ -20,6 +20,7 @@ mod registry;
 mod registry_index;
 mod sessions;
 mod shell;
+mod themes;
 
 pub use catalog::{program_identity, resolve_program};
 pub use clipboard::{
@@ -44,6 +45,7 @@ pub use install::{Cancel, Limits};
 pub use registry::{Catalog, read_consents};
 pub use registry_index::{Platform, normalize_cmd, parse_entries, platform_key};
 pub use sessions::{read_session_index, write_session_index};
+pub use themes::read_theme_files;
 
 use lott_core::{EditorOutcome, HistoryEntry, HostPort, SessionEntry, SessionIndex};
 

@@ -441,6 +441,7 @@ fn the_current_match_opens_a_folded_tool_call_and_has_the_current_background() {
     let mut state = state_with(60, 12, |settings| {
         settings.transcript.detail = Detail::Compact;
         settings.ui.theme = "dark".into();
+        settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
     tool_text(&mut state, "t1", "Run it", "bind: port and port");
     searched(&mut state, "port");
@@ -457,7 +458,7 @@ fn the_current_match_opens_a_folded_tool_call_and_has_the_current_background() {
     let y = u16::try_from(y).unwrap();
     assert_eq!(
         buffer[(u16::try_from(first).unwrap(), y)].bg,
-        Color::Rgb(176, 112, 0),
+        Color::Rgb(120, 80, 0),
         "the current match"
     );
     assert_eq!(
@@ -642,7 +643,10 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
 // Requirement: transcript > Search matches (the search reads a line before its wrap)
 #[test]
 fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
-    let mut state = state_with(20, 12, |settings| settings.ui.theme = "dark".into());
+    let mut state = state_with(20, 12, |settings| {
+        settings.ui.theme = "dark".into();
+        settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    });
     agent(&mut state, "a1", "alpha beta port race gamma");
     searched(&mut state, "port race");
 
@@ -651,7 +655,7 @@ fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
     assert_eq!(rows[1], "▌race gamma");
     let terminal = draw(&state, 20, 12);
     let buffer = terminal.backend().buffer();
-    let current = Color::Rgb(176, 112, 0);
+    let current = Color::Rgb(120, 80, 0);
     // The text of a row starts in column 1, after the mark.
     for x in 12..=15 {
         assert_eq!(buffer[(x, 0)].bg, current, "port, column {x}");

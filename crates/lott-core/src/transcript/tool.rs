@@ -11,7 +11,7 @@ use crate::safety::{
 };
 use crate::settings::Detail;
 
-use super::blocks::{ItemContext, render_non_text_block};
+use super::blocks::{ItemContext, render_non_text_block, terminal_span};
 use super::diff::{self, DiffRows, DiffStyle};
 use super::markdown::render_markdown;
 use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
@@ -432,6 +432,38 @@ pub(super) fn output_lines(terminal: &Terminal) -> Vec<String> {
         .collect()
 }
 
+/// The lines of the output of a display terminal, with the colours and the
+/// styles that its sequences gave.
+fn output_styled(terminal: &Terminal, options: RenderOptions) -> Vec<Vec<TranscriptSpan>> {
+    if terminal.output.is_empty() {
+        return Vec::new();
+    }
+    let display = options.display();
+    terminal
+        .safe_output()
+        .lines()
+        .map(|line| {
+            line.display_spans(display)
+                .iter()
+                .map(terminal_span)
+                .collect()
+        })
+        .collect()
+}
+
+/// The rows of styled lines, each wrapped to the width.
+fn styled_rows(lines: &[Vec<TranscriptSpan>], options: RenderOptions) -> Vec<TranscriptRow> {
+    let mut rows = Vec::new();
+    for spans in lines {
+        let (wrapped, _) = wrap_code_line(spans, options.width, 0);
+        if wrapped.is_empty() {
+            rows.push(TranscriptRow::empty());
+        }
+        rows.extend(wrapped);
+    }
+    rows
+}
+
 fn terminal_rows(
     terminal: Option<&Terminal>,
     cwd: Option<&Path>,
@@ -465,7 +497,7 @@ fn terminal_rows(
                 options,
             ));
         }
-        let lines = output_lines(terminal);
+        let lines = output_styled(terminal, options);
         if terminal.dropped {
             let ellipsis = if options.ascii { "..." } else { "…" };
             rows.extend(plain_rows(
@@ -481,7 +513,7 @@ fn terminal_rows(
                 options,
             ));
         }
-        rows.extend(plain_rows(&lines, SpanStyle::default(), options));
+        rows.extend(styled_rows(&lines, options));
         if let Some(exit) = &terminal.exit {
             let text = match (exit.code, &exit.signal) {
                 (Some(code), _) => format!("exit {code}"),
@@ -496,13 +528,13 @@ fn terminal_rows(
     if !running && !failed {
         return rows;
     }
-    let lines = output_lines(terminal);
+    let lines = output_styled(terminal, options);
     let limit = options.tool_output_lines;
     let hidden = lines.len().saturating_sub(limit);
     if hidden > 0 && failed {
         rows.push(more_row(hidden, options));
     }
-    rows.extend(plain_rows(&lines[hidden..], SpanStyle::default(), options));
+    rows.extend(styled_rows(&lines[hidden..], options));
     rows
 }
 
