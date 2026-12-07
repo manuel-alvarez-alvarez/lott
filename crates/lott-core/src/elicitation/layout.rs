@@ -95,6 +95,7 @@ impl State {
         let mut body: Vec<TranscriptRow> = Vec::new();
         let mut buttons: Vec<(String, bool)> = Vec::new();
         let mut focus_range = None;
+        let mut caret_cell = None;
         let scroll = match state {
             QuestionState::Form(form) => form.scroll,
             QuestionState::Url(url) => url.scroll,
@@ -121,9 +122,10 @@ impl State {
                     let text = clean_multiline_with(description, TextPlace::Plain, display);
                     header.extend(wrap_text(&text, SpanStyle::dim(), width));
                 }
-                let (rows, range) = self.form_rows(schema, form, width, display);
+                let (rows, range, caret) = self.form_rows(schema, form, width, display);
                 body = rows;
                 focus_range = Some(range);
+                caret_cell = caret;
                 for (name, at) in [
                     ("Submit", schema.fields.len()),
                     ("Decline", schema.fields.len() + 1),
@@ -248,12 +250,18 @@ impl State {
         let room = inside
             .saturating_sub(controls + tail.len() + hint.len())
             .max(1);
+        let mut first_body = 0;
         if body.len() > room {
             // The last row of the focus always shows.
             let end = focus_range.map_or(0, |(_, to)| to).min(body.len());
             let start = end.saturating_sub(room);
+            first_body = start;
             body = body.into_iter().skip(start).take(room).collect();
         }
+        let body_top = head.len() + tail.len();
+        let caret = caret_cell
+            .filter(|(at, _)| *at >= first_body && at - first_body < body.len())
+            .map(|(at, column)| (body_top + at - first_body, column));
         let mut out = head;
         out.extend(tail);
         out.extend(body);
@@ -261,20 +269,23 @@ impl State {
         out.extend(hint);
         let mut layout = PermissionLayout::of_rows(out);
         layout.set_scroll(max_scroll, viewport);
+        layout.caret = caret;
         Some(layout)
     }
 
-    /// The rows of the fields, and the rows that hold the focus.
+    /// The rows of the fields, the rows that hold the focus, and the row and
+    /// the cell of the caret of a focused text field.
     fn form_rows(
         &self,
         schema: &FormSchema,
         form: &FormState,
         width: usize,
         display: crate::safety::DisplayOptions,
-    ) -> (Vec<TranscriptRow>, (usize, usize)) {
+    ) -> (Vec<TranscriptRow>, RowRange, Option<Cell>) {
         let marker = if self.settings.ui.ascii { ">" } else { "❯" };
         let mut rows = Vec::new();
         let mut range = (0, 0);
+        let mut caret_cell = None;
         for (index, (field, state)) in schema.fields.iter().zip(&form.fields).enumerate() {
             let focused = form.focus == index;
             let label = field.title.as_deref().unwrap_or(&field.name);
@@ -320,7 +331,16 @@ impl State {
             match state {
                 FieldState::Text { text, caret } => {
                     let text = clean_single_line_with(text, TextPlace::Plain, display);
-                    rows.push(text_row(&text, *caret, focused, width));
+                    let input = text_row(&text, *caret, focused, width);
+                    if focused {
+                        // The caret is the cell after the lead and the text before it.
+                        let column = input.spans[..2]
+                            .iter()
+                            .map(|span| display_width(&span.text))
+                            .sum();
+                        caret_cell = Some((rows.len(), column));
+                    }
+                    rows.push(input);
                 }
                 FieldState::Choice {
                     cursor,
@@ -369,9 +389,15 @@ impl State {
         if form.focus >= schema.fields.len() {
             range = (rows.len(), rows.len());
         }
-        (rows, range)
+        (rows, range, caret_cell)
     }
 }
+
+/// The first row and the row after the last row of a part of the dialog.
+type RowRange = (usize, usize);
+
+/// A row of the dialog and a cell of that row.
+type Cell = (usize, usize);
 
 /// The width of a character in terminal cells.
 fn cells(c: char) -> usize {

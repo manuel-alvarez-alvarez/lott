@@ -86,6 +86,9 @@ pub struct PermissionLayout {
     /// shows, as rows of `rows`. An option that is cut keeps its visible rows.
     /// An option that does not show has none.
     pub options: Vec<Option<(usize, usize)>>,
+    /// The row of `rows` and the cell of the caret of a focused text field.
+    /// The cursor of the terminal goes there.
+    pub caret: Option<(usize, usize)>,
 }
 
 impl PermissionLayout {
@@ -113,6 +116,7 @@ impl PermissionLayout {
             max_scroll: 0,
             viewport: 0,
             options: Vec::new(),
+            caret: None,
         }
     }
 
@@ -539,6 +543,7 @@ impl State {
             max_scroll,
             viewport,
             options,
+            caret: None,
         })
     }
 

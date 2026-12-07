@@ -361,8 +361,17 @@ fn draw_permission(
         })
         .collect();
     crate::hits::set_dialog(crate::hits::DialogHit { area, options });
+    let caret = layout.caret;
     let lines = styled_lines(state, layout.rows);
     frame.render_widget(Text::from(lines), inner);
+    // The cursor of the terminal shows on the caret of a focused text field.
+    if let Some((row, column)) = caret {
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        let column = u16::try_from(column).unwrap_or(u16::MAX);
+        if row < inner.height && column < inner.width {
+            frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+        }
+    }
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
