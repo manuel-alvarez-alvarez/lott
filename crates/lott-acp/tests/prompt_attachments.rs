@@ -337,5 +337,8 @@ fn user_message_in_timeline_shows_mention_chip_and_hides_embedded_file_text() {
     ));
 
     // Also ensure an unrelated agent event does not disturb the message.
-    let _ = AgentEvent::LoginNeeded;
+    let _ = AgentEvent::LoginNeeded {
+        command: None,
+        retry: false,
+    };
 }

@@ -1,21 +1,23 @@
 //! The view. It reads the state and does not change it.
 
 use lott_core::attachments;
+use lott_core::auth;
 use lott_core::composer;
 use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
+use lott_core::model::{QuestionMode, RequestKind};
 use lott_core::safety::{
-    DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
-    truncate_to_width_ellipsis,
+    DisplayOptions, clean_multiline_with, clean_url, display_width, truncate_start_ellipsis,
+    truncate_to_width, truncate_to_width_ellipsis, wrap_to_width,
 };
 use lott_core::session_list;
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
-    HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, QueueView,
-    SPINNER_FRAME, SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow,
-    ValuePickerView, spinner_frame,
+    HistorySearchView, InlineStyle, LoginConfirmLineKind, LoginView, MentionList, Note, NoteLevel,
+    PaletteView, QueueView, SPINNER_FRAME, SelectedAgent, SessionListRow, SlashList, State,
+    ValuePickerRow, ValuePickerView, spinner_frame,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -112,9 +114,9 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             let title = if overlay == Overlay::ValuePicker {
                 state
                     .value_picker()
-                    .map_or_else(|| overlay_title(overlay).to_owned(), |p| p.title)
+                    .map_or_else(|| overlay_title(state, overlay), |p| p.title)
             } else {
-                overlay_title(overlay).to_owned()
+                overlay_title(state, overlay)
             };
             let block = Block::bordered().title(title);
             let inner = block.inner(area);
@@ -142,37 +144,46 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
                 draw_value_picker(state, &picker, inner, frame);
             } else if let Some(queue) = state.queue_view() {
                 draw_queue(state, &queue, inner, frame);
+            } else if let Some(login) = state.login_view() {
+                draw_login(state, &login, inner, frame);
+                if login.waiting.is_some() {
+                    draw_login_question(state, regions, frame);
+                }
             }
         }
     } else if let Some(dialog) = state.views().dialog() {
         // A dialog waits under an open overlay.
-        let (title, lines) = dialog_text(state, dialog);
-        let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
-        let rows: usize = lines
-            .iter()
-            .map(|line| lott_core::catalog::wrapped_rows(&line.to_string(), inner_width))
-            .sum();
-        let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
-        let area = regions.dialog(height);
-        // A dialog that is taller than the screen scrolls.
-        let visible = usize::from(area.height.saturating_sub(2));
-        let scroll = if dialog == Dialog::Consent {
-            state.consent_scroll().min(rows.saturating_sub(visible))
+        if dialog == Dialog::LoginCommand {
+            draw_login_confirm(state, regions, frame);
         } else {
-            0
-        };
-        let mut block = Block::bordered().title(title);
-        if rows > visible {
-            block = block.title_bottom("Up/Down: scroll");
+            let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
+            let (title, lines) = dialog_content(state, dialog);
+            let rows: usize = lines
+                .iter()
+                .map(|line| lott_core::catalog::wrapped_rows(&line.to_string(), inner_width))
+                .sum();
+            let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
+            let area = regions.dialog(height);
+            // A dialog that is taller than the screen scrolls.
+            let visible = usize::from(area.height.saturating_sub(2));
+            let scroll = if dialog == Dialog::Consent {
+                state.consent_scroll().min(rows.saturating_sub(visible))
+            } else {
+                0
+            };
+            let mut block = Block::bordered().title(title);
+            if rows > visible {
+                block = block.title_bottom("Up/Down: scroll");
+            }
+            frame.render_widget(Clear, area);
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+                    .block(block),
+                area,
+            );
         }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
-                .block(block),
-            area,
-        );
     }
     if let Some(list) = state.slash_list() {
         draw_slash_list(state, &list, regions.composer, frame);
@@ -879,23 +890,6 @@ fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
     frame.render_widget(Text::from(lines), area);
 }
 
-fn overlay_title(overlay: Overlay) -> &'static str {
-    match overlay {
-        Overlay::SessionList => "Sessions",
-        Overlay::TranscriptViewer => "Transcript",
-        Overlay::HistorySearch => "History",
-        Overlay::ProtocolLog => "Protocol log",
-        Overlay::Status => "Status",
-        Overlay::Palette => "Commands",
-        Overlay::Help => "Help",
-        Overlay::AgentPicker => "Agents",
-        Overlay::ConfigList => "Config",
-        Overlay::ValuePicker => "Options",
-        Overlay::Queue => "Queue",
-        Overlay::PlanView => "Plan",
-    }
-}
-
 /// Draw the session list overlay across the full overlay width: header on row 0,
 /// optional filter row when active, then live, stored and status rows.
 fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) {
@@ -942,6 +936,147 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
         })
         .collect();
     draw_rows(lines, list.selected, body, frame);
+}
+
+fn overlay_title(state: &State, overlay: Overlay) -> String {
+    match overlay {
+        Overlay::SessionList => "Sessions".to_owned(),
+        Overlay::TranscriptViewer => "Transcript".to_owned(),
+        Overlay::HistorySearch => "History".to_owned(),
+        Overlay::ProtocolLog => "Protocol log".to_owned(),
+        Overlay::Status => "Status".to_owned(),
+        Overlay::Palette => "Commands".to_owned(),
+        Overlay::Help => "Help".to_owned(),
+        Overlay::AgentPicker => "Agents".to_owned(),
+        Overlay::ConfigList => "Config".to_owned(),
+        Overlay::ValuePicker => "Options".to_owned(),
+        Overlay::Queue => "Queue".to_owned(),
+        Overlay::PlanView => "Plan".to_owned(),
+        Overlay::Login => format!("Log in to {}", state.agent_name()),
+    }
+}
+
+/// Draw the login overlay: waiting state, no-methods state, or filterable method list.
+fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    if let Some(name) = &login.waiting {
+        let text = truncate_to_width_ellipsis(&format!("Waiting for {name}"), width, options);
+        frame.render_widget(Line::from(text), Rect::new(area.x, area.y, area.width, 1));
+        return;
+    }
+    if !login.has_methods {
+        let mut lines = vec![Line::from("The agent gave no login method")];
+        if !login.error_output.is_empty() {
+            lines.push(Line::default());
+            for err in &login.error_output {
+                lines.push(Line::from(truncate_to_width_ellipsis(err, width, options)));
+            }
+        }
+        lines.push(Line::default());
+        lines.push(Line::from(format!(
+            "Log in with {} outside lott, then run /restart",
+            login.program_name
+        )));
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+        return;
+    }
+    let mut y = area.y;
+    let bottom = area.y + area.height;
+    let query = truncate_to_width(&format!("> {}", login.filter), width);
+    frame.render_widget(Line::from(query), Rect::new(area.x, y, area.width, 1));
+    y += 1;
+
+    if let Some(error) = &login.error
+        && y < bottom
+    {
+        let text = truncate_to_width_ellipsis(error, width, options);
+        frame.render_widget(Line::from(text).red(), Rect::new(area.x, y, area.width, 1));
+        y += 1;
+    }
+
+    let body_height = usize::from(bottom.saturating_sub(y));
+    if body_height == 0 {
+        return;
+    }
+
+    let mut all_lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_range: (usize, usize) = (0, 0);
+    for (index, row) in login.rows.iter().enumerate() {
+        let start = all_lines.len();
+        let name = truncate_to_width_ellipsis(&row.name, width, options);
+        let name_line = if index == login.selected {
+            Line::from(name).reversed()
+        } else {
+            Line::from(name)
+        };
+        all_lines.push(name_line);
+        if let Some(desc) = &row.description {
+            for desc_line in auth::format_description_lines(desc, width, options) {
+                all_lines.push(Line::from(desc_line).dim());
+            }
+        }
+        let end = all_lines.len();
+        if index == login.selected {
+            selected_range = (start, end);
+        }
+    }
+    let top = selected_range.1.saturating_sub(body_height);
+    let visible: Vec<Line> = all_lines.into_iter().skip(top).take(body_height).collect();
+    let body_area = Rect::new(
+        area.x,
+        y,
+        area.width,
+        u16::try_from(body_height).unwrap_or(0),
+    );
+    frame.render_widget(Text::from(visible), body_area);
+}
+
+/// Draw a pending connection question above the login view while waiting for `authenticate`.
+fn draw_login_question(state: &State, regions: Regions, frame: &mut Frame) {
+    let Some(question) = state.requests().iter().find_map(|req| match &req.kind {
+        RequestKind::Question(q) => Some(q.as_ref()),
+        RequestKind::Permission { .. } => None,
+    }) else {
+        return;
+    };
+    let options = display_options(state);
+    let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let cleaned_message = clean_multiline_with(
+        &question.message,
+        lott_core::safety::TextPlace::Plain,
+        options,
+    );
+    for part in cleaned_message.split('\n') {
+        for wrapped in wrap_to_width(part, inner_width) {
+            lines.push(Line::from(wrapped));
+        }
+    }
+    if let QuestionMode::Url { url, .. } = &question.mode {
+        let safe_url = clean_url(url);
+        for wrapped in wrap_to_width(&safe_url, inner_width) {
+            lines.push(Line::from(wrapped));
+        }
+    }
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let area = regions.dialog(height);
+    if area.height < 3 || area.width < 3 {
+        return;
+    }
+    let title = format!("Question from {}", state.agent_name());
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title(title)),
+        area,
+    );
 }
 
 /// Draw the protocol log overlay across the full overlay width (so narrow 40-col
@@ -1010,7 +1145,7 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
     }
 }
 
-fn dialog_text(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
+fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
     match dialog {
         Dialog::Consent => {
             let mut lines: Vec<Line> = state
@@ -1038,6 +1173,112 @@ fn dialog_text(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static
                 Line::from("y: restart  n: keep the agent").dim(),
             ],
         ),
+        Dialog::LoginCommand => ("Run this command to log in?", Vec::new()),
+        Dialog::Logout => (
+            "Log out",
+            vec![
+                Line::from(format!("Log out of {}?", state.agent_name())),
+                Line::from("y: yes · n: no").dim(),
+            ],
+        ),
+    }
+}
+
+/// Draw the scrollable terminal login command confirmation dialog so every
+/// wrapped command character and environment row is accessible before
+/// confirmation, even on narrow or short screens.
+fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
+    let Some(confirm) = state.login_confirm() else {
+        return;
+    };
+    let ascii = state.settings().ui.ascii;
+    let color = state.settings().ui.colors != Colors::None;
+    let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
+    let layout = confirm.layout(inner_width, ascii);
+    let requested = u16::try_from(layout.lines.len().saturating_add(1))
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let area = regions.dialog(requested);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered().title("Run this command to log in?");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let has_hint = inner.height >= 2;
+    let body_height = if has_hint {
+        usize::from(inner.height - 1)
+    } else {
+        usize::from(inner.height)
+    };
+    let total = layout.lines.len();
+    let max_scroll = total.saturating_sub(body_height);
+    let scroll_top = confirm.scroll.min(max_scroll);
+
+    let visible: Vec<Line<'static>> = layout
+        .lines
+        .into_iter()
+        .skip(scroll_top)
+        .take(body_height)
+        .map(|row| {
+            let line = Line::from(row.text);
+            match row.kind {
+                LoginConfirmLineKind::Command => line,
+                LoginConfirmLineKind::Warning => {
+                    if color {
+                        line.yellow()
+                    } else {
+                        line
+                    }
+                }
+                LoginConfirmLineKind::Env {
+                    risky, selected, ..
+                } => {
+                    if selected {
+                        line.reversed()
+                    } else if risky && color {
+                        line.yellow()
+                    } else {
+                        line
+                    }
+                }
+            }
+        })
+        .collect();
+    let body_area = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        u16::try_from(body_height).unwrap_or(0),
+    );
+    frame.render_widget(Text::from(visible), body_area);
+
+    if has_hint {
+        let sep = if ascii { " - " } else { " · " };
+        let hint = if total > body_height {
+            let first = scroll_top + 1;
+            let last = (scroll_top + body_height).min(total);
+            let nav = if ascii {
+                "Up/Down PgUp/PgDn"
+            } else {
+                "↑/↓ PgUp/PgDn"
+            };
+            if confirm.env.is_empty() {
+                format!("{first}-{last}/{total}{sep}{nav}{sep}y/n")
+            } else {
+                format!("{first}-{last}/{total}{sep}{nav}{sep}Space{sep}y/n")
+            }
+        } else if confirm.env.is_empty() {
+            format!("y: yes{sep}n: no")
+        } else {
+            format!("Space: toggle{sep}y: yes{sep}n: no")
+        };
+        let hint_text =
+            truncate_to_width_ellipsis(&hint, usize::from(inner.width), display_options(state));
+        let hint_area = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
+        frame.render_widget(Line::from(hint_text).dim(), hint_area);
     }
 }
 
@@ -1050,6 +1291,8 @@ fn start_view(state: &State) -> Text<'_> {
     if let Some(error) = state.setup_failure() {
         text.lines.push(Line::from("Session failed").red());
         text.lines.push(Line::from(error));
+    } else if let Some(notice) = state.start_login_notice() {
+        text.lines.push(Line::from(notice).yellow());
     } else if state.visible().is_some_and(|session| session.is_starting()) {
         text.lines.push(Line::from("Starting session"));
     }

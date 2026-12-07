@@ -50,8 +50,8 @@ pub struct Machine {
     program: String,
     next_id: u64,
     connected: bool,
-    /// The requests of `lott` that wait for a response, by ID, with their method name.
-    pending: HashMap<u64, (String, Pending)>,
+    /// The requests of `lott` that wait for a response, by ID.
+    pending: HashMap<u64, InFlight>,
     /// The pending requests that `lott` cancelled with `$/cancel_request`.
     cancelled: HashSet<u64>,
     abilities: Abilities,
@@ -67,6 +67,25 @@ pub struct Machine {
     flawed: bool,
     /// The JSON-RPC ID of the latest `session/list` request, so stale replies are ignored.
     last_list_id: Option<u64>,
+    /// `true` while a login is in progress, keeping held prompts unsent.
+    login_hold: bool,
+    /// `true` while the state reports a login in progress. A new prompt of
+    /// the user then does not end the hold.
+    state_hold: bool,
+    /// Session whose failed prompt or steering request triggered login, so
+    /// the post-login retry runs before draining other held prompts of it.
+    login_retry_session: Option<SessionId>,
+}
+
+/// One pending request of `lott` waiting for a JSON-RPC response.
+#[derive(Debug)]
+struct InFlight {
+    method: String,
+    kind: Pending,
+    /// The original command to replay if the agent answers with `-32000`.
+    command: Option<ModelCommand>,
+    /// `true` when this request is already a post-login retry.
+    retry: bool,
 }
 
 #[derive(Debug)]
@@ -98,6 +117,7 @@ enum Pending {
     },
     List,
     Authenticate,
+    Logout,
     /// A request of a live session whose result changes nothing.
     OfSession(SessionId),
     /// A request whose result changes nothing.
@@ -118,6 +138,7 @@ impl Pending {
             | Pending::Setup { .. }
             | Pending::List
             | Pending::Authenticate
+            | Pending::Logout
             | Pending::Other => None,
         }
     }
@@ -133,7 +154,7 @@ struct Known {
     prompt: Option<u64>,
     steering: bool,
     /// The prompts that wait for the end of the turn, the next first.
-    held: VecDeque<(PromptId, PromptContent)>,
+    held: VecDeque<(PromptId, PromptContent, bool)>,
     modes: Option<Modes>,
     /// The session has config options from the agent.
     agent_options: bool,
@@ -191,6 +212,9 @@ impl Machine {
             wire: Vec::new(),
             flawed: false,
             last_list_id: None,
+            login_hold: false,
+            state_hold: false,
+            login_retry_session: None,
         }
     }
 
@@ -359,6 +383,17 @@ impl Machine {
     }
 
     fn request(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
+        self.request_tracked(method, params, pending, None, false)
+    }
+
+    fn request_tracked(
+        &mut self,
+        method: &str,
+        params: Value,
+        kind: Pending,
+        command: Option<ModelCommand>,
+        retry: bool,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let line =
@@ -370,7 +405,15 @@ impl Machine {
             &line,
         );
         self.out.push(Output::Line(line));
-        self.pending.insert(id, (method.to_owned(), pending));
+        self.pending.insert(
+            id,
+            InFlight {
+                method: method.to_owned(),
+                kind,
+                command,
+                retry,
+            },
+        );
         id
     }
 
@@ -460,11 +503,16 @@ impl Machine {
         id: &Value,
         outcome: Result<&Value, TurnError>,
     ) -> (Option<String>, Option<IgnoreReason>) {
-        let Some((id, (method, pending))) =
-            id.as_u64().and_then(|id| self.pending.remove_entry(&id))
+        let Some((id, in_flight)) = id.as_u64().and_then(|id| self.pending.remove_entry(&id))
         else {
             return (None, Some(IgnoreReason::UnknownResponse));
         };
+        let InFlight {
+            method,
+            kind: pending,
+            command,
+            retry,
+        } = in_flight;
         let cancelled = self.cancelled.remove(&id);
         // A response for a session that is no longer live changes no state.
         if pending
@@ -489,16 +537,16 @@ impl Machine {
                 cwd,
                 additional,
             } => {
-                self.setup(outcome, local, cwd, additional);
+                self.setup(outcome, local, cwd, additional, command, retry);
                 true
             }
-            Pending::Open(session) => self.opened(&session, outcome),
-            Pending::Prompt(session) => self.turn_end(&session, outcome),
+            Pending::Open(session) => self.opened(&session, outcome, command, retry),
+            Pending::Prompt(session) => self.turn_end(&session, outcome, command, retry),
             Pending::Steering {
                 session,
                 prompt,
                 content,
-            } => self.steering(&session, prompt, content, outcome),
+            } => self.steering(&session, prompt, content, outcome, command, retry),
             Pending::SetOption {
                 session,
                 option,
@@ -512,7 +560,10 @@ impl Machine {
                         });
                         Ok(resolved)
                     }
-                    Err(error) => Err(write::error_text(error.code, &error.message)),
+                    Err(error) => {
+                        self.login_need(&error, command, retry);
+                        Err(write::error_text(error.code, &error.message))
+                    }
                 };
                 self.update(
                     &session,
@@ -536,7 +587,10 @@ impl Machine {
                         }
                         Ok(self.synthetic_mode_option(&session).map(|opt| vec![opt]))
                     }
-                    Err(error) => Err(write::error_text(error.code, &error.message)),
+                    Err(error) => {
+                        self.login_need(&error, command, retry);
+                        Err(write::error_text(error.code, &error.message))
+                    }
                 };
                 self.update(
                     &session,
@@ -556,20 +610,79 @@ impl Machine {
                         Err(error) => {
                             let text = write::error_text(error.code, &error.message);
                             self.event(AgentEvent::SessionListFailed(text));
+                            self.login_need(&error, command, retry);
                         }
                     }
                 }
                 true
             }
-            Pending::Authenticate | Pending::OfSession(_) | Pending::Other => {
+            Pending::Authenticate => {
+                match outcome {
+                    Ok(_) => {
+                        self.login_hold = false;
+                        let skip = self.login_retry_session.take();
+                        self.event(AgentEvent::Authenticated);
+                        self.send_held_after_login(skip.as_ref());
+                    }
+                    Err(error) => {
+                        let text = write::error_text(error.code, &error.message);
+                        self.event(AgentEvent::AuthFailed(text));
+                    }
+                }
+                true
+            }
+            Pending::Logout => {
+                match outcome {
+                    Ok(_) => self.event(AgentEvent::LoggedOut),
+                    Err(error) => {
+                        let text = write::error_text(error.code, &error.message);
+                        self.event(AgentEvent::LogoutFailed(text));
+                    }
+                }
+                true
+            }
+            Pending::OfSession(_) | Pending::Other => {
                 if let Err(error) = outcome {
-                    self.failed(&error);
+                    self.failed_or_login(&error, command, retry);
                 }
                 true
             }
         };
         let reason = (!applied).then_some(IgnoreReason::UnknownResponse);
         (Some(method), reason)
+    }
+
+    /// Show the error of a request, and report a login need on `-32000`.
+    fn failed_or_login(&mut self, error: &TurnError, command: Option<ModelCommand>, retry: bool) {
+        self.failed(error);
+        self.login_need(error, command, retry);
+    }
+
+    /// Ask for a login when `error` says that the agent needs one.
+    fn login_need(&mut self, error: &TurnError, command: Option<ModelCommand>, retry: bool) {
+        if error.code == code(ErrorCode::AUTH_REQUIRED) {
+            self.report_login_needed(command, retry, None);
+        }
+    }
+
+    /// Record a `-32000` login need, holding queued prompts while a login is
+    /// opening/in progress, and emit [`AgentEvent::LoginNeeded`].
+    fn report_login_needed(
+        &mut self,
+        command: Option<ModelCommand>,
+        retry: bool,
+        prompt_session: Option<&SessionId>,
+    ) {
+        if !retry {
+            if !self.login_hold {
+                self.login_retry_session = prompt_session.cloned();
+            }
+            self.login_hold = true;
+        }
+        self.event(AgentEvent::LoginNeeded {
+            command: command.map(Box::new),
+            retry,
+        });
     }
 
     /// Show the error of a request.
@@ -636,16 +749,19 @@ impl Machine {
         local: Option<LocalId>,
         cwd: PathBuf,
         additional: Vec<PathBuf>,
+        command: Option<ModelCommand>,
+        retry: bool,
     ) {
         let result = match outcome {
             Ok(result) => result,
             Err(error) => {
                 let login = error.code == code(ErrorCode::AUTH_REQUIRED);
                 let text = write::error_text(error.code, &error.message);
+                self.session_event(SessionEvent::SetupFailed { local, text, login });
                 if login {
-                    self.event(AgentEvent::LoginNeeded);
+                    self.report_login_needed(command, retry, None);
                 }
-                return self.session_event(SessionEvent::SetupFailed { local, text, login });
+                return;
             }
         };
         let Some(id) = result.as_object().and_then(|r| string(r, "sessionId")) else {
@@ -687,7 +803,13 @@ impl Machine {
     }
 
     /// The result of `session/load` or `session/resume`. It ends the history.
-    fn opened(&mut self, session: &SessionId, outcome: Result<&Value, TurnError>) -> bool {
+    fn opened(
+        &mut self,
+        session: &SessionId,
+        outcome: Result<&Value, TurnError>,
+        command: Option<ModelCommand>,
+        retry: bool,
+    ) -> bool {
         if !self.sessions.contains_key(session) {
             return false;
         }
@@ -711,13 +833,25 @@ impl Machine {
                 self.session_event(SessionEvent::Loaded {
                     id: session.clone(),
                 });
+                self.session_event(SessionEvent::Ready {
+                    id: session.clone(),
+                });
             }
             Err(error) => {
+                let login = error.code == code(ErrorCode::AUTH_REQUIRED);
+                let not_found = error.code == code(ErrorCode::RESOURCE_NOT_FOUND);
+                let text = write::error_text(error.code, &error.message);
                 self.forget(session);
                 self.session_event(SessionEvent::Closed {
                     id: session.clone(),
                 });
-                self.failed(&error);
+                self.session_event(SessionEvent::OpenFailed {
+                    id: session.clone(),
+                    text,
+                    not_found,
+                    login,
+                });
+                self.failed_or_login(&error, command, retry);
             }
         }
         true
@@ -825,11 +959,18 @@ impl Machine {
     }
 
     /// The response to `session/prompt` ends the turn.
-    fn turn_end(&mut self, session: &SessionId, outcome: Result<&Value, TurnError>) -> bool {
+    fn turn_end(
+        &mut self,
+        session: &SessionId,
+        outcome: Result<&Value, TurnError>,
+        command: Option<ModelCommand>,
+        retry: bool,
+    ) -> bool {
         let Some(known) = self.sessions.get_mut(session) else {
             return false;
         };
         known.prompt = None;
+        let mut login_required = false;
         match outcome {
             Ok(result) => {
                 let result = result.as_object();
@@ -848,15 +989,18 @@ impl Machine {
             }
             Err(error) => {
                 let login = error.code == code(ErrorCode::AUTH_REQUIRED);
+                login_required = login;
                 let stop = StopReason::Error(Some(error));
                 self.report_state(session, ReportedState::Idle, Some(stop));
                 if login {
-                    self.event(AgentEvent::LoginNeeded);
+                    self.report_login_needed(command, retry, Some(session));
                 }
             }
         }
         self.cancel_waiting(|waiting| waiting.session.as_ref() == Some(session));
-        self.send_held(session);
+        if !login_required {
+            self.send_held(session);
+        }
         true
     }
 
@@ -866,11 +1010,19 @@ impl Machine {
         prompt: PromptId,
         content: PromptContent,
         outcome: Result<&Value, TurnError>,
+        command: Option<ModelCommand>,
+        retry: bool,
     ) -> bool {
         let Some(known) = self.sessions.get_mut(session) else {
             return false;
         };
         known.steering = false;
+        if let Err(error) = &outcome
+            && error.code == code(ErrorCode::AUTH_REQUIRED)
+        {
+            self.report_login_needed(command, retry, Some(session));
+            return true;
+        }
         let outcome = match outcome {
             Ok(result) => result
                 .as_object()
@@ -883,7 +1035,7 @@ impl Machine {
                     abilities: self.abilities.clone(),
                     auth_methods: self.auth_methods.clone(),
                 });
-                self.hold_first(session, prompt, content);
+                self.hold_first(session, prompt, content, retry);
                 if self.busy(session) {
                     self.interrupt(session);
                 }
@@ -902,7 +1054,7 @@ impl Machine {
                     },
                 );
             }
-            "promptRequired" => self.hold_first(session, prompt, content),
+            "promptRequired" => self.hold_first(session, prompt, content, retry),
             _ => {
                 self.update(session, SessionUpdate::PromptReturned(content));
                 self.event(AgentEvent::Message(NOT_TAKEN.into()));
@@ -912,9 +1064,15 @@ impl Machine {
         true
     }
 
-    fn hold_first(&mut self, session: &SessionId, prompt: PromptId, content: PromptContent) {
+    fn hold_first(
+        &mut self,
+        session: &SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+        retry: bool,
+    ) {
         if let Some(known) = self.sessions.get_mut(session) {
-            known.held.push_front((prompt, content));
+            known.held.push_front((prompt, content, retry));
         }
     }
 
@@ -925,25 +1083,59 @@ impl Machine {
             .is_some_and(|known| known.prompt.is_some())
     }
 
-    /// Send the next held prompt when no request of the session is pending.
+    /// Send the next held prompt when no request of the session is pending
+    /// and no login is in progress.
     fn send_held(&mut self, session: &SessionId) {
+        if self.login_hold {
+            return;
+        }
         let Some(known) = self.sessions.get_mut(session) else {
             return;
         };
         if known.prompt.is_some() || known.steering {
             return;
         }
-        if let Some((prompt, content)) = known.held.pop_front() {
-            self.send_prompt(session, prompt, content);
+        if let Some((prompt, content, retry)) = known.held.pop_front() {
+            self.send_prompt(session, prompt, content, retry);
         }
     }
 
-    fn send_prompt(&mut self, session: &SessionId, prompt: PromptId, content: PromptContent) {
+    /// Resume draining held prompts after login ends, skipping any session
+    /// whose failed prompt is about to be retried first.
+    fn send_held_after_login(&mut self, skip: Option<&SessionId>) {
+        let mut sessions: Vec<SessionId> = self.sessions.keys().cloned().collect();
+        sessions.sort_by(|a, b| a.0.cmp(&b.0));
+        for session in sessions {
+            if skip == Some(&session) {
+                continue;
+            }
+            self.send_held(&session);
+        }
+    }
+
+    fn send_prompt(
+        &mut self,
+        session: &SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+        retry: bool,
+    ) {
         let params = json!({
             "sessionId": session.0,
             "prompt": write::prompt(&self.abilities, &content),
         });
-        let id = self.request("session/prompt", params, Pending::Prompt(session.clone()));
+        let tracked = ModelCommand::Prompt {
+            session: session.clone(),
+            prompt,
+            content: content.clone(),
+        };
+        let id = self.request_tracked(
+            "session/prompt",
+            params,
+            Pending::Prompt(session.clone()),
+            Some(tracked),
+            retry,
+        );
         if let Some(known) = self.sessions.get_mut(session) {
             known.prompt = Some(id);
         }
@@ -960,31 +1152,51 @@ impl Machine {
     // The commands of the model.
 
     fn order(&mut self, command: ModelCommand) {
+        self.order_with_retry(command, false);
+    }
+
+    fn order_with_retry(&mut self, command: ModelCommand, retry: bool) {
         match command {
+            ModelCommand::Retry(inner) => self.order_with_retry(*inner, true),
             ModelCommand::NewSession {
                 local,
                 cwd,
                 additional_directories,
             } => {
+                let tracked = ModelCommand::NewSession {
+                    local,
+                    cwd: cwd.clone(),
+                    additional_directories: additional_directories.clone(),
+                };
                 let params = write::setup(&self.abilities, None, &cwd, &additional_directories);
                 let pending = Pending::Setup {
                     local: Some(local),
                     cwd,
                     additional: additional_directories,
                 };
-                self.request("session/new", params, pending);
+                self.request_tracked("session/new", params, pending, Some(tracked), retry);
             }
             ModelCommand::OpenSession {
                 id,
                 cwd,
                 additional_directories,
-            } => self.open(id, cwd, additional_directories),
+            } => self.open(id, cwd, additional_directories, false, retry),
+            ModelCommand::ReopenSession {
+                id,
+                cwd,
+                additional_directories,
+            } => self.open(id, cwd, additional_directories, true, retry),
             ModelCommand::ForkSession {
                 id,
                 cwd,
                 additional_directories,
             } => {
                 if self.abilities.fork_session {
+                    let tracked = ModelCommand::ForkSession {
+                        id: id.clone(),
+                        cwd: cwd.clone(),
+                        additional_directories: additional_directories.clone(),
+                    };
                     let params =
                         write::setup(&self.abilities, Some(&id.0), &cwd, &additional_directories);
                     let pending = Pending::Setup {
@@ -992,18 +1204,29 @@ impl Machine {
                         cwd,
                         additional: additional_directories,
                     };
-                    self.request("session/fork", params, pending);
+                    self.request_tracked("session/fork", params, pending, Some(tracked), retry);
                 }
             }
-            ModelCommand::CloseSession(id) => self.close(&id),
+            ModelCommand::CloseSession(id) => self.close(&id, retry),
             ModelCommand::DeleteSession(id) => {
                 if self.abilities.delete_session {
+                    let tracked = ModelCommand::DeleteSession(id.clone());
                     let params = json!({ "sessionId": id.0 });
-                    self.request("session/delete", params, Pending::Other);
+                    self.request_tracked(
+                        "session/delete",
+                        params,
+                        Pending::Other,
+                        Some(tracked),
+                        retry,
+                    );
                 }
             }
             ModelCommand::ListSessions { cwd, cursor } => {
                 if self.abilities.list_sessions {
+                    let tracked = ModelCommand::ListSessions {
+                        cwd: cwd.clone(),
+                        cursor: cursor.clone(),
+                    };
                     let mut params = serde_json::Map::new();
                     if let Some(cwd) = cwd {
                         params.insert("cwd".into(), json!(cwd.to_string_lossy()));
@@ -1011,37 +1234,61 @@ impl Machine {
                     if let Some(cursor) = cursor {
                         params.insert("cursor".into(), json!(cursor));
                     }
-                    let id = self.request("session/list", Value::Object(params), Pending::List);
+                    let id = self.request_tracked(
+                        "session/list",
+                        Value::Object(params),
+                        Pending::List,
+                        Some(tracked),
+                        retry,
+                    );
                     self.last_list_id = Some(id);
                 }
             }
             ModelCommand::SetTitle { session, title } => {
                 if self.abilities.rename_session && self.sessions.contains_key(&session) {
+                    let tracked = ModelCommand::SetTitle {
+                        session: session.clone(),
+                        title: title.clone(),
+                    };
                     let params = json!({ "sessionId": session.0, "title": title });
-                    self.request("session/set_title", params, Pending::OfSession(session));
+                    self.request_tracked(
+                        "session/set_title",
+                        params,
+                        Pending::OfSession(session),
+                        Some(tracked),
+                        retry,
+                    );
                 }
             }
             ModelCommand::SetOption {
                 session,
                 option,
                 value,
-            } => self.set_option(session, option, value),
+            } => self.set_option(session, option, value, retry),
             ModelCommand::Prompt {
                 session,
                 prompt,
                 content,
             } => {
+                if !retry && !self.state_hold {
+                    self.login_hold = false;
+                    self.login_retry_session = None;
+                }
                 let Some(known) = self.sessions.get_mut(&session) else {
                     return;
                 };
-                known.held.push_back((prompt, content));
+                if retry {
+                    known.held.push_front((prompt, content, true));
+                } else {
+                    known.held.push_back((prompt, content, false));
+                }
                 self.send_held(&session);
             }
             ModelCommand::SendNow {
                 session,
                 prompt,
                 content,
-            } => self.send_now(session, prompt, content),
+            } => self.send_now(session, prompt, content, retry),
             ModelCommand::Interrupt(session) => self.interrupt(&session),
             ModelCommand::AnswerPermission { request, option } => {
                 let Some(index) = self.waiting.iter().position(|w| w.id == request) else {
@@ -1074,6 +1321,7 @@ impl Machine {
                     .iter()
                     .any(|m| m.id == method && m.kind == AuthKind::Agent);
                 if agent_method {
+                    self.login_hold = true;
                     let params = json!({ "methodId": method });
                     self.request("authenticate", params, Pending::Authenticate);
                 }
@@ -1082,7 +1330,7 @@ impl Machine {
                 let ids: Vec<u64> = self
                     .pending
                     .iter()
-                    .filter(|(_, (_, pending))| matches!(pending, Pending::Authenticate))
+                    .filter(|(_, in_flight)| matches!(in_flight.kind, Pending::Authenticate))
                     .map(|(id, _)| *id)
                     .collect();
                 for id in ids {
@@ -1093,27 +1341,72 @@ impl Machine {
             }
             ModelCommand::Logout => {
                 if self.abilities.logout {
-                    self.request("logout", json!({}), Pending::Other);
+                    self.request("logout", json!({}), Pending::Logout);
+                }
+            }
+            ModelCommand::SetLoginHold { active, resume } => {
+                self.login_hold = active;
+                self.state_hold = active;
+                if !active {
+                    self.login_retry_session = None;
+                    if resume {
+                        self.send_held_after_login(None);
+                    }
                 }
             }
         }
     }
 
-    /// Open a stored session: with `session/load` when the agent has it, and
-    /// with `session/resume` if not.
-    fn open(&mut self, id: SessionId, cwd: PathBuf, additional: Vec<PathBuf>) {
+    /// Open a stored session: with `session/load` when the agent has it and
+    /// `prefer_resume` is false, or `session/resume` first when reopening after
+    /// a restart/terminal login.
+    fn open(
+        &mut self,
+        id: SessionId,
+        cwd: PathBuf,
+        additional: Vec<PathBuf>,
+        prefer_resume: bool,
+        retry: bool,
+    ) {
         if self.sessions.contains_key(&id) {
             return;
         }
-        let (method, history) = if self.abilities.load_session {
+        let (method, history) = if prefer_resume {
+            if self.abilities.resume_session {
+                ("session/resume", false)
+            } else if self.abilities.load_session {
+                ("session/load", true)
+            } else {
+                return;
+            }
+        } else if self.abilities.load_session {
             ("session/load", true)
         } else if self.abilities.resume_session {
             ("session/resume", false)
         } else {
             return;
         };
+        let tracked = if prefer_resume {
+            ModelCommand::ReopenSession {
+                id: id.clone(),
+                cwd: cwd.clone(),
+                additional_directories: additional.clone(),
+            }
+        } else {
+            ModelCommand::OpenSession {
+                id: id.clone(),
+                cwd: cwd.clone(),
+                additional_directories: additional.clone(),
+            }
+        };
         let params = write::setup(&self.abilities, Some(&id.0), &cwd, &additional);
-        self.request(method, params, Pending::Open(id.clone()));
+        self.request_tracked(
+            method,
+            params,
+            Pending::Open(id.clone()),
+            Some(tracked),
+            retry,
+        );
         let known = Known {
             history,
             ..Known::default()
@@ -1129,17 +1422,20 @@ impl Machine {
 
     /// Cancel the waiting requests of the session and its child sessions,
     /// send `session/close`, and forget the session.
-    fn close(&mut self, id: &SessionId) {
+    fn close(&mut self, id: &SessionId, retry: bool) {
         if !self.sessions.contains_key(id) {
             return;
         }
         let family = self.family(id);
         self.cancel_waiting(|waiting| waiting.session.as_ref().is_some_and(|s| family.contains(s)));
         if self.abilities.close_session {
-            self.request(
+            let tracked = ModelCommand::CloseSession(id.clone());
+            self.request_tracked(
                 "session/close",
                 json!({ "sessionId": id.0 }),
                 Pending::OfSession(id.clone()),
+                Some(tracked),
+                retry,
             );
         }
         self.forget(id);
@@ -1172,7 +1468,7 @@ impl Machine {
         }
     }
 
-    fn set_option(&mut self, session: SessionId, option: String, value: OptionValue) {
+    fn set_option(&mut self, session: SessionId, option: String, value: OptionValue, retry: bool) {
         let Some(known) = self.sessions.get(&session) else {
             return;
         };
@@ -1180,15 +1476,22 @@ impl Machine {
         if known.parent.is_some() {
             return;
         }
+        let tracked = ModelCommand::SetOption {
+            session: session.clone(),
+            option: option.clone(),
+            value: value.clone(),
+        };
         if !known.agent_options {
             if let (Some(_), "mode", OptionValue::Select(mode)) =
                 (&known.modes, option.as_str(), value)
             {
                 let params = json!({ "sessionId": session.0, "modeId": mode });
-                self.request(
+                self.request_tracked(
                     "session/set_mode",
                     params,
                     Pending::SetMode { session, mode },
+                    Some(tracked),
+                    retry,
                 );
             }
             return;
@@ -1204,7 +1507,7 @@ impl Machine {
                 "value": value,
             }),
         };
-        self.request(
+        self.request_tracked(
             "session/set_config_option",
             params,
             Pending::SetOption {
@@ -1212,21 +1515,42 @@ impl Machine {
                 option,
                 value,
             },
+            Some(tracked),
+            retry,
         );
     }
 
     /// Send a prompt into a busy session: with the steering extension when the
     /// agent has it, and after an interrupt if not.
-    fn send_now(&mut self, session: SessionId, prompt: PromptId, content: PromptContent) {
+    fn send_now(
+        &mut self,
+        session: SessionId,
+        prompt: PromptId,
+        content: PromptContent,
+        retry: bool,
+    ) {
+        if !retry && !self.state_hold {
+            self.login_hold = false;
+            self.login_retry_session = None;
+        }
         let Some(known) = self.sessions.get_mut(&session) else {
             return;
         };
         if known.prompt.is_none() || known.steering {
-            known.held.push_back((prompt, content));
+            if retry {
+                known.held.push_front((prompt, content, true));
+            } else {
+                known.held.push_back((prompt, content, false));
+            }
             return self.send_held(&session);
         }
         if self.abilities.steering {
             known.steering = true;
+            let tracked = ModelCommand::SendNow {
+                session: session.clone(),
+                prompt,
+                content: content.clone(),
+            };
             let params = json!({
                 "sessionId": session.0,
                 "prompt": write::prompt(&self.abilities, &content),
@@ -1237,9 +1561,9 @@ impl Machine {
                 prompt,
                 content,
             };
-            self.request("_session/steering", params, pending);
+            self.request_tracked("_session/steering", params, pending, Some(tracked), retry);
         } else {
-            known.held.push_front((prompt, content));
+            known.held.push_front((prompt, content, retry));
             self.interrupt(&session);
         }
     }

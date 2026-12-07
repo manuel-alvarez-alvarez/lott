@@ -71,7 +71,7 @@ pub struct HelpView {
 }
 
 /// The slash name of a client command in the slash list.
-fn client_name(action: &Action, agent: &[AdvertisedCommand]) -> Option<String> {
+pub(crate) fn client_name(action: &Action, agent: &[AdvertisedCommand]) -> Option<String> {
     let slash = action.slash?;
     let plain = &slash[1..];
     if agent.iter().any(|command| command.name == plain) {

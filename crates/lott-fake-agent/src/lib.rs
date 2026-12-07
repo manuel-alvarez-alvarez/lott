@@ -84,6 +84,22 @@ pub enum Step {
     },
     /// Close standard output and continue.
     CloseStdout,
+    /// If `arg` is present among the command-line arguments of this process,
+    /// run `then` and exit.
+    IfArg {
+        arg: String,
+        then: Vec<Step>,
+    },
+    /// If `path` exists on disk, run `then` and exit.
+    IfFileExists {
+        path: PathBuf,
+        then: Vec<Step>,
+    },
+    /// Read one line from standard input (trimmed of line endings) and append
+    /// it to `save`.
+    ReadStdinLine {
+        save: PathBuf,
+    },
 }
 
 /// What [`Step::Record`] writes about the agent process.
@@ -258,6 +274,45 @@ impl Script {
         self.read_and_respond_error(save, code, message)
     }
 
+    /// Read one `authenticate` request and answer it with `{}`.
+    #[must_use]
+    pub fn authenticate_ok(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+            .then(Step::Respond { result: json!({}) })
+    }
+
+    /// Read one `authenticate` request and answer it with an error.
+    #[must_use]
+    pub fn authenticate_error(self, code: i64, message: &str, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save }).then(Step::RespondError {
+            code,
+            message: message.to_owned(),
+        })
+    }
+
+    /// Read one `logout` request and answer it with `{}`.
+    #[must_use]
+    pub fn logout_ok(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+            .then(Step::Respond { result: json!({}) })
+    }
+
+    /// Read one `logout` request and answer it with an error.
+    #[must_use]
+    pub fn logout_error(self, code: i64, message: &str, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save }).then(Step::RespondError {
+            code,
+            message: message.to_owned(),
+        })
+    }
+
+    /// Read one `session/resume` request and answer it with `{}`.
+    #[must_use]
+    pub fn resume_session(self, save: Option<PathBuf>) -> Self {
+        self.then(Step::Read { save })
+            .then(Step::Respond { result: json!({}) })
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -297,6 +352,19 @@ pub fn initialize_result_with(capabilities: Value) -> Value {
 pub fn initialize_result_with_steering(name: Option<&str>, title: Option<&str>) -> Value {
     let mut result = initialize_result(name, title);
     result["_meta"] = json!({ "steering": { "supported": true } });
+    result
+}
+
+/// A valid ACP v1 `initialize` result with agent info, capabilities and auth methods.
+pub fn initialize_result_with_auth(
+    name: Option<&str>,
+    title: Option<&str>,
+    capabilities: Value,
+    auth_methods: Value,
+) -> Value {
+    let mut result = initialize_result(name, title);
+    result["agentCapabilities"] = capabilities;
+    result["authMethods"] = auth_methods;
     result
 }
 
@@ -506,10 +574,23 @@ pub fn run(script: &Script) -> ExitCode {
     let mut input = io::stdin().lock();
     let mut last_id = Value::Null;
     let mut pending: VecDeque<(Value, String)> = VecDeque::new();
-    for step in &script.0 {
+    if let Some(code) = run_steps(&script.0, &mut input, &mut last_id, &mut pending) {
+        return code;
+    }
+    read_all(&mut input, None);
+    ExitCode::SUCCESS
+}
+
+fn run_steps(
+    steps: &[Step],
+    input: &mut impl BufRead,
+    last_id: &mut Value,
+    pending: &mut VecDeque<(Value, String)>,
+) -> Option<ExitCode> {
+    for step in steps {
         match step {
             Step::Record { path } => append(path, &serde_json::to_string(&record()).unwrap()),
-            Step::Read { save } => match read_line(&mut input) {
+            Step::Read { save } => match read_line(input) {
                 Some(line) => {
                     if let Some(path) = save {
                         append(path, &line);
@@ -518,24 +599,24 @@ pub fn run(script: &Script) -> ExitCode {
                     if let Ok(message) = serde_json::from_str::<Value>(&line)
                         && let Some(id) = message.get("id")
                     {
-                        last_id = id.clone();
+                        *last_id = id.clone();
                         if let Some(method) = message.get("method").and_then(Value::as_str) {
                             pending.push_back((id.clone(), method.to_owned()));
                         }
                     }
                 }
-                None => return ExitCode::SUCCESS,
+                None => return Some(ExitCode::SUCCESS),
             },
-            Step::ReadAll { save } => read_all(&mut input, save.as_deref()),
+            Step::ReadAll { save } => read_all(input, save.as_deref()),
             Step::Write { line } => write_out(line),
             Step::Respond { result } => {
-                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == last_id) {
+                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == *last_id) {
                     pending.remove(pos);
                 }
                 write_out(&json!({ "jsonrpc": "2.0", "id": last_id, "result": result }).to_string())
             }
             Step::RespondError { code, message } => {
-                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == last_id) {
+                if let Some(pos) = pending.iter().rposition(|(id, _)| *id == *last_id) {
                     pending.remove(pos);
                 }
                 write_out(
@@ -595,12 +676,34 @@ pub fn run(script: &Script) -> ExitCode {
                 }
             }
             Step::Touch { path } => append(path, ""),
-            Step::Exit { status } => return ExitCode::from(*status),
+            Step::Exit { status } => return Some(ExitCode::from(*status)),
             Step::CloseStdout => close_stdout(),
+            Step::IfArg { arg, then } => {
+                if std::env::args().skip(1).any(|a| a == *arg) {
+                    if let Some(code) = run_steps(then, input, last_id, pending) {
+                        return Some(code);
+                    }
+                    read_all(input, None);
+                    return Some(ExitCode::SUCCESS);
+                }
+            }
+            Step::IfFileExists { path, then } => {
+                if path.exists() {
+                    if let Some(code) = run_steps(then, input, last_id, pending) {
+                        return Some(code);
+                    }
+                    read_all(input, None);
+                    return Some(ExitCode::SUCCESS);
+                }
+            }
+            Step::ReadStdinLine { save } => {
+                if let Some(line) = read_line(input) {
+                    append(save, &line);
+                }
+            }
         }
     }
-    read_all(&mut input, None);
-    ExitCode::SUCCESS
+    None
 }
 
 fn record() -> Record {

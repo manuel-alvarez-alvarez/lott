@@ -285,6 +285,9 @@ fn main() -> ExitCode {
     }
     state.set_directory(cwd);
     state.set_home(home);
+    if let Some(cmd) = &command {
+        state.set_agent_command(cmd.clone());
+    }
     if let Some(catalog) = &catalog {
         state.load_consents(catalog.read_consents());
     }

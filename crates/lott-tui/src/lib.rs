@@ -13,21 +13,27 @@ mod screen;
 mod terminal;
 mod transcript;
 
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use input::{Events, InputControl};
 use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
     AgentCommand, AgentLink, AgentPort, CatalogPort, ClipboardImageOutcome, Event, Exit, HostPort,
-    IndexEvent, IndexRequest, InstallHandle, MentionResolution, MentionTarget, ModelCommand, Note,
-    PastedPathOutcome, ResolvedPrompt, Settings, ShellEvent, ShellRequest, State,
+    IndexEvent, IndexRequest, InstallHandle, LoginCommandOutcome, LoginCommandRequest,
+    MentionResolution, MentionTarget, ModelCommand, Note, PastedPathOutcome, ResolvedPrompt,
+    Settings, ShellEvent, ShellRequest, Signal, State,
 };
 use lott_core::{EditorOutcome, StatusContext};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::{DefaultTerminal, Terminal};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 
 pub use decoder::{Decoded, Decoder, ESC_TIMEOUT};
 pub use keys::key_of;
@@ -153,12 +159,29 @@ pub fn run(
         let (probes, early, decoder) = input::probe(program_status)?;
         terminal::enable_modes(&probes)?;
         state.set_status_context(status_context(&state, &command, &probes));
+        // Paint the first frame right after the probes settle, before spawning
+        // the input threads and the agent process, so process-spawn latency
+        // never stalls the first screen behind the start probe window.
+        let size = terminal.size()?;
+        state.update(Event::Resize {
+            columns: size.width,
+            rows: size.height,
+        });
+        let mut renderer = Renderer::new(terminal, probes.synchronized_output);
+        renderer.draw(&state)?;
+
         let (events, sender, control) = input::start(signals, decoder, early)?;
         // The connection does not wait for the agent, and starts none when the
         // agent picker opens first.
         let connection = connection.insert(AgentConnection::new(agent, command, sender));
         drive(
-            terminal, &mut state, &events, &control, &probes, host, connection,
+            &mut renderer,
+            &mut state,
+            &events,
+            &control,
+            &probes,
+            host,
+            connection,
         )
         .or_else(|error| {
             // A closed terminal gives an error and `SIGHUP` in any order.
@@ -294,9 +317,34 @@ impl AgentLink for Stopped {
     fn stop(self: Box<Self>) {}
 }
 
+/// The terminal handle paired with its frame painter and cursor shaper.
+struct Renderer<'a> {
+    terminal: &'a mut DefaultTerminal,
+    painter: Painter,
+    shaper: CursorShaper,
+    sync_output: bool,
+}
+
+impl<'a> Renderer<'a> {
+    fn new(terminal: &'a mut DefaultTerminal, sync_output: bool) -> Self {
+        Renderer {
+            terminal,
+            painter: Painter::default(),
+            shaper: CursorShaper::default(),
+            sync_output,
+        }
+    }
+
+    fn draw(&mut self, state: &State) -> io::Result<()> {
+        draw_frame(&mut self.painter, self.terminal, state, self.sync_output)?;
+        self.shaper
+            .update(&mut io::stdout().lock(), state.cursor_shape())
+    }
+}
+
 /// Draw the state and apply the events, until an event ends the run.
 fn drive(
-    terminal: &mut DefaultTerminal,
+    renderer: &mut Renderer<'_>,
     state: &mut State,
     events: &Events,
     control: &InputControl,
@@ -304,17 +352,9 @@ fn drive(
     host: &mut dyn Host,
     connection: &mut AgentConnection<'_>,
 ) -> io::Result<Exit> {
-    let size = terminal.size()?;
-    state.update(Event::Resize {
-        columns: size.width,
-        rows: size.height,
-    });
-    let mut painter = Painter::default();
-    let mut shaper = CursorShaper::default();
     connection.service(state, host);
+    renderer.draw(state)?;
     loop {
-        draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
-        shaper.update(&mut io::stdout().lock(), state.cursor_shape())?;
         match events.next(state.deadline())? {
             Some(Some(event)) => state.update(event),
             Some(None) => {}
@@ -347,12 +387,17 @@ fn drive(
             state.set_footer_message(message);
         }
         if state.take_suspend() {
-            terminal::suspend(terminal, probes, || control.pause(), || control.resume())?;
-            shaper.forget();
+            terminal::suspend(
+                renderer.terminal,
+                probes,
+                || control.pause(),
+                || control.resume(),
+            )?;
+            renderer.shaper.forget();
         }
         if let Some(draft) = state.take_editor_request() {
-            let outcome = run_editor(terminal, control, probes, host, &draft)?;
-            shaper.forget();
+            let outcome = run_editor(renderer.terminal, control, probes, host, &draft)?;
+            renderer.shaper.forget();
             state.update(Event::Editor(outcome));
         }
         if let Some(paste) = state.take_paste_request() {
@@ -414,6 +459,21 @@ fn drive(
                 ShellRequest::Kill(id) => host.kill_shell(id),
             }
         }
+        if let Some(request) = state.take_login_command() {
+            let exited = run_login_command(
+                renderer.terminal,
+                state,
+                events,
+                control,
+                probes,
+                connection,
+                request,
+            )?;
+            renderer.shaper.forget();
+            if let Some(exit) = exited {
+                return Ok(exit);
+            }
+        }
         if state.take_history_dirty() {
             host.save_history(state.history().entries());
         }
@@ -426,9 +486,15 @@ fn drive(
         }
         if state.take_restart() {
             // The screen shows `Connecting` while the old agent stops.
-            draw_frame(&mut painter, terminal, state, probes.synchronized_output)?;
+            draw_frame(
+                &mut renderer.painter,
+                renderer.terminal,
+                state,
+                probes.synchronized_output,
+            )?;
             connection.restart();
         }
+        renderer.draw(state)?;
     }
 }
 
@@ -455,6 +521,167 @@ fn run_editor(
         terminal::retake(terminal, probes, || control.resume())?;
     }
     Ok(outcome)
+}
+
+/// Run a confirmed terminal login command on the primary screen (decision D15).
+///
+/// While the child process runs, `lott` ignores `SIGINT`, reads no keys, writes
+/// nothing to the terminal, continues reading and applying agent messages, and
+/// forwards `SIGTERM`/`SIGHUP` to the child before exiting.
+fn run_login_command(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    events: &Events,
+    control: &InputControl,
+    probes: &ProbeResults,
+    connection: &mut AgentConnection<'_>,
+    request: LoginCommandRequest,
+) -> io::Result<Option<Exit>> {
+    control.set_ignore_sigint(true);
+    terminal::release(|| control.pause());
+    {
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "Running: {}", request.display_line);
+        let _ = out.flush();
+    }
+    let spawned = Command::new(&request.program)
+        .args(&request.args)
+        .current_dir(&request.cwd)
+        .envs(&request.env)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn();
+    let outcome = match spawned {
+        Err(error) => LoginCommandOutcome::Failed(error.to_string()),
+        Ok(mut child) => loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break login_outcome(status),
+                Ok(None) => {}
+                Err(error) => break LoginCommandOutcome::Failed(error.to_string()),
+            }
+            match events.next(Some(Instant::now() + Duration::from_millis(20)))? {
+                Some(Some(Event::Signal(Signal::Interrupt))) => {}
+                Some(Some(Event::Signal(sig @ (Signal::Terminate | Signal::Hangup)))) => {
+                    forward_signal(&child, sig);
+                    wait_briefly(&mut child);
+                    state.update(Event::Signal(sig));
+                    control.set_ignore_sigint(false);
+                    return Ok(state.exit());
+                }
+                Some(Some(event @ Event::Agent(_))) => {
+                    state.update(event);
+                    for cmd in state.take_commands() {
+                        connection.link.send(cmd);
+                    }
+                }
+                Some(Some(event @ Event::Resize { .. })) => state.update(event),
+                Some(Some(_)) | Some(None) | None => {}
+            }
+        },
+    };
+    if let LoginCommandOutcome::Failed(cause) = &outcome {
+        {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "Login failed: {cause}");
+            let _ = writeln!(out, "Press Enter to return to lott");
+            let _ = out.flush();
+        }
+        if let Some(exit) = wait_for_enter(state, events, connection)? {
+            control.set_ignore_sigint(false);
+            return Ok(Some(exit));
+        }
+    }
+    terminal::retake(terminal, probes, || control.resume())?;
+    control.set_ignore_sigint(false);
+    state.update(Event::LoginCommand(outcome));
+    Ok(None)
+}
+
+fn login_outcome(status: ExitStatus) -> LoginCommandOutcome {
+    if status.success() {
+        LoginCommandOutcome::Succeeded
+    } else if let Some(code) = status.code() {
+        LoginCommandOutcome::Failed(format!("status {code}"))
+    } else if let Some(signal) = status.signal() {
+        LoginCommandOutcome::Failed(format!("signal {signal}"))
+    } else {
+        LoginCommandOutcome::Failed("status -1".to_owned())
+    }
+}
+
+fn forward_signal(child: &Child, sig: Signal) {
+    let pid = rustix::process::Pid::from_child(child);
+    let raw = match sig {
+        Signal::Terminate => rustix::process::Signal::TERM,
+        Signal::Hangup => rustix::process::Signal::HUP,
+        Signal::Interrupt => rustix::process::Signal::INT,
+    };
+    let _ = rustix::process::kill_process(pid, raw);
+}
+
+fn wait_briefly(child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait for `Enter` on standard input while still applying agent messages and
+/// handling `SIGTERM`/`SIGHUP`.
+fn wait_for_enter(
+    state: &mut State,
+    events: &Events,
+    connection: &mut AgentConnection<'_>,
+) -> io::Result<Option<Exit>> {
+    let stdin = rustix::stdio::stdin();
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    let mut byte = [0u8; 1];
+    loop {
+        // Drain any pending agent or signal events without blocking.
+        while let Some(item) = events.next(Some(Instant::now()))? {
+            match item {
+                Some(Event::Signal(Signal::Interrupt)) => {}
+                Some(Event::Signal(sig @ (Signal::Terminate | Signal::Hangup))) => {
+                    state.update(Event::Signal(sig));
+                    return Ok(state.exit());
+                }
+                Some(event @ Event::Agent(_)) => {
+                    state.update(event);
+                    for cmd in state.take_commands() {
+                        connection.link.send(cmd);
+                    }
+                }
+                Some(event @ Event::Resize { .. }) => state.update(event),
+                Some(_) | None => {}
+            }
+        }
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => continue,
+            Ok(_) => {
+                let revents = fds[0].revents();
+                if revents.contains(PollFlags::IN) {
+                    match rustix::io::read(stdin, &mut byte) {
+                        Ok(0) => return Ok(None),
+                        Ok(_) if matches!(byte[0], b'\n' | b'\r') => return Ok(None),
+                        Ok(_) => {}
+                        Err(Errno::INTR) => continue,
+                        Err(_) => return Ok(None),
+                    }
+                } else if revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+                    return Ok(None);
+                }
+            }
+            Err(_) => return Ok(None),
+        }
+    }
 }
 
 fn draw_frame(

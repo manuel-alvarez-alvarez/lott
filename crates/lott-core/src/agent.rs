@@ -67,6 +67,13 @@ pub enum ModelCommand {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },
+    /// Reopen the visible session after an agent restart or terminal login:
+    /// prefers `session/resume`, then `session/load`.
+    ReopenSession {
+        id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+    },
     /// Make a session with a copy of the conversation of a session.
     ForkSession {
         id: SessionId,
@@ -121,6 +128,20 @@ pub enum ModelCommand {
     /// Cancel the pending login request.
     CancelAuthenticate,
     Logout,
+    /// Replay a command once after a successful login. A `-32000` error to
+    /// this request reports `retry: true` on [`AgentEvent::LoginNeeded`].
+    Retry(Box<ModelCommand>),
+    /// Tell the adapter whether a login is in progress so queued/held prompts
+    /// stay unsent until login ends. Sends no protocol message.
+    SetLoginHold {
+        /// `true` while the login view, confirmation dialog, login request, or
+        /// login command is active.
+        active: bool,
+        /// When `active` becomes `false`, whether held prompts should drain
+        /// immediately (false when dismissing a `-32000` login view without
+        /// authenticating).
+        resume: bool,
+    },
 }
 
 /// The new value of a config option.
@@ -222,8 +243,21 @@ pub enum AgentEvent {
     RequestEnded(RequestId),
     /// The URL question of the connection with this ID is complete.
     QuestionComplete(RequestId),
-    /// The agent needs a login.
-    LoginNeeded,
+    /// The agent needs a login (JSON-RPC error `-32000`).
+    LoginNeeded {
+        /// The command that failed with `-32000`, to replay once after login.
+        command: Option<Box<ModelCommand>>,
+        /// `true` when the failing request was already a post-login retry.
+        retry: bool,
+    },
+    /// The `authenticate` request succeeded.
+    Authenticated,
+    /// The `authenticate` request failed with an error for the user.
+    AuthFailed(String),
+    /// The `logout` request succeeded.
+    LoggedOut,
+    /// The `logout` request failed with an error for the user.
+    LogoutFailed(String),
     /// A request of `lott` failed. The text is for the user.
     Error(String),
     /// A short message for the user, such as a result of an action.

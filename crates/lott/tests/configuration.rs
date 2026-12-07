@@ -56,12 +56,14 @@ fn a_syntax_fault_stops_lott_before_the_terminal_and_the_agent() {
 
     let mut terminal = Terminal::start(setup.command());
     let status = terminal.wait_for_exit();
+    let config_path = setup.config().to_str().unwrap().to_owned();
+    terminal.wait_until("syntax fault output appears", |terminal| {
+        let output = terminal.output();
+        output.contains(&config_path) && output.contains("line 3")
+    });
 
     let output = terminal.output();
-    assert!(
-        output.contains(setup.config().to_str().unwrap()),
-        "{output:?}"
-    );
+    assert!(output.contains(&config_path), "{output:?}");
     assert!(output.contains("line 3"), "{output:?}");
     assert_eq!(status.exit_code(), 2);
     assert!(!exists(&setup.marker()), "no agent process starts");
@@ -78,8 +80,12 @@ fn a_missing_file_from_lott_config_stops_lott_with_status_2() {
 
     let mut terminal = Terminal::start(command);
     let status = terminal.wait_for_exit();
+    let missing_path = missing.to_str().unwrap().to_owned();
+    terminal.wait_until("missing config path appears", |terminal| {
+        terminal.output().contains(&missing_path)
+    });
 
-    assert!(terminal.output().contains(missing.to_str().unwrap()));
+    assert!(terminal.output().contains(&missing_path));
     assert_eq!(status.exit_code(), 2);
     assert!(!exists(&setup.marker()), "no agent process starts");
 }

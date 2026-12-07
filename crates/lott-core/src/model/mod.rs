@@ -70,6 +70,15 @@ pub enum SessionEvent {
         /// The error says that the agent needs a login.
         login: bool,
     },
+    /// The agent answered `session/load` or `session/resume` with a result.
+    Ready { id: SessionId },
+    /// The agent answered `session/load` or `session/resume` with an error.
+    OpenFailed {
+        id: SessionId,
+        text: String,
+        not_found: bool,
+        login: bool,
+    },
     /// A session and its child sessions are no longer live.
     Closed { id: SessionId },
     /// A session started loading/replaying its history (`session/load` or `session/resume`).
@@ -378,6 +387,36 @@ impl Sessions {
         std::iter::from_fn(|| self.fail_setup(None)).collect()
     }
 
+    /// Clear all live, starting and child sessions (e.g. when starting a new
+    /// agent process after a terminal login command).
+    pub(crate) fn clear(&mut self) {
+        self.sessions.clear();
+        self.starting.clear();
+        self.live.clear();
+        self.visible = None;
+    }
+
+    /// Restore saved session data into a reopened session.
+    pub(crate) fn restore_session(
+        &mut self,
+        id: &SessionId,
+        timeline: Option<Timeline>,
+        draft: crate::composer::Draft,
+        queue: Vec<PromptContent>,
+        title: Option<String>,
+    ) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            if let Some(timeline) = timeline {
+                session.timeline = timeline;
+            }
+            session.draft = draft;
+            session.queue = queue;
+            if title.is_some() {
+                session.title = title;
+            }
+        }
+    }
+
     /// The child sessions of a session, in the order of their announcement.
     pub fn children(&self, id: &SessionId) -> impl Iterator<Item = &Session> {
         let items = self.get(id).map_or(&[][..], |s| s.timeline.items());
@@ -453,6 +492,7 @@ impl Sessions {
             SessionEvent::SetupFailed { local, .. } => {
                 self.fail_setup(local);
             }
+            SessionEvent::Ready { .. } | SessionEvent::OpenFailed { .. } => {}
             SessionEvent::Closed { id } => self.close(&id),
             SessionEvent::LoadStarted { id } => {
                 if let Some(session) = self.sessions.get_mut(&id) {

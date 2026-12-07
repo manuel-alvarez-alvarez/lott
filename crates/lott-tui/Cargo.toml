@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 lott-core.workspace = true
 ratatui = "0.30"
-rustix = { version = "1.1", features = ["event", "pipe", "stdio"] }
+rustix = { version = "1.1", features = ["event", "pipe", "process", "stdio"] }
 signal-hook = "0.4.6"
 
 [lints]

@@ -83,5 +83,10 @@ harness = false
 name = "transcript"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "authentication"
+harness = false
+
 [lints]
 workspace = true

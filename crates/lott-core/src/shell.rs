@@ -48,6 +48,8 @@ pub enum Overlay {
     Queue,
     /// The plan view of `plans`.
     PlanView,
+    /// The login view of `authentication`.
+    Login,
 }
 
 impl Overlay {
@@ -65,7 +67,8 @@ impl Overlay {
             | Overlay::AgentPicker
             | Overlay::ConfigList
             | Overlay::ValuePicker
-            | Overlay::Queue => Context::List,
+            | Overlay::Queue
+            | Overlay::Login => Context::List,
         }
     }
 }
@@ -81,13 +84,21 @@ pub enum Dialog {
     Restart { working: usize },
     /// The consent of a registry agent. The state holds its lines.
     Consent,
+    /// The confirmation of a terminal login command of `authentication`.
+    LoginCommand,
+    /// The confirmation of `agent.logout`.
+    Logout,
 }
 
 impl Dialog {
     /// The context of the keys while the dialog has the focus.
     pub fn context(self) -> Context {
         match self {
-            Dialog::Quit { .. } | Dialog::Restart { .. } | Dialog::Consent => Context::Confirm,
+            Dialog::Quit { .. }
+            | Dialog::Restart { .. }
+            | Dialog::Consent
+            | Dialog::LoginCommand
+            | Dialog::Logout => Context::Confirm,
         }
     }
 }
@@ -157,6 +168,20 @@ impl Views {
     /// Close the open overlay.
     pub(crate) fn close_overlay(&mut self) {
         self.overlay = None;
+    }
+
+    /// Whether a dialog of the same kind as `dialog` is currently open.
+    pub(crate) fn has_dialog(&self, dialog: Dialog) -> bool {
+        self.dialogs
+            .iter()
+            .any(|open| std::mem::discriminant(open) == std::mem::discriminant(&dialog))
+    }
+
+    /// Close any open dialog of the same kind as `dialog`, wherever it sits in
+    /// the dialog stack.
+    pub(crate) fn close_dialog(&mut self, dialog: Dialog) {
+        self.dialogs
+            .retain(|open| std::mem::discriminant(open) != std::mem::discriminant(&dialog));
     }
 
     /// Close the view that has the focus. Return `false` when only the

@@ -6,6 +6,7 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -29,6 +30,7 @@ pub(crate) struct Events(Receiver<Message>);
 pub(crate) struct InputControl {
     wake_write: OwnedFd,
     state: Arc<(Mutex<ReaderState>, Condvar)>,
+    ignore_sigint: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,12 @@ impl InputControl {
             *guard = ReaderState::Running;
             cvar.notify_all();
         }
+    }
+
+    /// Ignore or deliver `SIGINT` from the signal thread. While a terminal
+    /// login command child runs, `lott` ignores `SIGINT`.
+    pub(crate) fn set_ignore_sigint(&self, ignore: bool) {
+        self.ignore_sigint.store(ignore, Ordering::SeqCst);
     }
 }
 
@@ -208,6 +216,7 @@ pub(crate) fn start(
 ) -> io::Result<(Events, Sender<Message>, InputControl)> {
     let (wake_read, wake_write) = rustix::pipe::pipe().map_err(io::Error::from)?;
     let state = Arc::new((Mutex::new(ReaderState::Running), Condvar::new()));
+    let ignore_sigint = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::channel();
     for event in early {
         let _ = sender.send(Ok(Some(event)));
@@ -215,6 +224,7 @@ pub(crate) fn start(
     let other = sender.clone();
     let keys = sender.clone();
     let reader_state = Arc::clone(&state);
+    let signal_ignore_sigint = Arc::clone(&ignore_sigint);
 
     thread::spawn(move || {
         read_stdin_loop(wake_read, decoder, keys, reader_state);
@@ -223,7 +233,12 @@ pub(crate) fn start(
     thread::spawn(move || {
         for number in signals.forever() {
             let message = match number {
-                SIGINT => Ok(Some(Event::Signal(Signal::Interrupt))),
+                SIGINT => {
+                    if signal_ignore_sigint.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    Ok(Some(Event::Signal(Signal::Interrupt)))
+                }
                 SIGTERM => Ok(Some(Event::Signal(Signal::Terminate))),
                 SIGHUP => Ok(Some(Event::Signal(Signal::Hangup))),
                 // The raw reader gets no resize event, so read the new size here.
@@ -239,7 +254,15 @@ pub(crate) fn start(
         }
     });
 
-    Ok((Events(receiver), other, InputControl { wake_write, state }))
+    Ok((
+        Events(receiver),
+        other,
+        InputControl {
+            wake_write,
+            state,
+            ignore_sigint,
+        },
+    ))
 }
 
 fn read_stdin_loop(

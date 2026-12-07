@@ -516,8 +516,16 @@ impl Session {
                     self.sending = None;
                 }
                 self.queue_paused = false;
+                // Keep one user message when a prompt is retried after login.
                 let already_present = self.timeline.items().iter().any(|item| {
-                    matches!(item, Item::Message(Message { prompt: Some(p), .. }) if p.id == prompt)
+                    matches!(
+                        item,
+                        Item::Message(Message {
+                            kind: MessageKind::User,
+                            prompt: Some(sent),
+                            ..
+                        }) if sent.id == prompt
+                    )
                 });
                 if !already_present {
                     let place = self.timeline.push(Item::Message(Message {

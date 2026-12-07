@@ -173,7 +173,10 @@ fn a_login_error_shows_no_session_failed_text() {
         text: "Error -32000: authentication required".into(),
         login: true,
     }));
-    state.update(Event::Agent(AgentEvent::LoginNeeded));
+    state.update(Event::Agent(AgentEvent::LoginNeeded {
+        command: None,
+        retry: false,
+    }));
 
     assert_eq!(state.setup_failure(), None);
     assert!(state.login_needed());

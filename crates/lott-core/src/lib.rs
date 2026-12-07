@@ -6,6 +6,7 @@
 pub mod action;
 mod agent;
 pub mod attachments;
+pub mod auth;
 pub mod catalog;
 pub mod commands;
 pub mod composer;
@@ -35,6 +36,10 @@ pub use agent::{
 pub use attachments::{
     ClipboardImageOutcome, IndexEntry, IndexEvent, IndexRequest, MentionList, MentionResolution,
     MentionTarget, PasteRequest, PastedPathOutcome, PendingPrompt, ResolvedPrompt,
+};
+pub use auth::{
+    LoginCommandConfirmView, LoginCommandOutcome, LoginCommandRequest, LoginConfirmLayout,
+    LoginConfirmLine, LoginConfirmLineKind, LoginEnvRow, LoginMethodRow, LoginView,
 };
 pub use catalog::{
     AgentPickerRow, AgentPickerView, AgentRowKind, Approval, CatalogPort, Distribution, IndexLoad,
@@ -66,7 +71,7 @@ pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 pub use vim_keys::Register;
@@ -132,6 +137,8 @@ pub enum Event {
     PromptResolved(Box<ResolvedPrompt>),
     /// News of a local `!` command.
     Shell(ShellEvent),
+    /// A terminal login command child process ended.
+    LoginCommand(LoginCommandOutcome),
 }
 
 /// The terminal dimensions known to [`State`].
@@ -284,6 +291,21 @@ pub struct State {
     shell_requests: Vec<ShellRequest>,
     /// The time when `SIGKILL` follows the `SIGINT` of a command.
     shell_kills: HashMap<u64, Instant>,
+    /// The active agent command (program, args, env) of this run.
+    agent_command: Option<AgentCommand>,
+    /// The last 10 lines of standard error from the current agent process.
+    agent_stderr: VecDeque<String>,
+    login: auth::LoginState,
+    /// Notice shown on the start view when no session is visible (e.g. `Login needed · /login`).
+    start_login_notice: Option<String>,
+    /// Visible session saved across a terminal login restart so it reopens after handshake.
+    reopen_after_login: Option<SavedSession>,
+    /// Reopen request in flight after a terminal login restart.
+    reopening: Option<Reopening>,
+    /// Failed action waiting to run once after a terminal login restart and reopen.
+    post_login_action: Option<ModelCommand>,
+    /// Last login-hold state synchronized to the agent adapter via [`ModelCommand::SetLoginHold`].
+    login_hold_sent: bool,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -308,6 +330,27 @@ struct ValuePickerState {
     filter: String,
     selected: usize,
     return_to_config: bool,
+}
+
+/// The visible ready session saved before a terminal login restarts the agent.
+#[derive(Debug)]
+struct SavedSession {
+    id: SessionId,
+    cwd: PathBuf,
+    additional_directories: Vec<PathBuf>,
+    timeline: model::Timeline,
+    draft: Draft,
+    queue: Vec<PromptContent>,
+    title: Option<String>,
+}
+
+/// A session reopen in flight after a terminal login restart.
+#[derive(Debug)]
+struct Reopening {
+    id: Option<SessionId>,
+    local: Option<LocalId>,
+    saved: SavedSession,
+    keep_timeline: bool,
 }
 
 /// The filter, selection and registry data of the agent picker.
@@ -618,6 +661,12 @@ impl State {
                             self.session_list.selected = 0;
                             self.maybe_load_next_session_page();
                         }
+                        Focus::Overlay(Overlay::Login)
+                            if !self.auth_methods.is_empty() && self.login.waiting.is_none() =>
+                        {
+                            self.login.filter.push(text);
+                            self.login.selected = 0;
+                        }
                         _ => {}
                     }
                 }
@@ -652,6 +701,13 @@ impl State {
                                 self.session_list.filter.pop();
                                 self.session_list.selected = 0;
                                 self.maybe_load_next_session_page();
+                            }
+                            Focus::Overlay(Overlay::Login)
+                                if !self.auth_methods.is_empty()
+                                    && self.login.waiting.is_none() =>
+                            {
+                                self.login.filter.pop();
+                                self.login.selected = 0;
                             }
                             _ => {}
                         }
@@ -691,6 +747,11 @@ impl State {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
                 self.reanchor_transcripts();
+                let (inner_width, body_height) = self.login_confirm_geometry();
+                let ascii = self.settings.ui.ascii;
+                if let Some(confirm) = self.login.confirm.as_mut() {
+                    confirm.clamp_scroll(inner_width, body_height, ascii);
+                }
             }
             Event::Focus(focused) => self.unfocused = !focused,
             Event::Run(action) => self.run(action, now),
@@ -730,9 +791,29 @@ impl State {
             }
             Event::RegistryIndex(load) => self.index_loaded(load),
             Event::Install { run, event } => self.install_event(run, event, now),
+            Event::LoginCommand(outcome) => self.login_command_done(outcome),
         }
         self.sync_slash();
         self.sync_mention();
+        self.sync_login_hold();
+    }
+
+    fn sync_login_hold(&mut self) {
+        let active = self.is_login_in_progress();
+        if active != self.login_hold_sent {
+            self.login_hold_sent = active;
+            let resume = !active && !self.login_needed;
+            self.commands
+                .push(ModelCommand::SetLoginHold { active, resume });
+            if resume {
+                // The queues stayed as they were during the login. Send the
+                // next prompt of each idle session now.
+                let ids: Vec<SessionId> = self.sessions.live().map(|s| s.id.clone()).collect();
+                for id in ids {
+                    self.drain_ready_queue(id);
+                }
+            }
+        }
     }
 
     /// The time of the event that the state applies now.
@@ -778,9 +859,64 @@ impl State {
             }) => {
                 self.apply_option_set(session, time, option, value, outcome);
             }
+            AgentEvent::Session(SessionEvent::Ready { id }) => {
+                if self
+                    .reopening
+                    .as_ref()
+                    .is_some_and(|r| r.id.as_ref() == Some(&id))
+                {
+                    self.reopening = None;
+                    if let Some(cmd) = self.post_login_action.take() {
+                        self.run_failed_action(cmd);
+                    }
+                }
+            }
+            AgentEvent::Session(SessionEvent::OpenFailed {
+                id,
+                text,
+                not_found,
+                login,
+            }) => {
+                if self
+                    .reopening
+                    .as_ref()
+                    .is_some_and(|r| r.id.as_ref() == Some(&id))
+                {
+                    let reopening = self.reopening.take().expect("checked above");
+                    if !login {
+                        let note_text = if not_found {
+                            "The agent does not know this session".to_owned()
+                        } else {
+                            safe_text(&text)
+                        };
+                        self.pending_session_notes.push(model::Note {
+                            kind: NoteKind::Warning,
+                            text: note_text,
+                        });
+                        let local = self.start_session_for(
+                            self.directory.clone(),
+                            reopening.saved.additional_directories.clone(),
+                        );
+                        self.reopening = Some(Reopening {
+                            id: None,
+                            local: Some(local),
+                            saved: reopening.saved,
+                            keep_timeline: false,
+                        });
+                    }
+                }
+            }
             AgentEvent::Session(event) => {
                 let started_id = match &event {
                     SessionEvent::Started { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
+                let opened_id = match &event {
+                    SessionEvent::Opened { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
+                let started_info = match &event {
+                    SessionEvent::Started { local, id, .. } => Some((*local, id.clone())),
                     _ => None,
                 };
                 let had_live = self.visible().is_some();
@@ -822,6 +958,38 @@ impl State {
                         session.timeline.push(model::Item::Note(note));
                     }
                 }
+                if let Some(id) = opened_id
+                    && let Some(reopening) = &mut self.reopening
+                    && reopening.id.as_ref() == Some(&id)
+                {
+                    let timeline = reopening
+                        .keep_timeline
+                        .then(|| std::mem::take(&mut reopening.saved.timeline));
+                    let draft = std::mem::take(&mut reopening.saved.draft);
+                    let queue = std::mem::take(&mut reopening.saved.queue);
+                    let title = reopening.saved.title.take();
+                    self.sessions
+                        .restore_session(&id, timeline, draft, queue, title);
+                }
+                if let Some((local, id)) = started_info
+                    && self
+                        .reopening
+                        .as_ref()
+                        .is_some_and(|r| r.local == Some(local))
+                {
+                    let reopening = self.reopening.take().expect("checked above");
+                    self.sessions.restore_session(
+                        &id,
+                        None,
+                        reopening.saved.draft,
+                        reopening.saved.queue,
+                        None,
+                    );
+                    if let Some(cmd) = self.post_login_action.take() {
+                        let cmd = retarget_session_command(cmd, &id);
+                        self.run_failed_action(cmd);
+                    }
+                }
                 if let Some(id) = started_id {
                     self.start_session_defaults(&id);
                 }
@@ -853,7 +1021,50 @@ impl State {
             AgentEvent::RequestWaiting(request) => self.requests.push(request),
             AgentEvent::RequestEnded(id) => self.requests.retain(|request| request.id != id),
             AgentEvent::QuestionComplete(id) => model::complete_question(&mut self.requests, &id),
-            AgentEvent::LoginNeeded => self.login_needed = true,
+            AgentEvent::LoginNeeded { command, retry } => {
+                self.login_needed = true;
+                if retry {
+                    self.write_login_note("The agent still needs a login".to_owned());
+                } else if !self.is_login_in_progress() {
+                    self.open_login_view(command.map(|c| *c));
+                }
+            }
+            AgentEvent::Authenticated => {
+                if self.views.overlay() == Some(Overlay::Login)
+                    || self.views.has_dialog(Dialog::LoginCommand)
+                    || self.login.waiting.is_some()
+                    || self.login.cancelled_wait
+                {
+                    if self.views.overlay() == Some(Overlay::Login) {
+                        self.views.close_overlay();
+                    }
+                    self.views.close_dialog(Dialog::LoginCommand);
+                    self.login.waiting = None;
+                    self.login.cancelled_wait = false;
+                    self.login.error = None;
+                    self.login.confirm = None;
+                    self.login_needed = false;
+                    self.start_login_notice = None;
+                    self.say("Logged in".to_owned());
+                    if let Some(cmd) = self.login.failed_action.take() {
+                        self.run_failed_action(cmd);
+                    }
+                }
+            }
+            AgentEvent::AuthFailed(text) => {
+                if self.login.waiting.take().is_some()
+                    || self.views.overlay() == Some(Overlay::Login)
+                {
+                    self.login.cancelled_wait = false;
+                    self.login.error = Some(safe_text(&text));
+                }
+            }
+            AgentEvent::LoggedOut => {
+                self.say("Logged out".to_owned());
+            }
+            AgentEvent::LogoutFailed(text) => {
+                self.say(safe_text(&text));
+            }
             AgentEvent::Error(text) => self.error = Some(text),
             AgentEvent::Message(text) => {
                 self.say(text.clone());
@@ -879,12 +1090,21 @@ impl State {
                 let ascii = self.settings.ui.ascii;
                 self.protocol_log.push_entry(*entry, ascii);
             }
-            AgentEvent::ErrorLine(line) => self.protocol_log.push_error(line),
+            AgentEvent::ErrorLine(line) => {
+                if self.agent_stderr.len() == auth::NO_METHOD_ERROR_LINES {
+                    self.agent_stderr.pop_front();
+                }
+                self.agent_stderr.push_back(safe_text(&line));
+                self.protocol_log.push_error(line);
+            }
             AgentEvent::LogFileFault(note) => self.note_log_file_fault(note),
             AgentEvent::Failed(failure) => {
                 self.pending_options.clear();
                 self.pending_defaults.clear();
                 self.session_list.loading = None;
+                self.reopen_after_login = None;
+                self.reopening = None;
+                self.post_login_action = None;
                 self.note_failure(&failure.kind);
                 self.sessions.disconnect_all();
                 self.connection.update(AgentEvent::Failed(failure));
@@ -892,8 +1112,19 @@ impl State {
             event @ AgentEvent::Connected { .. } => {
                 self.connection.update(event);
                 self.registry_connected();
-                // A session that is live already needs no first session.
-                if self.sessions.live().next().is_none() {
+                if let Some(saved) = self.reopen_after_login.take() {
+                    self.reopen_saved_session(saved);
+                } else if let Some(cmd) = self.post_login_action.take() {
+                    if matches!(cmd, ModelCommand::NewSession { .. }) {
+                        self.run_failed_action(cmd);
+                    } else {
+                        if self.sessions.live().next().is_none() {
+                            self.start_session();
+                        }
+                        self.run_failed_action(cmd);
+                    }
+                } else if self.sessions.live().next().is_none() {
+                    // A session that is live already needs no first session.
                     self.start_session();
                 }
             }
@@ -956,22 +1187,28 @@ impl State {
         if !matches!(self.connection, Connection::Connected { .. }) {
             return;
         }
+        let _ = self.start_session_for(self.directory.clone(), Vec::new());
+    }
+
+    fn start_session_for(&mut self, cwd: PathBuf, additional_directories: Vec<PathBuf>) -> LocalId {
         // The draft of no session moves into the first session.
         let first = self.sessions.live().next().is_none();
         let local = self.sessions.start(
-            self.directory.clone(),
-            Vec::new(),
+            cwd.clone(),
+            additional_directories.clone(),
             &self.settings.transcript,
         );
         if first && let Some(session) = self.sessions.visible_mut() {
             session.draft = std::mem::take(&mut self.draft);
         }
         self.setup_failure = None;
+        self.start_login_notice = None;
         self.commands.push(ModelCommand::NewSession {
             local,
-            cwd: self.directory.clone(),
-            additional_directories: Vec::new(),
+            cwd,
+            additional_directories,
         });
+        local
     }
 
     /// The agent answered a setup request with an error.
@@ -997,6 +1234,16 @@ impl State {
     /// The home directory of the user, shown as `~` in the session list.
     pub fn set_home(&mut self, home: Option<PathBuf>) {
         self.home = home;
+    }
+
+    /// The working directory of this run.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Record the agent command (program, arguments and environment) for this run.
+    pub fn set_agent_command(&mut self, command: AgentCommand) {
+        self.agent_command = Some(command);
     }
 
     /// Take the commands for the agent. The loop sends them in order.
@@ -1070,6 +1317,13 @@ impl State {
     fn unavailable(&self, action: &Action) -> Option<&'static str> {
         let disconnected = !matches!(self.connection, Connection::Connected { .. });
         match action.id {
+            "agent.login" if !matches!(self.connection, Connection::Connected { .. }) => {
+                Some("The agent is not connected")
+            }
+            "agent.logout" if !self.abilities.logout => Some("The agent cannot log out"),
+            "agent.logout" if !matches!(self.connection, Connection::Connected { .. }) => {
+                Some("The agent is not connected")
+            }
             "prompt.paste_image" if self.composer().shell_mode() => Some(NO_IMAGES_IN_SHELL),
             "session.new" | "session.fork" | "session.rename" | "session.delete"
                 if disconnected =>
@@ -1125,7 +1379,8 @@ impl State {
             .map_or(&[], |session| session.commands.as_slice())
     }
 
-    fn agent_name(&self) -> &str {
+    /// The display name of the connected agent, or `"agent"` before connection.
+    pub fn agent_name(&self) -> &str {
         match &self.connection {
             Connection::Connected { name } => name,
             _ => "agent",
@@ -1845,6 +2100,12 @@ impl State {
         if self.picker_active && !self.agent_started && self.views.overlay().is_none() {
             self.views.open_overlay(Overlay::AgentPicker);
         }
+        if self.focus() == Focus::Dialog(Dialog::LoginCommand) {
+            let now = self.clock();
+            if let Some(confirm) = self.login.confirm.as_mut() {
+                confirm.opened_at = now;
+            }
+        }
     }
 
     fn run_agent_picker(&mut self, id: &str) {
@@ -1880,6 +2141,7 @@ impl State {
                         self.selected_agent = Some(SelectedAgent::Named {
                             name: row.id.clone(),
                         });
+                        self.agent_command = Some(command.clone());
                         self.agent_started = true;
                         self.picker_active = false;
                         self.connection = Connection::Connecting;
@@ -1933,11 +2195,14 @@ impl State {
         self.abilities = Abilities::default();
         self.handshake = None;
         self.auth_methods.clear();
+        self.agent_stderr.clear();
         self.requests.clear();
         self.login_needed = false;
         self.pending_options.clear();
         self.pending_defaults.clear();
         self.child_view = None;
+        self.login_hold_sent = false;
+        self.start_login_notice = None;
     }
 
     /// Run the action. An action that a later task implements does nothing.
@@ -1993,6 +2258,15 @@ impl State {
             "plan.view" => self.open_plan_view(),
             "transcript.thoughts_toggle" => self.toggle_thoughts(),
             "transcript.detail_toggle" => self.toggle_detail(),
+            // The login command dialog scrolls its own text with these keys.
+            id @ ("transcript.scroll_up"
+            | "transcript.scroll_down"
+            | "transcript.top"
+            | "transcript.bottom")
+                if self.focus() == Focus::Dialog(Dialog::LoginCommand) =>
+            {
+                self.run_login_confirm(id, now);
+            }
             "transcript.scroll_up" => self.scroll_transcript_up(),
             "transcript.scroll_down" => self.scroll_transcript_down(),
             "transcript.top" => self.scroll_transcript_top(),
@@ -2081,6 +2355,12 @@ impl State {
                 };
                 self.run_mention_popup(mapped);
             }
+            id if self.focus() == Focus::Overlay(Overlay::Login) => {
+                self.run_login(id, now);
+            }
+            id if self.focus() == Focus::Dialog(Dialog::LoginCommand) => {
+                self.run_login_confirm(id, now);
+            }
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
             }
@@ -2103,6 +2383,15 @@ impl State {
             "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Restart { .. })) => {
                 self.views.close_focus();
                 self.start_again();
+            }
+            "confirm.yes" if matches!(self.focus(), Focus::Dialog(Dialog::Logout)) => {
+                self.views.close_focus();
+                self.commands.push(ModelCommand::Logout);
+            }
+            "agent.login" => self.open_login_view(None),
+            "agent.logout" => {
+                self.views.close_overlay();
+                self.views.open_dialog(Dialog::Logout);
             }
             "agent.restart" => self.restart(),
             "confirm.no" if matches!(self.focus(), Focus::Dialog(_)) => {
@@ -2513,7 +2802,7 @@ impl State {
     /// Send the first queued prompt of a session that just became ready and is
     /// idle, unless its queue is paused.
     fn drain_ready_queue(&mut self, id: SessionId) {
-        if matches!(self.connection, Connection::Failed(_)) {
+        if matches!(self.connection, Connection::Failed(_)) || self.is_login_in_progress() {
             return;
         }
         let next = self.sessions.get_mut(&id).and_then(|session| {
@@ -2572,10 +2861,12 @@ impl State {
         send_on_end: bool,
     ) {
         let disconnected = matches!(self.connection, Connection::Failed(_));
+        // The queue stays as it is while a login is in progress.
+        let login = self.is_login_in_progress();
         let next = self.sessions.get_mut(&id).and_then(|session| {
             let normal = matches!(stop_reason, None | Some(StopReason::EndTurn));
             if send_on_end || (normal && !session.queue_paused) {
-                if disconnected {
+                if disconnected || login {
                     return None;
                 }
                 session.remove_queued(0)
@@ -3387,6 +3678,16 @@ impl State {
             self.quit_armed = Some(now);
             return;
         }
+        if self.focus() == Focus::Overlay(Overlay::Login) {
+            self.cancel_login_view();
+            return;
+        }
+        if self.focus() == Focus::Dialog(Dialog::LoginCommand) {
+            self.views.close_focus();
+            self.login.confirm = None;
+            self.views.open_overlay(Overlay::Login);
+            return;
+        }
         if self.views.close_focus() {
             if self.picker_active && !self.agent_started && self.views.overlay().is_none() {
                 self.views.open_overlay(Overlay::AgentPicker);
@@ -4187,6 +4488,346 @@ impl State {
         self.login_needed
     }
 
+    /// Whether a login is currently in progress: the login view or command
+    /// confirmation is open, a login request is pending, or a login command
+    /// child process is running.
+    pub fn is_login_in_progress(&self) -> bool {
+        self.views.overlay() == Some(Overlay::Login)
+            || self.views.has_dialog(Dialog::LoginCommand)
+            || self.login.waiting.is_some()
+            || self.login.command_running
+    }
+
+    /// Notice shown on the start view when no session is visible (such as
+    /// `Login needed · /login` or `The agent still needs a login`).
+    pub fn start_login_notice(&self) -> Option<&str> {
+        self.start_login_notice.as_deref()
+    }
+
+    /// The login view, while its overlay is open.
+    pub fn login_view(&self) -> Option<LoginView> {
+        (self.views.overlay() == Some(Overlay::Login)).then(|| {
+            let rows = self.login.filtered_methods(&self.auth_methods);
+            let program_name = self
+                .agent_command
+                .as_ref()
+                .map(|cmd| auth::program_file_name(&cmd.program))
+                .unwrap_or_else(|| self.agent_name().to_owned());
+            LoginView {
+                agent_name: self.agent_name().to_owned(),
+                filter: self.login.filter.clone(),
+                selected: self.login.selected.min(rows.len().saturating_sub(1)),
+                rows,
+                has_methods: !self.auth_methods.is_empty(),
+                waiting: self.login.waiting.clone(),
+                error: self.login.error.clone(),
+                error_output: self.agent_stderr.iter().cloned().collect(),
+                program_name: safe_text(&program_name),
+            }
+        })
+    }
+
+    /// The login command confirmation dialog view, while it is open.
+    pub fn login_confirm(&self) -> Option<LoginCommandConfirmView> {
+        (self.views.dialog() == Some(Dialog::LoginCommand))
+            .then(|| self.login.confirm_view())
+            .flatten()
+    }
+
+    /// Take a confirmed terminal login command for the terminal loop to run.
+    pub fn take_login_command(&mut self) -> Option<LoginCommandRequest> {
+        self.login.command_request.take()
+    }
+
+    fn open_login_view(&mut self, failed_action: Option<ModelCommand>) {
+        self.login.reset_for_open(failed_action);
+        self.start_login_notice = None;
+        self.views.open_overlay(Overlay::Login);
+    }
+
+    fn run_login(&mut self, id: &str, now: Instant) {
+        if self.login.waiting.is_some() {
+            if id == "list.cancel" {
+                self.cancel_login_view();
+            }
+            return;
+        }
+        let rows = self.login.filtered_methods(&self.auth_methods);
+        let last = rows.len().saturating_sub(1);
+        let selected = self.login.selected.min(last);
+        match id {
+            "list.up" => self.login.selected = selected.saturating_sub(1),
+            "list.down" => self.login.selected = (selected + 1).min(last),
+            "list.page_up" => self.login.selected = selected.saturating_sub(commands::PAGE),
+            "list.page_down" => self.login.selected = (selected + commands::PAGE).min(last),
+            "list.first" => self.login.selected = 0,
+            "list.last" => self.login.selected = last,
+            "list.cancel" => self.cancel_login_view(),
+            "list.accept" => {
+                if self.auth_methods.is_empty() {
+                    return;
+                }
+                let Some(row) = rows.get(selected) else {
+                    return;
+                };
+                let Some(method) = self.auth_methods.iter().find(|m| m.id == row.id).cloned()
+                else {
+                    return;
+                };
+                match method.kind {
+                    AuthKind::Agent => {
+                        self.login.error = None;
+                        self.login.cancelled_wait = false;
+                        self.login.waiting = Some(safe_text(&method.name));
+                        self.commands
+                            .push(ModelCommand::Authenticate { method: method.id });
+                    }
+                    AuthKind::Terminal { .. } | AuthKind::LegacyTerminal { .. } => {
+                        let live_sessions = self.sessions.live().count();
+                        if let Some(confirm) = auth::LoginState::build_confirm(
+                            &method,
+                            self.agent_command.as_ref(),
+                            live_sessions,
+                            now,
+                        ) {
+                            self.login.confirm = Some(confirm);
+                            self.views.close_overlay();
+                            self.views.open_dialog(Dialog::LoginCommand);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel_login_view(&mut self) {
+        if self.login.waiting.take().is_some() {
+            self.login.cancelled_wait = true;
+            self.commands.push(ModelCommand::CancelAuthenticate);
+            return;
+        }
+        self.views.close_overlay();
+        let had_failed_action = self.login.failed_action.take().is_some();
+        self.login.confirm = None;
+        self.login.error = None;
+        self.login.filter.clear();
+        if had_failed_action {
+            let slash = commands::client_name(registered("agent.login"), self.agent_commands())
+                .unwrap_or_else(|| "/login".to_owned());
+            self.write_login_note(format!("Login needed · {slash}"));
+        }
+    }
+
+    fn login_confirm_geometry(&self) -> (usize, usize) {
+        let inner_width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+        // `Regions::dialog` leaves 1 row for the footer and 1 row for the
+        // transcript, and the bordered dialog uses 2 rows. When inner height
+        // is at least 2, 1 row holds the pinned hint line at the bottom.
+        let inner_height = usize::from(self.screen.rows.saturating_sub(4));
+        let body_height = if inner_height >= 2 {
+            inner_height - 1
+        } else {
+            inner_height.max(1)
+        };
+        (inner_width, body_height)
+    }
+
+    fn run_login_confirm(&mut self, id: &str, now: Instant) {
+        let (inner_width, body_height) = self.login_confirm_geometry();
+        let ascii = self.settings.ui.ascii;
+        let half = isize::try_from((body_height / 2).max(1)).unwrap_or(1);
+        let Some(confirm) = self.login.confirm.as_mut() else {
+            self.views.close_dialog(Dialog::LoginCommand);
+            return;
+        };
+        let guarded = now.saturating_duration_since(confirm.opened_at) < auth::KEY_GUARD;
+        match id {
+            "list.up" => confirm.move_up(inner_width, body_height, ascii),
+            "list.down" => confirm.move_down(inner_width, body_height, ascii),
+            "transcript.scroll_up" => confirm.scroll_by(-half, inner_width, body_height, ascii),
+            "transcript.scroll_down" => confirm.scroll_by(half, inner_width, body_height, ascii),
+            "transcript.top" => confirm.scroll_top(),
+            "transcript.bottom" => confirm.scroll_bottom(inner_width, body_height, ascii),
+            "confirm.toggle" => {
+                if guarded {
+                    return;
+                }
+                confirm.toggle_selected(inner_width, body_height, ascii);
+            }
+            "confirm.no" => {
+                self.views.close_focus();
+                self.login.confirm = None;
+                self.views.open_overlay(Overlay::Login);
+            }
+            "confirm.yes" => {
+                if guarded {
+                    return;
+                }
+                let confirm = self.login.confirm.take().expect("checked above");
+                self.views.close_focus();
+                let request = auth::LoginState::build_request(
+                    &confirm,
+                    self.agent_command.as_ref(),
+                    self.directory.clone(),
+                );
+                self.login.command_request = Some(request);
+                self.login.command_running = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn login_command_done(&mut self, outcome: LoginCommandOutcome) {
+        self.login.command_running = false;
+        match outcome {
+            LoginCommandOutcome::Succeeded => {
+                if self.views.overlay() == Some(Overlay::Login) {
+                    self.views.close_overlay();
+                }
+                self.views.close_dialog(Dialog::LoginCommand);
+                let saved = self
+                    .sessions
+                    .visible()
+                    .filter(|s| !s.is_starting())
+                    .map(|s| SavedSession {
+                        id: s.id.clone(),
+                        cwd: s.cwd.clone().unwrap_or_else(|| self.directory.clone()),
+                        additional_directories: s
+                            .additional_directories
+                            .clone()
+                            .unwrap_or_default(),
+                        timeline: s.timeline.clone(),
+                        draft: s.draft.clone(),
+                        queue: s.queue.clone(),
+                        title: s.title.clone(),
+                    });
+                let failed = self.login.failed_action.take().filter(|cmd| {
+                    match command_session(cmd) {
+                        // A failed action for a different live session of the
+                        // process before MUST NOT run.
+                        Some(target) => saved.as_ref().is_some_and(|s| s.id == *target),
+                        None => true,
+                    }
+                });
+                self.reopen_after_login = saved;
+                self.post_login_action = failed;
+                self.login.confirm = None;
+                self.login.error = None;
+                self.login.waiting = None;
+                self.login.cancelled_wait = false;
+                self.start_login_notice = None;
+                self.sessions.clear();
+                self.start_again();
+            }
+            LoginCommandOutcome::Failed(cause) => {
+                self.login.confirm = None;
+                self.login.error = Some(safe_text(&format!("Login failed: {cause}")));
+                self.views.open_overlay(Overlay::Login);
+            }
+        }
+    }
+
+    fn reopen_saved_session(&mut self, saved: SavedSession) {
+        if self.abilities.resume_session || self.abilities.load_session {
+            let id = saved.id.clone();
+            let cwd = saved.cwd.clone();
+            let additional_directories = saved.additional_directories.clone();
+            let keep_timeline = self.abilities.resume_session;
+            self.reopening = Some(Reopening {
+                id: Some(id.clone()),
+                local: None,
+                saved,
+                keep_timeline,
+            });
+            self.commands.push(ModelCommand::ReopenSession {
+                id,
+                cwd,
+                additional_directories,
+            });
+        } else {
+            let local = self
+                .start_session_for(self.directory.clone(), saved.additional_directories.clone());
+            self.reopening = Some(Reopening {
+                id: None,
+                local: Some(local),
+                saved,
+                keep_timeline: false,
+            });
+        }
+    }
+
+    fn run_failed_action(&mut self, command: ModelCommand) {
+        match command {
+            ModelCommand::NewSession {
+                cwd,
+                additional_directories,
+                ..
+            } => {
+                let first = self.sessions.live().next().is_none();
+                let local = self.sessions.start(
+                    cwd.clone(),
+                    additional_directories.clone(),
+                    &self.settings.transcript,
+                );
+                if first && let Some(session) = self.sessions.visible_mut() {
+                    session.draft = std::mem::take(&mut self.draft);
+                }
+                self.setup_failure = None;
+                self.start_login_notice = None;
+                self.commands
+                    .push(ModelCommand::Retry(Box::new(ModelCommand::NewSession {
+                        local,
+                        cwd,
+                        additional_directories,
+                    })));
+            }
+            ModelCommand::Prompt {
+                session,
+                prompt,
+                content,
+            } => {
+                if self.sessions.get(&session).is_none() {
+                    return;
+                }
+                self.sessions.apply(
+                    SessionEvent::Update {
+                        session: session.clone(),
+                        time: Some(SystemTime::now()),
+                        update: SessionUpdate::State(StateReport {
+                            state: ReportedState::Running,
+                            stop_reason: None,
+                            background: None,
+                        }),
+                    },
+                    self.clock(),
+                    &self.settings.transcript,
+                );
+                self.commands
+                    .push(ModelCommand::Retry(Box::new(ModelCommand::Prompt {
+                        session,
+                        prompt,
+                        content,
+                    })));
+            }
+            other => {
+                self.commands.push(ModelCommand::Retry(Box::new(other)));
+            }
+        }
+    }
+
+    fn write_login_note(&mut self, text: String) {
+        let text = safe_text(&text);
+        if let Some(session) = self.sessions.visible_mut().filter(|s| !s.is_starting()) {
+            session.timeline.push(model::Item::Note(model::Note {
+                kind: NoteKind::Warning,
+                text,
+            }));
+        } else {
+            self.start_login_notice = Some(text);
+        }
+    }
+
     /// The text of the last failed request of `lott`.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -4775,5 +5416,61 @@ fn submitted_text(content: &[ContentBlock], draft: Option<&Draft>) -> String {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// The live session that `command` targets, if any.
+fn command_session(command: &ModelCommand) -> Option<&SessionId> {
+    match command {
+        ModelCommand::Prompt { session, .. }
+        | ModelCommand::SendNow { session, .. }
+        | ModelCommand::SetTitle { session, .. }
+        | ModelCommand::SetOption { session, .. }
+        | ModelCommand::CloseSession(session)
+        | ModelCommand::Interrupt(session) => Some(session),
+        ModelCommand::Retry(inner) => command_session(inner),
+        ModelCommand::NewSession { .. }
+        | ModelCommand::OpenSession { .. }
+        | ModelCommand::ReopenSession { .. }
+        | ModelCommand::ForkSession { .. }
+        | ModelCommand::DeleteSession(_)
+        | ModelCommand::ListSessions { .. }
+        | ModelCommand::AnswerPermission { .. }
+        | ModelCommand::AnswerQuestion { .. }
+        | ModelCommand::Authenticate { .. }
+        | ModelCommand::CancelAuthenticate
+        | ModelCommand::Logout
+        | ModelCommand::SetLoginHold { .. } => None,
+    }
+}
+
+/// Rewrite a session-scoped command to target `new_session` when reopening fell
+/// back to a fresh session.
+fn retarget_session_command(command: ModelCommand, new_session: &SessionId) -> ModelCommand {
+    match command {
+        ModelCommand::Prompt {
+            prompt, content, ..
+        } => ModelCommand::Prompt {
+            session: new_session.clone(),
+            prompt,
+            content,
+        },
+        ModelCommand::SendNow {
+            prompt, content, ..
+        } => ModelCommand::SendNow {
+            session: new_session.clone(),
+            prompt,
+            content,
+        },
+        ModelCommand::SetTitle { title, .. } => ModelCommand::SetTitle {
+            session: new_session.clone(),
+            title,
+        },
+        ModelCommand::SetOption { option, value, .. } => ModelCommand::SetOption {
+            session: new_session.clone(),
+            option,
+            value,
+        },
+        other => other,
     }
 }
