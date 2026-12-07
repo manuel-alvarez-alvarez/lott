@@ -390,6 +390,58 @@ pub fn current_mode_update(session: &str, mode_id: &str) -> String {
     )
 }
 
+/// A `notice` notification for `session`, as one line.
+pub fn notice_update(
+    session: &str,
+    severity: &str,
+    title: &str,
+    description: Option<&str>,
+) -> String {
+    let mut update = json!({
+        "sessionUpdate": "notice",
+        "severity": severity,
+        "title": title,
+    });
+    if let Some(description) = description {
+        update["description"] = json!(description);
+    }
+    session_update(session, update)
+}
+
+/// A `compaction_update` notification for `session`, as one line.
+pub fn compaction_update(
+    session: &str,
+    compaction_id: &str,
+    status: &str,
+    summary: Option<Value>,
+    error: Option<&str>,
+) -> String {
+    let mut update = json!({
+        "sessionUpdate": "compaction_update",
+        "compactionId": compaction_id,
+        "status": status,
+    });
+    if let Some(summary) = summary {
+        update["summary"] = summary;
+    }
+    if let Some(error) = error {
+        update["error"] = json!(error);
+    }
+    session_update(session, update)
+}
+
+/// A `compaction_summary_chunk` notification for `session`, as one line.
+pub fn compaction_summary_chunk(session: &str, compaction_id: &str, text: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "compaction_summary_chunk",
+            "compactionId": compaction_id,
+            "content": { "type": "text", "text": text },
+        }),
+    )
+}
+
 /// A `session/request_permission` request, as one line.
 pub fn permission_request(
     id: impl Into<Value>,

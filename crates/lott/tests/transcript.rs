@@ -1,0 +1,209 @@
+//! End-to-end PTY tests of notices and compaction items of `transcript` on
+//! the `lott` binary with the fake agent.
+//!
+//! This test binary is also the fake agent. When `LOTT_FAKE_AGENT_SCRIPT` is
+//! set, `main` runs the script of the fake agent in place of the tests.
+
+#[allow(dead_code)]
+mod common;
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{QUIT, Terminal};
+use libtest_mimic::{Arguments, Trial};
+use lott_fake_agent::{
+    SCRIPT_VARIABLE, Script, Step, compaction_summary_chunk, compaction_update, initialize_result,
+    notice_update,
+};
+use portable_pty::CommandBuilder;
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    if std::env::var_os(SCRIPT_VARIABLE).is_some() {
+        return lott_fake_agent::run_from_env();
+    }
+    let tests: &[(&str, fn())] = &[(
+        "warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary",
+        warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary,
+    )];
+    let trials = tests
+        .iter()
+        .map(|&(name, test)| {
+            Trial::test(name, move || {
+                test();
+                Ok(())
+            })
+        })
+        .collect();
+    libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(script: Script) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        let test = std::env::current_exe().expect("the test has a path");
+        std::os::unix::fs::symlink(test, dir.path().join("bin/fake-agent")).unwrap();
+        script.write_to(&dir.path().join("script.json"));
+        Fixture { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn lott(&self) -> Terminal {
+        let agent = self.path("bin/fake-agent");
+        let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        command.args(args);
+        command.cwd(self.dir.path());
+        command.env(SCRIPT_VARIABLE, self.path("script.json"));
+        let terminal = Terminal::start(command);
+        terminal.wait_until("the full screen opens", |terminal| {
+            terminal.screen().alternate_screen()
+        });
+        terminal
+    }
+
+    fn wait_for_lines(&self, name: &str) -> Vec<String> {
+        let path = self.path(name);
+        let start = Instant::now();
+        while lines(&path).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout: {name}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        lines(&path)
+    }
+}
+
+fn lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn wait_for_text(terminal: &Terminal, text: &str) {
+    terminal.wait_until(&format!("the screen shows {text:?}"), |terminal| {
+        terminal.screen().contents().contains(text)
+    });
+}
+
+fn quit(terminal: &mut Terminal) -> u32 {
+    terminal.press(QUIT);
+    terminal.wait_for_exit().exit_code()
+}
+
+// Scenario: transcript > Notices from the agent > Warning notice
+// Scenario: transcript > Compaction items > Summary in chunks and then replaced
+fn warning_notice_and_compaction_render_live_and_ctrl_o_opens_summary() {
+    let fixture = Fixture::new(
+        Script::new()
+            .then(Step::Read {
+                save: Some("init.jsonl".into()),
+            })
+            .then(Step::Respond {
+                result: initialize_result(Some("fake"), Some("Fake Agent")),
+            })
+            .new_session("s1", None)
+            .then(Step::Write {
+                line: notice_update(
+                    "s1",
+                    "warning",
+                    "Rate limit near",
+                    Some("80% of the hour is used"),
+                ),
+            })
+            .then(Step::Write {
+                line: compaction_summary_chunk("s1", "c1", "one"),
+            })
+            .then(Step::Write {
+                line: compaction_summary_chunk("s1", "c1", "two"),
+            })
+            .then(Step::Write {
+                line: compaction_update(
+                    "s1",
+                    "c1",
+                    "completed",
+                    Some(json!([{ "type": "text", "text": "final" }])),
+                    None,
+                ),
+            }),
+    );
+
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "! Rate limit near");
+    wait_for_text(&terminal, "80% of the hour is used");
+    wait_for_text(&terminal, "Context compacted");
+    wait_for_text(&terminal, "▸ Summary (1 line)");
+
+    // Warning notice: `! Rate limit near` has bold `Rate limit near`, description
+    // directly below, and no dialog opens (composer stays focused and accepts typing).
+    let screen = terminal.screen();
+    let (rows_count, cols_count) = screen.size();
+    let screen_rows: Vec<String> = screen
+        .rows(0, cols_count.get())
+        .map(|row| row.trim_end().to_owned())
+        .collect();
+    let notice_row = screen_rows
+        .iter()
+        .position(|row| row == "! Rate limit near")
+        .expect("warning notice title row");
+    assert_eq!(
+        screen_rows.get(notice_row + 1).map(String::as_str),
+        Some("  80% of the hour is used"),
+        "description directly below title: {screen_rows:?}"
+    );
+    let notice_row_u16 = u16::try_from(notice_row).unwrap();
+    for col in 2..(2 + "Rate limit near".len() as u16) {
+        let cell = screen
+            .cell(notice_row_u16, col)
+            .expect("title cell in bounds");
+        assert!(cell.bold(), "expected bold at ({notice_row_u16}, {col})");
+    }
+    assert!(
+        !screen
+            .cell(notice_row_u16 + 1, 2)
+            .expect("description cell in bounds")
+            .bold(),
+        "description must not be bold"
+    );
+    assert!(
+        rows_count.get() > notice_row_u16 + 1,
+        "notice rows fit on screen"
+    );
+    // Typing reaches the composer directly, proving no dialog opened.
+    terminal.press(b"ok");
+    wait_for_text(&terminal, "│ok");
+    terminal.press(b"\x7f\x7f");
+
+    // D6: `initialize` advertises `session.notices` and `session.compaction`.
+    let init_line = fixture.wait_for_lines("init.jsonl");
+    let init: Value = serde_json::from_str(&init_line[0]).expect("valid JSON");
+    assert_eq!(
+        init["params"]["clientCapabilities"]["session"]["notices"],
+        json!({})
+    );
+    assert_eq!(
+        init["params"]["clientCapabilities"]["session"]["compaction"],
+        json!({})
+    );
+
+    // `Ctrl+O` opens the compaction summary and shows `final`, not `one` or `two`.
+    terminal.press(b"\x0f");
+    wait_for_text(&terminal, "▾ Summary (1 line)");
+    wait_for_text(&terminal, "final");
+    let screen = terminal.screen().contents();
+    assert!(!screen.contains("one"), "replaced chunk leaked: {screen}");
+    assert!(!screen.contains("two"), "replaced chunk leaked: {screen}");
+
+    assert_eq!(quit(&mut terminal), 0);
+}

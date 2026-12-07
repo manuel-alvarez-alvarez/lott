@@ -15,7 +15,7 @@ use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
     HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, QueueView,
     SPINNER_FRAME, SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow,
-    ValuePickerView,
+    ValuePickerView, spinner_frame,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -818,11 +818,6 @@ fn text_rows(state: &State, area: Rect) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
-/// The frames of the spinner.
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// The frames of the spinner with `ui.ascii`.
-const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
-
 /// The text of the status row at `now`, with its spinner frame.
 fn status_text(state: &State, now: Instant) -> Option<String> {
     let row = state.status_row(now)?;
@@ -831,13 +826,12 @@ fn status_text(state: &State, now: Instant) -> Option<String> {
     }
     let session = state.visible()?;
     let elapsed = session.elapsed(now).unwrap_or_default();
-    let frames: &[&str] = if state.settings().ui.ascii {
-        &SPINNER_ASCII
-    } else {
-        &SPINNER
-    };
     let step = usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
-    Some(format!("{} {}", frames[step % frames.len()], row.text))
+    Some(format!(
+        "{} {}",
+        spinner_frame(step, state.settings().ui.ascii),
+        row.text
+    ))
 }
 
 /// The rows of the live area of the visible session. The task of each

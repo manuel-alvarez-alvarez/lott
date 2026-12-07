@@ -17,7 +17,7 @@ pub(crate) fn draw_transcript(state: &State, area: Rect, frame: &mut Frame, now:
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let tf = state.transcript_frame(area.width, area.height);
+    let tf = state.transcript_frame_at(area.width, area.height, now);
     let settings = state.settings();
     let colors_enabled = settings.ui.colors != Colors::None;
     let theme = ThemePalette::from_settings(settings);

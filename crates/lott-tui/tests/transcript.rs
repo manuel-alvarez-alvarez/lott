@@ -1,17 +1,17 @@
 //! Snapshot and view tests of the `transcript` capability on a backend in memory.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use insta::assert_snapshot;
 use lott_core::action;
 use lott_core::model::{
-    ContentBlock, Field, MessageKind, Note, NoteKind, PendingRequest, PromptId, ReportedState,
-    RequestKind, ResourceBody, SessionEvent, SessionUpdate, StateReport, ToolCallId,
-    ToolCallUpdate, ToolStatus,
+    Activity, CompactionStatus, CompactionUpdate, ContentBlock, Field, MessageKind, Note, NoteKind,
+    Notice, PendingRequest, PromptId, ReportedState, RequestKind, ResourceBody, SessionEvent,
+    SessionUpdate, Severity, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
 };
 use lott_core::settings::{Detail, Thoughts};
-use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
+use lott_core::{AgentEvent, Event, Key, KeyCode, SPINNER_FRAME, Settings, State};
 use lott_tui::Painter;
 use ratatui::Terminal;
 use ratatui::backend::{CrosstermBackend, TestBackend};
@@ -1437,4 +1437,307 @@ fn agent_text_in_transcript_passes_through_content_safety_clean_functions() {
     assert!(row.contains("cr:safeevil"));
     assert!(row.contains("zwsp:password"));
     assert!(row.contains("link (https://exa<U+202E>mple.com)"));
+}
+
+// Scenario: transcript > Notices from the agent > Warning notice
+#[test]
+fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Warning,
+            title: "Rate limit near".into(),
+            description: Some("80% of the hour is used".into()),
+        }),
+    ));
+
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_snapshot!(terminal.backend(), @r#"
+    "! Rate limit near                       "
+    "  80% of the hour is used               "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+    assert_eq!(buf[(0, 0)].fg, Color::Yellow);
+    for x in 2..(2 + "Rate limit near".len() as u16) {
+        assert!(
+            buf[(x, 0)].modifier.contains(Modifier::BOLD),
+            "expected bold on title cell {x}"
+        );
+    }
+    assert!(!buf[(2, 1)].modifier.contains(Modifier::BOLD));
+    assert!(state.views().dialog().is_none());
+}
+
+// Scenario: transcript > Notices from the agent > Unknown severity and Markdown marks
+#[test]
+fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Unknown("debug".into()),
+            title: "**x**".into(),
+            description: Some("keep **stars** and `ticks`".into()),
+        }),
+    ));
+
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "· **x**");
+    assert_eq!(row_text(buf, 1).trim_end(), "  keep **stars** and `ticks`");
+    assert_eq!(buf[(0, 0)].fg, Color::Blue);
+    assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
+
+    let mut ascii_settings = Settings::default();
+    ascii_settings.ui.ascii = true;
+    let mut ascii_state = State::new(ascii_settings, Vec::new());
+    ascii_state.update(opened("s1"));
+    ascii_state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Unknown("debug".into()),
+            title: "**x**".into(),
+            description: None,
+        }),
+    ));
+    assert_eq!(transcript_rows(&ascii_state, 40, 10)[0], "- **x**");
+}
+
+// Scenario: transcript > Notices from the agent > Error notice during a turn
+#[test]
+fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(running("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Error,
+            title: "Upstream fault".into(),
+            description: None,
+        }),
+    ));
+
+    assert_eq!(state.visible().unwrap().activity(), Activity::Running);
+    let terminal = draw(&state, 40, 10);
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "✗ Upstream fault");
+    assert_eq!(buf[(0, 0)].fg, Color::Red);
+    assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
+    assert!(row_text(buf, 5).contains("Working"));
+}
+
+// Scenario: transcript > Notices are not history > Session opened again
+#[test]
+fn session_reloaded_without_notice_in_replay_clears_notice_from_screen() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Warning,
+            title: "Rate limit near".into(),
+            description: None,
+        }),
+    ));
+    assert_eq!(transcript_rows(&state, 40, 10)[0], "! Rate limit near");
+
+    state.update(opened("s1"));
+    state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
+    state.update(replayed("s1", agent_chunk(Some("m1"), "Replayed")));
+    state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
+
+    let rows = transcript_rows(&state, 40, 10);
+    assert_eq!(rows[0], "Replayed");
+    assert!(rows.iter().all(|r| !r.contains("Rate limit")));
+}
+
+// Scenario: transcript > Compaction items > Compaction table
+#[test]
+fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner() {
+    let t0 = Instant::now();
+    let mut state = State::default();
+    state.update_at(opened("s1"), t0);
+    let statuses = [
+        ("c1", CompactionStatus::InProgress, None),
+        ("c2", CompactionStatus::Completed, None),
+        ("c3", CompactionStatus::Failed, Some("too large")),
+        ("c4", CompactionStatus::Failed, None),
+        ("c5", CompactionStatus::Cancelled, None),
+        ("c6", CompactionStatus::Unknown("archived".into()), None),
+    ];
+    for (id, status, error) in statuses {
+        state.update_at(
+            update(
+                "s1",
+                SessionUpdate::Compaction(CompactionUpdate {
+                    id: id.into(),
+                    status: Field::Value(status),
+                    summary: Field::Keep,
+                    error: error.map_or(Field::Keep, |e| Field::Value(e.into())),
+                }),
+            ),
+            t0,
+        );
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 18)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(&state, frame, t0))
+        .unwrap();
+    assert_snapshot!(terminal.backend(), @r#"
+    "⠋ Compacting context                    "
+    "                                        "
+    "Context compacted                       "
+    "                                        "
+    "Compaction failed: too large            "
+    "                                        "
+    "Compaction failed                       "
+    "                                        "
+    "Compaction cancelled                    "
+    "                                        "
+    "⠋ Compacting context                    "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+
+    // Spinner advances on the next frame for both `in_progress` and unknown status.
+    terminal
+        .draw(|frame| lott_tui::view_at(&state, frame, t0 + SPINNER_FRAME))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "⠙ Compacting context");
+    assert_eq!(row_text(buf, 10).trim_end(), "⠙ Compacting context");
+    assert_eq!(buf[(0, 4)].fg, Color::Red);
+}
+
+// Scenario: transcript > Compaction items > Summary in chunks and then replaced
+#[test]
+fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::CompactionSummaryChunk {
+            id: "c1".into(),
+            block: ContentBlock::Text("one".into()),
+        },
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::CompactionSummaryChunk {
+            id: "c1".into(),
+            block: ContentBlock::Text("two".into()),
+        },
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Value(vec![ContentBlock::Text("**final**".into())]),
+            error: Field::Keep,
+        }),
+    ));
+
+    let folded = draw(&state, 40, 10);
+    assert_snapshot!(folded.backend(), @r#"
+    "Context compacted                       "
+    "▸ Summary (1 line)                      "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
+    "#);
+
+    // Open the summary with `Ctrl+O`: shows Markdown `final` in bold and not `one`.
+    state.update(key("ctrl+o"));
+    let open = draw(&state, 40, 10);
+    let buf = open.backend().buffer();
+    assert_eq!(row_text(buf, 0).trim_end(), "Context compacted");
+    assert_eq!(row_text(buf, 1).trim_end(), "▾ Summary (1 line)");
+    assert_eq!(row_text(buf, 2).trim_end(), "final");
+    assert!(buf[(0, 2)].modifier.contains(Modifier::BOLD));
+    let open_rows = transcript_rows(&state, 40, 10);
+    assert!(
+        open_rows
+            .iter()
+            .all(|row| !row.contains("one") && !row.contains("two"))
+    );
+
+    // ASCII mode uses `>` and `v` for folded/open summary blocks.
+    let mut ascii_settings = Settings::default();
+    ascii_settings.ui.ascii = true;
+    let mut ascii = State::new(ascii_settings, Vec::new());
+    ascii.update(opened("s1"));
+    ascii.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Value(vec![ContentBlock::Text("line 1\nline 2".into())]),
+            error: Field::Keep,
+        }),
+    ));
+    assert_eq!(
+        &transcript_rows(&ascii, 40, 10)[..2],
+        ["Context compacted", "> Summary (2 lines)"]
+    );
+    ascii.update(key("ctrl+o"));
+    assert_eq!(
+        &transcript_rows(&ascii, 40, 10)[..2],
+        ["Context compacted", "v Summary (2 lines)"]
+    );
+}
+
+// Scenario: transcript > Compaction items > Earlier items stay
+#[test]
+fn compaction_keeps_ten_earlier_items_on_screen_and_shows_after_them() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    for i in 1..=10 {
+        state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind: NoteKind::Information,
+                text: format!("note {i}"),
+            }),
+        ));
+    }
+    state.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Keep,
+            error: Field::Keep,
+        }),
+    ));
+
+    let rows = transcript_rows(&state, 40, 18);
+    for i in 1..=10 {
+        assert_eq!(rows[i - 1], format!("· note {i}"));
+    }
+    assert_eq!(rows[10], "");
+    assert_eq!(rows[11], "Context compacted");
 }

@@ -78,5 +78,10 @@ harness = false
 name = "shell_commands"
 harness = false
 
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "transcript"
+harness = false
+
 [lints]
 workspace = true

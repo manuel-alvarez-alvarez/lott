@@ -19,7 +19,7 @@ pub use style::{RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, Tran
 pub use syntax::Language;
 pub use wrap::effective_text_width;
 
-use blocks::{item_shows_row, render_item, render_sticky_prompt};
+use blocks::{ItemContext, item_shows_row, render_item, render_sticky_prompt};
 use style::RenderOptions;
 
 /// Hint shown in the transcript while the visible session has no items.
@@ -188,12 +188,15 @@ impl LayoutCache {
                 let eff_detail = override_detail.unwrap_or(view.detail);
                 let rows = render_item(
                     item,
-                    cwd,
-                    view.thoughts,
-                    eff_detail,
-                    streaming,
-                    dimmed,
-                    options,
+                    ItemContext {
+                        session_cwd: cwd,
+                        thoughts: view.thoughts,
+                        detail: eff_detail,
+                        thought_streams: streaming,
+                        dimmed,
+                        spinner_step: 0,
+                        options,
+                    },
                 );
                 let spacing = spacing_kind(item, rows.len());
                 let row_offsets = rows.iter().map(|r| r.source_offset).collect();
@@ -437,6 +440,7 @@ pub(crate) fn render_session_frame(
     settings: &Settings,
     width: u16,
     height: u16,
+    spinner_step: usize,
 ) -> TranscriptFrame {
     let text_width = effective_text_width(width, settings.ui.max_width);
     let viewport = usize::from(height);
@@ -472,10 +476,20 @@ pub(crate) fn render_session_frame(
     }
 
     match session.transcript.scroll {
-        ScrollState::Follow => render_following(session, viewport, options, text_width),
+        ScrollState::Follow => {
+            render_following(session, viewport, spinner_step, options, text_width)
+        }
         ScrollState::At {
             top, seen_items, ..
-        } => render_scrolled(session, top, seen_items, viewport, options, text_width),
+        } => render_scrolled(
+            session,
+            top,
+            seen_items,
+            viewport,
+            spinner_step,
+            options,
+            text_width,
+        ),
     }
 }
 
@@ -485,6 +499,7 @@ pub(crate) fn render_session_frame(
 fn render_following(
     session: &Session,
     viewport: usize,
+    spinner_step: usize,
     options: RenderOptions,
     text_width: usize,
 ) -> TranscriptFrame {
@@ -507,12 +522,15 @@ fn render_following(
         let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
         let item_rows = render_item(
             item,
-            cwd,
-            view.thoughts,
-            eff_detail,
-            streaming,
-            session.is_dimmed(idx),
-            options,
+            ItemContext {
+                session_cwd: cwd,
+                thoughts: view.thoughts,
+                detail: eff_detail,
+                thought_streams: streaming,
+                dimmed: session.is_dimmed(idx),
+                spinner_step,
+                options,
+            },
         );
         if item_rows.is_empty() {
             continue;
@@ -576,6 +594,7 @@ fn render_scrolled(
     top: usize,
     seen_items: usize,
     viewport: usize,
+    spinner_step: usize,
     options: RenderOptions,
     text_width: usize,
 ) -> TranscriptFrame {
@@ -639,12 +658,15 @@ fn render_scrolled(
         let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
         let rendered = render_item(
             item,
-            cwd,
-            view.thoughts,
-            eff_detail,
-            streaming,
-            session.is_dimmed(idx),
-            options,
+            ItemContext {
+                session_cwd: cwd,
+                thoughts: view.thoughts,
+                detail: eff_detail,
+                thought_streams: streaming,
+                dimmed: session.is_dimmed(idx),
+                spinner_step,
+                options,
+            },
         );
         for (r_i, row) in rendered.into_iter().enumerate() {
             let global_row = item_start + r_i;

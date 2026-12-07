@@ -58,8 +58,8 @@ use model::{
     PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
     Sessions, Setup, StateReport, StopReason,
 };
-pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
 pub use model::{FormValue, SessionMark};
+pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
 use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
 pub use session_list::{SessionListRow, SessionListView, SessionScope};
 pub use settings::{Note, NoteLevel, Settings};
@@ -218,6 +218,8 @@ pub struct State {
     session_list: SessionListState,
     /// The time of the event that the state applies now.
     now: Option<Instant>,
+    /// The first clock time seen by the state, used as the epoch for transcript spinners.
+    spinner_origin: Option<Instant>,
     history: History,
     history_dirty: bool,
     search: Search,
@@ -437,6 +439,17 @@ const SHELL_PLACEHOLDER: &str = "Run a shell command";
 /// The time between two frames of the spinner.
 pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
 
+/// The Unicode spinner frames.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The ASCII spinner frames, used when `ui.ascii` is true.
+const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// The spinner glyph for `step`, in Unicode or ASCII form.
+pub fn spinner_frame(step: usize, ascii: bool) -> &'static str {
+    let frames: &[&str] = if ascii { &SPINNER_ASCII } else { &SPINNER };
+    frames[step % frames.len()]
+}
+
 /// The text and the selection of the history search.
 #[derive(Debug, Default)]
 struct Search {
@@ -520,6 +533,7 @@ impl State {
 
     fn update_event(&mut self, event: Event, now: Instant) {
         self.now = Some(now);
+        self.spinner_origin.get_or_insert(now);
         if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Run(_)) {
             self.previous_yank = self.yank.take();
             self.footer_message = None;
@@ -3430,6 +3444,11 @@ impl State {
             .status_row(self.clock())
             .filter(|row| row.spinner)
             .map(|_| self.clock() + SPINNER_FRAME);
+        // An active compaction item in the visible session animates its spinner.
+        let compaction = self
+            .visible()
+            .filter(|session| session.has_active_compaction())
+            .map(|_| self.clock() + SPINNER_FRAME);
         let message = self.footer_since.map(|since| since + FOOTER_MESSAGE_TIME);
         let kill = self.shell_kills.values().copied().min();
         // The spinner of a `!` command changes on time.
@@ -3437,7 +3456,7 @@ impl State {
             .visible()
             .filter(|session| session.running_shell().is_some())
             .map(|_| self.clock() + SPINNER_FRAME);
-        [quit, status, message, kill, command]
+        [quit, status, compaction, message, kill, command]
             .into_iter()
             .flatten()
             .min()
@@ -4556,9 +4575,23 @@ impl State {
 
     /// Render the visible transcript frame of the visible session for `(width, height)`.
     pub fn transcript_frame(&self, width: u16, height: u16) -> transcript::TranscriptFrame {
+        self.transcript_frame_at(width, height, self.clock())
+    }
+
+    /// Render the visible transcript frame of the visible session for `(width, height)` at `now`.
+    pub fn transcript_frame_at(
+        &self,
+        width: u16,
+        height: u16,
+        now: Instant,
+    ) -> transcript::TranscriptFrame {
         match self.visible().filter(|session| !session.is_starting()) {
             Some(session) => {
-                transcript::render_session_frame(session, &self.settings, width, height)
+                let origin = self.spinner_origin.unwrap_or(now);
+                let elapsed = now.saturating_duration_since(origin);
+                let step =
+                    usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
+                transcript::render_session_frame(session, &self.settings, width, height, step)
             }
             None => transcript::TranscriptFrame::default(),
         }

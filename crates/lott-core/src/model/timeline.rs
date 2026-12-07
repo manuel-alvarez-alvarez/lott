@@ -367,6 +367,17 @@ pub enum CompactionStatus {
     Unknown(String),
 }
 
+impl CompactionStatus {
+    /// Whether the compaction shows an active spinner (`in_progress` or an
+    /// unknown status).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            CompactionStatus::InProgress | CompactionStatus::Unknown(_)
+        )
+    }
+}
+
 /// A notice of the agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {

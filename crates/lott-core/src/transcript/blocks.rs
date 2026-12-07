@@ -3,14 +3,15 @@
 use std::path::Path;
 
 use crate::model::{
-    ContentBlock, DROPPED_LINE, Item, Message, MessageKind, Note, NoteKind, ResourceBody,
-    ShellCommand, ToolCall, ToolStatus,
+    Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message, MessageKind, Note,
+    NoteKind, Notice, ResourceBody, Severity, ShellCommand, ToolCall, ToolStatus,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
     truncate_to_width_ellipsis,
 };
 use crate::settings::{Detail, Thoughts};
+use crate::spinner_frame;
 
 use super::markdown::render_markdown;
 use super::style::{RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
@@ -34,41 +35,50 @@ pub fn format_binary_size(bytes: u64) -> String {
     }
 }
 
+/// Per-item rendering inputs that vary independently of layout cache keys.
+#[derive(Clone, Copy)]
+pub(crate) struct ItemContext<'a> {
+    pub session_cwd: Option<&'a Path>,
+    pub thoughts: Thoughts,
+    pub detail: Detail,
+    pub thought_streams: bool,
+    pub dimmed: bool,
+    pub spinner_step: usize,
+    pub options: RenderOptions,
+}
+
 /// Render one timeline item into wrapped `TranscriptRow`s.
 ///
 /// An empty returned vector means the item shows no row (e.g. a hidden thought).
-pub(crate) fn render_item(
-    item: &Item,
-    session_cwd: Option<&Path>,
-    thoughts_mode: Thoughts,
-    detail: Detail,
-    thought_streams: bool,
-    dimmed: bool,
-    options: RenderOptions,
-) -> Vec<TranscriptRow> {
+pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRow> {
     let mut rows = match item {
         Item::Message(msg) => match msg.kind {
-            MessageKind::User => render_user_message(msg, session_cwd, options),
+            MessageKind::User => render_user_message(msg, ctx.session_cwd, ctx.options),
             MessageKind::Agent => render_rich_message(
                 &msg.content,
                 SpanStyle::role(SpanRole::Agent),
-                detail,
-                options,
+                ctx.detail,
+                ctx.options,
             ),
-            MessageKind::Thought => {
-                render_thought(msg, thoughts_mode, detail, thought_streams, options)
-            }
+            MessageKind::Thought => render_thought(
+                msg,
+                ctx.thoughts,
+                ctx.detail,
+                ctx.thought_streams,
+                ctx.options,
+            ),
         },
-        Item::Note(note) => render_note(note, options),
-        Item::ToolCall(call) => render_tool_call(call, options),
-        Item::ShellCommand(command) => render_shell_command(command, detail, options),
-        // Subagents (8.2), session messages (8.2), compaction (4.4) and notices (4.4)
-        // gain their full views in later tasks.
-        Item::Subagent(_) | Item::SessionMessage(_) | Item::Compaction(_) | Item::Notice(_) => {
-            Vec::new()
+        Item::Note(note) => render_note(note, ctx.options),
+        Item::Notice(notice) => render_notice(notice, ctx.options),
+        Item::Compaction(compaction) => {
+            render_compaction(compaction, ctx.detail, ctx.spinner_step, ctx.options)
         }
+        Item::ToolCall(call) => render_tool_call(call, ctx.options),
+        Item::ShellCommand(command) => render_shell_command(command, ctx.detail, ctx.options),
+        // Subagents (8.2) and session messages (8.2) gain their full views in later tasks.
+        Item::Subagent(_) | Item::SessionMessage(_) => Vec::new(),
     };
-    if dimmed {
+    if ctx.dimmed {
         for row in &mut rows {
             row.dimmed = true;
         }
@@ -80,10 +90,13 @@ pub(crate) fn render_item(
 pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
     match item {
         Item::Message(msg) if msg.kind == MessageKind::Thought => thoughts_mode != Thoughts::Hidden,
-        Item::Message(_) | Item::Note(_) | Item::ToolCall(_) | Item::ShellCommand(_) => true,
-        Item::Subagent(_) | Item::SessionMessage(_) | Item::Compaction(_) | Item::Notice(_) => {
-            false
-        }
+        Item::Message(_)
+        | Item::Note(_)
+        | Item::Notice(_)
+        | Item::Compaction(_)
+        | Item::ToolCall(_)
+        | Item::ShellCommand(_) => true,
+        Item::Subagent(_) | Item::SessionMessage(_) => false,
     }
 }
 
@@ -319,8 +332,22 @@ fn render_rich_message(
     detail: Detail,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
+    let (mut out, _) = render_rich_message_at(blocks, base_style, detail, options, 0);
+    if out.is_empty() {
+        out.push(TranscriptRow::from_spans(Vec::new(), RowBg::None, 0));
+    }
+    out
+}
+
+fn render_rich_message_at(
+    blocks: &[ContentBlock],
+    base_style: SpanStyle,
+    detail: Detail,
+    options: RenderOptions,
+    base_offset: usize,
+) -> (Vec<TranscriptRow>, usize) {
     let mut out = Vec::new();
-    let mut cursor = 0usize;
+    let mut cursor = base_offset;
     for segment in group_blocks(blocks) {
         match segment {
             Segment::Text(text) => {
@@ -335,10 +362,7 @@ fn render_rich_message(
             }
         }
     }
-    if out.is_empty() {
-        out.push(TranscriptRow::from_spans(Vec::new(), RowBg::None, 0));
-    }
-    out
+    (out, cursor)
 }
 
 fn render_non_text_block(
@@ -545,6 +569,157 @@ fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
         TranscriptSpan::new(clean, text_style),
     ];
     wrap_words(&spans, options.width, RowBg::None, 0).0
+}
+
+fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let (mark, role) = match notice.severity {
+        Severity::Info | Severity::Unknown(_) => {
+            (if options.ascii { "- " } else { "· " }, SpanRole::Info)
+        }
+        Severity::Warning => ("! ", SpanRole::Warning),
+        Severity::Error => (if options.ascii { "x " } else { "✗ " }, SpanRole::Error),
+    };
+    let clean_title = clean_single_line_with(&notice.title, TextPlace::Plain, display);
+    let mark_prefix = [TranscriptSpan::new(mark, SpanStyle::role(role))];
+    let cont_prefix = [TranscriptSpan::plain("  ")];
+    let title_spans = [TranscriptSpan::new(
+        clean_title,
+        SpanStyle::role(role).with_bold(),
+    )];
+    let (mut rows, mut cursor) = wrap_words_prefixed(
+        &title_spans,
+        options.width,
+        &mark_prefix,
+        &cont_prefix,
+        RowBg::None,
+        0,
+        false,
+    );
+    cursor += 1;
+
+    if let Some(desc) = notice.description.as_deref().filter(|d| !d.is_empty()) {
+        let clean_desc = clean_multiline_with(desc, TextPlace::Plain, display);
+        for line in clean_desc.split('\n') {
+            if line.is_empty() {
+                rows.push(TranscriptRow::from_spans(Vec::new(), RowBg::None, cursor));
+                cursor += 1;
+            } else {
+                let (desc_rows, next) = wrap_words_prefixed(
+                    &[TranscriptSpan::plain(line)],
+                    options.width,
+                    &cont_prefix,
+                    &cont_prefix,
+                    RowBg::None,
+                    cursor,
+                    true,
+                );
+                cursor = next + 1;
+                rows.extend(desc_rows);
+            }
+        }
+    }
+    rows
+}
+
+fn summary_line_count(blocks: &[ContentBlock]) -> usize {
+    let mut count = 0usize;
+    for segment in group_blocks(blocks) {
+        match segment {
+            Segment::Text(text) => count += text.lines().count(),
+            Segment::Block(_) => count += 1,
+        }
+    }
+    count
+}
+
+fn render_compaction(
+    compaction: &Compaction,
+    detail: Detail,
+    spinner_step: usize,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let status_spans = match &compaction.status {
+        CompactionStatus::InProgress | CompactionStatus::Unknown(_) => vec![
+            TranscriptSpan::new(
+                format!("{} ", spinner_frame(spinner_step, options.ascii)),
+                SpanStyle::role(SpanRole::Accent),
+            ),
+            TranscriptSpan::new("Compacting context", SpanStyle::dim()),
+        ],
+        CompactionStatus::Completed => {
+            vec![TranscriptSpan::new("Context compacted", SpanStyle::dim())]
+        }
+        CompactionStatus::Failed => {
+            let text = match compaction.error.as_deref().filter(|e| !e.is_empty()) {
+                Some(error) => {
+                    let clean = clean_single_line_with(error, TextPlace::Plain, display);
+                    format!("Compaction failed: {clean}")
+                }
+                None => "Compaction failed".to_owned(),
+            };
+            vec![TranscriptSpan::new(text, SpanStyle::role(SpanRole::Error))]
+        }
+        CompactionStatus::Cancelled => {
+            vec![TranscriptSpan::new(
+                "Compaction cancelled",
+                SpanStyle::dim(),
+            )]
+        }
+    };
+
+    let (mut rows, mut cursor) = wrap_words(&status_spans, options.width, RowBg::None, 0);
+    cursor += 1;
+
+    if compaction.status == CompactionStatus::Completed {
+        let line_count = summary_line_count(&compaction.summary);
+        if line_count > 0 {
+            let lines_word = if line_count == 1 {
+                "1 line".to_owned()
+            } else {
+                format!("{line_count} lines")
+            };
+            if detail == Detail::Compact {
+                let arrow = if options.ascii { ">" } else { "▸" };
+                let header = format!("{arrow} Summary ({lines_word})");
+                let (header_rows, _) = wrap_words(
+                    &[TranscriptSpan::new(header, SpanStyle::dim())],
+                    options.width,
+                    RowBg::None,
+                    cursor,
+                );
+                rows.extend(header_rows);
+            } else {
+                let arrow = if options.ascii { "v" } else { "▾" };
+                let header = format!("{arrow} Summary ({lines_word})");
+                let (header_rows, next) = wrap_words(
+                    &[TranscriptSpan::new(header, SpanStyle::dim())],
+                    options.width,
+                    RowBg::None,
+                    cursor,
+                );
+                cursor = next + 1;
+                rows.extend(header_rows);
+                let (summary_rows, _) = render_rich_message_at(
+                    &compaction.summary,
+                    SpanStyle::role(SpanRole::Agent),
+                    detail,
+                    options,
+                    cursor,
+                );
+                rows.extend(summary_rows);
+            }
+        }
+    }
+
+    rows
 }
 
 fn render_tool_call(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptRow> {

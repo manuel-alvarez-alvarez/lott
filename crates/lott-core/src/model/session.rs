@@ -1,6 +1,6 @@
 //! A session, the entities that it holds and the updates that change them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -97,6 +97,9 @@ pub struct Session {
     dimmed: Vec<std::ops::Range<usize>>,
     /// The index of the item touched by the newest timeline update of this session.
     pub(crate) newest_item: Option<usize>,
+    /// Compactions whose status is still active (`in_progress` or unknown),
+    /// tracked in `O(1)` so the spinner deadline does not scan the timeline.
+    active_compactions: HashSet<CompactionId>,
     /// Per-session transcript view state (thoughts mode, detail, scroll, cache).
     pub(crate) transcript: TranscriptView,
     /// Whether the session had a turn end or a note while not visible.
@@ -232,6 +235,11 @@ impl Session {
         })
     }
 
+    /// Whether the session has a compaction that shows an active spinner.
+    pub fn has_active_compaction(&self) -> bool {
+        !self.active_compactions.is_empty()
+    }
+
     /// A child session. Its state is unknown until the agent reports one.
     pub(crate) fn child(id: SessionId, parent: SessionId) -> Self {
         let mut session = Session::empty(id, ReportedState::Unknown);
@@ -280,6 +288,7 @@ impl Session {
             turn_usage: None,
             dimmed: Vec::new(),
             newest_item: None,
+            active_compactions: HashSet::new(),
             transcript: TranscriptView::default(),
             unread: false,
             disconnected: false,
@@ -587,17 +596,29 @@ impl Session {
                 self.newest_item = Some(place);
             }
             SessionUpdate::Compaction(update) => {
+                let id = update.id.clone();
                 let (place, compaction) = self.compaction_mut(update.id);
                 update
                     .status
                     .apply_or(&mut compaction.status, CompactionStatus::InProgress);
                 update.summary.apply_list(&mut compaction.summary);
                 update.error.apply(&mut compaction.error);
+                let active = compaction.status.is_active();
+                if active {
+                    self.active_compactions.insert(id);
+                } else {
+                    self.active_compactions.remove(&id);
+                }
                 self.newest_item = Some(place);
             }
             SessionUpdate::CompactionSummaryChunk { id, block } => {
+                let key_id = id.clone();
                 let (place, compaction) = self.compaction_mut(id);
                 compaction.summary.push(block);
+                let active = compaction.status.is_active();
+                if active {
+                    self.active_compactions.insert(key_id);
+                }
                 self.newest_item = Some(place);
             }
             SessionUpdate::Notice(notice) => {

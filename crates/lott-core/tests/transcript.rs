@@ -6,8 +6,9 @@ use std::time::SystemTime;
 
 use lott_core::action;
 use lott_core::model::{
-    ContentBlock, Field, MessageKind, Note, NoteKind, PendingRequest, PromptId, ReportedState,
-    RequestKind, SessionEvent, SessionUpdate, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
+    Activity, CompactionStatus, CompactionUpdate, ContentBlock, Field, MessageKind, Note, NoteKind,
+    Notice, PendingRequest, PromptId, ReportedState, RequestKind, SessionEvent, SessionUpdate,
+    Severity, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
 };
 use lott_core::settings::{Detail, Thoughts};
 use lott_core::transcript::RowBg;
@@ -619,4 +620,249 @@ fn loading_session_hides_new_row_and_follows_end_when_loaded() {
     assert_eq!(at_end.last().unwrap(), "msg 300");
     assert!(at_end.iter().all(|row| !row.contains("new")));
     assert_eq!(RowBg::default(), RowBg::None);
+}
+
+// Scenario: transcript > Notices from the agent > Warning notice
+#[test]
+fn warning_notice_shows_bold_title_description_and_opens_no_dialog() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Warning,
+            title: "Rate limit near".into(),
+            description: Some("80% of the hour is used".into()),
+        }),
+    ));
+
+    let frame = state.transcript_frame(80, 20);
+    let rows: Vec<String> = frame.rows.iter().map(|r| r.plain_text()).collect();
+    assert_eq!(rows, ["! Rate limit near", "  80% of the hour is used"]);
+    assert!(
+        frame.rows[0]
+            .spans
+            .iter()
+            .any(|s| s.text == "Rate limit near" && s.style.bold),
+        "title must be bold: {:?}",
+        frame.rows[0].spans
+    );
+    assert!(state.views().dialog().is_none());
+}
+
+// Scenario: transcript > Notices from the agent > Unknown severity and Markdown marks
+#[test]
+fn notice_with_unknown_severity_shows_info_mark_and_plain_text_title() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Unknown("debug".into()),
+            title: "**x**".into(),
+            description: None,
+        }),
+    ));
+
+    assert_eq!(lines(&state, 80, 20), ["· **x**"]);
+}
+
+// Scenario: transcript > Notices from the agent > Error notice during a turn
+#[test]
+fn error_notice_during_a_running_turn_keeps_activity_running() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(running("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Error,
+            title: "Quota exceeded".into(),
+            description: None,
+        }),
+    ));
+
+    assert_eq!(state.visible().unwrap().activity(), Activity::Running);
+    assert!(state.views().dialog().is_none());
+    assert_eq!(lines(&state, 80, 20), ["✗ Quota exceeded"]);
+}
+
+// Scenario: transcript > Notices are not history > Session opened again
+#[test]
+fn reloading_a_session_without_notice_in_replay_removes_prior_notice() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Notice(Notice {
+            severity: Severity::Warning,
+            title: "Rate limit near".into(),
+            description: None,
+        }),
+    ));
+    assert_eq!(lines(&state, 80, 20), ["! Rate limit near"]);
+
+    // Agent restarts and loads `s1` again with a replay that has no notice.
+    state.update(opened("s1"));
+    state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
+    state.update(replayed("s1", agent_chunk(Some("m1"), "Hello")));
+    state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
+
+    let after = lines(&state, 80, 20);
+    assert_eq!(after, ["Hello"]);
+    assert!(after.iter().all(|row| !row.contains("Rate limit")));
+}
+
+// Scenario: transcript > Compaction items > Compaction table
+#[test]
+fn compaction_table_shows_expected_text_and_spinner_for_each_status() {
+    let cases: [(&str, CompactionStatus, Option<&str>, &str, bool); 6] = [
+        (
+            "c1",
+            CompactionStatus::InProgress,
+            None,
+            "Compacting context",
+            true,
+        ),
+        (
+            "c2",
+            CompactionStatus::Completed,
+            None,
+            "Context compacted",
+            false,
+        ),
+        (
+            "c3",
+            CompactionStatus::Failed,
+            Some("too large"),
+            "Compaction failed: too large",
+            false,
+        ),
+        (
+            "c4",
+            CompactionStatus::Failed,
+            None,
+            "Compaction failed",
+            false,
+        ),
+        (
+            "c5",
+            CompactionStatus::Cancelled,
+            None,
+            "Compaction cancelled",
+            false,
+        ),
+        (
+            "c6",
+            CompactionStatus::Unknown("archived".into()),
+            None,
+            "Compacting context",
+            true,
+        ),
+    ];
+
+    for (id, status, error, expected, has_spinner) in cases {
+        let mut state = State::default();
+        state.update(opened("s1"));
+        state.update(update(
+            "s1",
+            SessionUpdate::Compaction(CompactionUpdate {
+                id: id.into(),
+                status: Field::Value(status),
+                summary: Field::Keep,
+                error: error.map_or(Field::Keep, |e| Field::Value(e.into())),
+            }),
+        ));
+
+        let shown = lines(&state, 80, 20);
+        assert_eq!(shown.len(), 1, "case {id}: {shown:?}");
+        if has_spinner {
+            assert_eq!(shown[0], format!("⠋ {expected}"), "case {id}");
+            assert!(
+                state.deadline().is_some(),
+                "active compaction {id} should schedule spinner tick"
+            );
+        } else {
+            assert_eq!(shown[0], expected, "case {id}");
+            assert!(
+                state.deadline().is_none(),
+                "final compaction {id} should not schedule spinner tick"
+            );
+        }
+    }
+}
+
+// Scenario: transcript > Compaction items > Summary in chunks and then replaced
+#[test]
+fn compaction_summary_chunks_are_replaced_by_update_summary_and_fold_with_detail() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::CompactionSummaryChunk {
+            id: "c1".into(),
+            block: ContentBlock::Text("one".into()),
+        },
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::CompactionSummaryChunk {
+            id: "c1".into(),
+            block: ContentBlock::Text("two".into()),
+        },
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Value(vec![ContentBlock::Text("final".into())]),
+            error: Field::Keep,
+        }),
+    ));
+
+    // Compact detail folds the summary.
+    assert_eq!(
+        lines(&state, 80, 20),
+        ["Context compacted", "▸ Summary (1 line)"]
+    );
+
+    // Full detail opens the summary and shows `final`, not `one`.
+    state.update(key("ctrl+o"));
+    let open = lines(&state, 80, 20);
+    assert_eq!(open, ["Context compacted", "▾ Summary (1 line)", "final"]);
+    assert!(open.iter().all(|row| !row.contains("one")));
+}
+
+// Scenario: transcript > Compaction items > Earlier items stay
+#[test]
+fn completed_compaction_keeps_all_ten_earlier_items_and_appends_after_them() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    for i in 1..=10 {
+        state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind: NoteKind::Information,
+                text: format!("item {i}"),
+            }),
+        ));
+    }
+    state.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Keep,
+            error: Field::Keep,
+        }),
+    ));
+
+    assert_eq!(state.visible().unwrap().timeline.items().len(), 11);
+    let shown = lines(&state, 80, 20);
+    for i in 1..=10 {
+        assert_eq!(shown[i - 1], format!("· item {i}"));
+    }
+    assert_eq!(shown[10], "");
+    assert_eq!(shown[11], "Context compacted");
 }
