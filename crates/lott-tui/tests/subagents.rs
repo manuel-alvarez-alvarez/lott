@@ -285,3 +285,32 @@ fn the_dialog_of_a_child_request_has_the_subagent_line_first() {
     );
     assert!(screen.iter().any(|row| row.contains("1. Allow")));
 }
+
+// Requirement "Transcript actions in a child view": the viewer draws the items of the child. The spec has no scenario for it.
+#[test]
+fn the_viewer_in_a_child_view_draws_the_items_of_the_child() {
+    use lott_core::model::{ContentBlock, MessageKind};
+    let mut state = state_with(&[]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    for (id, text) in [("s1", "Parent text"), ("c1", "Child text")] {
+        update(
+            &mut state,
+            id,
+            SessionUpdate::MessageChunk {
+                kind: MessageKind::Agent,
+                id: None,
+                block: ContentBlock::Text(text.into()),
+            },
+        );
+    }
+    state.update(Event::Run(
+        lott_core::action::action("subagent.view").unwrap(),
+    ));
+    press(&mut state, "enter");
+
+    press(&mut state, "f3");
+
+    let screen = rows(&state, 60, 12).join("\n");
+    assert!(screen.contains("Child text"), "{screen}");
+    assert!(!screen.contains("Parent text"), "{screen}");
+}

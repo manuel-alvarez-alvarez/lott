@@ -1264,3 +1264,93 @@ fn alt_c_in_a_child_view_copies_the_last_agent_message_of_the_child() {
     let copy = state.take_copy().expect("a copy request");
     assert_eq!(copy.text, "Found 3 files");
 }
+
+fn viewer_status(state: &State) -> String {
+    state.viewer_frame(80, 20).expect("a viewer frame").status
+}
+
+// Requirement "Transcript actions in a child view": the search action. The spec has no scenario for it.
+#[test]
+fn the_search_of_the_viewer_in_a_child_view_runs_on_the_items_of_the_child() {
+    let mut state = compact();
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    agent_text(&mut state, "s1", "needle in the parent");
+    agent_text(&mut state, "c1", "A needle in the child");
+    open_child_view(&mut state);
+
+    press(&mut state, "f3");
+    press(&mut state, "/");
+    type_text(&mut state, "needle");
+    press(&mut state, "enter");
+
+    assert_eq!(state.viewer_cursor(), Some(0));
+    assert_eq!(
+        viewer_status(&state),
+        "Transcript · item 1 of 1 · /needle 1/1"
+    );
+}
+
+// Requirement "Transcript actions in a child view": the detail action. The spec has no scenario for it.
+#[test]
+fn the_detail_toggle_in_a_child_view_changes_the_detail_of_the_child_only() {
+    let mut state = compact();
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    for session in ["s1", "c1"] {
+        state.update(update_of(
+            session,
+            SessionUpdate::MessageChunk {
+                kind: MessageKind::Thought,
+                id: None,
+                block: ContentBlock::Text("first line\nhidden second line".into()),
+            },
+        ));
+    }
+    open_child_view(&mut state);
+    assert!(!lines(&state).join("\n").contains("hidden second line"));
+
+    run(&mut state, "transcript.detail_toggle");
+
+    assert_eq!(state.footer_message(), Some("Full detail"));
+    assert!(lines(&state).join("\n").contains("hidden second line"));
+    press(&mut state, "esc");
+    assert!(!lines(&state).join("\n").contains("hidden second line"));
+}
+
+// Requirement "Transcript actions in a child view": the scroll action. The spec has no scenario for it.
+#[test]
+fn the_scroll_actions_in_a_child_view_scroll_the_child_only() {
+    let mut state = compact();
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    let long: Vec<String> = (0..200).map(|n| format!("line {n}")).collect();
+    agent_text(&mut state, "c1", &long.join("\n\n"));
+    agent_text(&mut state, "s1", &long.join("\n\n"));
+    open_child_view(&mut state);
+    let before = trimmed(&state);
+
+    run(&mut state, "transcript.top");
+
+    assert_ne!(trimmed(&state), before);
+    assert_eq!(trimmed(&state)[0], "line 0");
+    run(&mut state, "transcript.bottom");
+    assert_eq!(trimmed(&state), before);
+    // The parent did not scroll: after the child view closes it still follows its end.
+    press(&mut state, "esc");
+    assert_eq!(trimmed(&state), before);
+}
+
+// Requirement "Transcript actions in a child view": the export action. The spec has no scenario for it.
+#[test]
+fn the_export_in_a_child_view_writes_the_timeline_of_the_child() {
+    let mut state = compact();
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    agent_text(&mut state, "s1", "Parent text");
+    agent_text(&mut state, "c1", "Child text");
+    open_child_view(&mut state);
+
+    run(&mut state, "transcript.export");
+
+    let request = state.take_export_request().expect("an export request");
+    assert_eq!(request.session_id, "c1");
+    assert!(request.text.contains("Child text"), "{}", request.text);
+    assert!(!request.text.contains("Parent text"), "{}", request.text);
+}
