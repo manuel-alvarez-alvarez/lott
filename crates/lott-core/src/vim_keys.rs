@@ -34,6 +34,11 @@ impl State {
             return false;
         }
         if self.composer().vim_mode() == VimMode::Insert {
+            // An open popup takes each key first. Its `Esc` keeps insert mode.
+            if self.input_context() == Context::Popup {
+                self.composer_mut().vim_open_stay();
+                return false;
+            }
             if key == Key::plain(KeyCode::Esc) {
                 self.quit_armed = None;
                 self.edit_composer(|draft, _| draft.vim_escape());
