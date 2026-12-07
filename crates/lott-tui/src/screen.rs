@@ -28,7 +28,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::footer;
 use crate::layout::{LiveArea, Regions};
-use crate::transcript::{draw_transcript, styled_lines};
+use crate::transcript::{draw_transcript, selection_style, styled_lines};
 
 /// The version of `lott`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -112,6 +112,8 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
         } else if overlay == Overlay::PlanView {
             // The plan view takes the whole area, so that a small screen shows more rows.
             draw_plan_view(state, area, frame);
+        } else if overlay == Overlay::Review {
+            draw_review(state, area, frame);
         } else if overlay == Overlay::SessionList {
             draw_session_list(state, area, wall, frame);
         } else {
@@ -903,6 +905,44 @@ fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
     frame.render_widget(Text::from(lines), area);
 }
 
+/// Draw the diff review: the header, the file list and the diff of the
+/// selected file, with the selected file reversed.
+fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let view = state.review_view(area.width, area.height);
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let mut lines: Vec<Line> = vec![
+        Line::from(truncate_to_width_ellipsis(&view.header, width, options)).bold(),
+        Line::from(truncate_to_width_ellipsis(view.help, width, options)).dim(),
+    ];
+    if let Some(message) = view.message {
+        lines.push(Line::from(message));
+        frame.render_widget(Text::from(lines), area);
+        return;
+    }
+    for file in &view.files {
+        let line = Line::from(file.text.clone());
+        lines.push(if file.selected {
+            line.style(selection_style(state.settings()))
+        } else {
+            line
+        });
+    }
+    let files = view.files.len();
+    lines.extend(styled_lines(state, view.rows));
+    frame.render_widget(Text::from(lines), area);
+    if let Some((row, column)) = view.input_cursor {
+        let y = area.y + u16::try_from(2 + files + row).unwrap_or(u16::MAX);
+        let x = area.x + u16::try_from(column).unwrap_or(u16::MAX);
+        if y < area.bottom() && x < area.right() {
+            frame.set_cursor_position(Position::new(x, y));
+        }
+    }
+}
+
 /// Draw the session list overlay across the full overlay width: header on row 0,
 /// optional filter row when active, then live, stored and status rows.
 fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) {
@@ -965,6 +1005,7 @@ fn overlay_title(state: &State, overlay: Overlay) -> String {
         Overlay::ValuePicker => "Options".to_owned(),
         Overlay::Queue => "Queue".to_owned(),
         Overlay::PlanView => "Plan".to_owned(),
+        Overlay::Review => "Review".to_owned(),
         Overlay::Login => format!("Log in to {}", state.agent_name()),
     }
 }

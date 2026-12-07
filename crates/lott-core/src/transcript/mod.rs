@@ -2,7 +2,7 @@
 //! thoughts, notes, follow, scroll and resize anchoring.
 
 mod blocks;
-mod diff;
+pub(crate) mod diff;
 pub(crate) mod markdown;
 pub(crate) mod style;
 mod syntax;

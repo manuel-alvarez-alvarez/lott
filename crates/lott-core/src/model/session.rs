@@ -111,6 +111,8 @@ pub struct Session {
     pub disconnected: bool,
     /// Whether the agent answered a request of this session with `-32002`.
     pub lost: bool,
+    /// The comments and the last selection of the diff review.
+    pub(crate) review: crate::review::ReviewMemory,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -286,6 +288,7 @@ impl Session {
             deferred_turn_end: None,
             draft: Draft::default(),
             shell_chips: Vec::new(),
+            review: crate::review::ReviewMemory::default(),
             suggestions: Vec::new(),
             background: None,
             setup: Setup::Ready,

@@ -24,7 +24,7 @@ const CONTEXT: usize = 3;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Line<'a> {
     Context { number: usize, text: &'a str },
-    Removed { text: &'a str },
+    Removed { number: usize, text: &'a str },
     Added { number: usize, text: &'a str },
 }
 
@@ -66,6 +66,7 @@ fn line_diff<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<Line<'a>> {
             } => {
                 for offset in 0..old_len {
                     lines.push(Line::Removed {
+                        number: old_index + offset + 1,
                         text: old[old_index + offset],
                     });
                 }
@@ -88,6 +89,7 @@ fn line_diff<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<Line<'a>> {
             } => {
                 for offset in 0..old_len {
                     lines.push(Line::Removed {
+                        number: old_index + offset + 1,
                         text: old[old_index + offset],
                     });
                 }
@@ -336,11 +338,12 @@ fn mark_words(
     out
 }
 
-fn number_width(lines: &[Line<'_>]) -> usize {
+fn number_width(lines: &[Line<'_>], old_numbers: bool) -> usize {
     lines
         .iter()
         .filter_map(|line| match line {
             Line::Context { number, .. } | Line::Added { number, .. } => Some(*number),
+            Line::Removed { number, .. } if old_numbers => Some(*number),
             Line::Removed { .. } => None,
         })
         .max()
@@ -353,8 +356,23 @@ fn line_rows(
     language: Option<Language>,
     style: DiffStyle<'_>,
 ) -> Vec<Vec<TranscriptRow>> {
+    indexed_rows(lines, language, style, false)
+        .into_iter()
+        .map(|(_, rows)| rows)
+        .collect()
+}
+
+/// The rows of [`line_rows`], each with the index of its line in `lines`. A
+/// gap row between two hunks has no index. With `old_numbers`, a removed line
+/// shows its line number in the old text.
+fn indexed_rows(
+    lines: &[Line<'_>],
+    language: Option<Language>,
+    style: DiffStyle<'_>,
+    old_numbers: bool,
+) -> Vec<(Option<usize>, Vec<TranscriptRow>)> {
     let options = style.options;
-    let width = number_width(lines);
+    let width = number_width(lines, old_numbers);
     let pairs = word_pairs(lines);
     let mut rows = Vec::new();
     let mut last_shown: Option<usize> = None;
@@ -367,11 +385,14 @@ fn line_rows(
             && last + 1 != index
         {
             let gap = if options.ascii { "..." } else { "⋮" };
-            rows.push(row(
-                vec![TranscriptSpan::new(gap, SpanStyle::dim())],
-                RowBg::None,
-                options,
-                style.dim,
+            rows.push((
+                None,
+                row(
+                    vec![TranscriptSpan::new(gap, SpanStyle::dim())],
+                    RowBg::None,
+                    options,
+                    style.dim,
+                ),
             ));
         }
         last_shown = Some(index);
@@ -385,8 +406,8 @@ fn line_rows(
                 RowBg::None,
                 WordBg::None,
             ),
-            Line::Removed { text } => (
-                None,
+            Line::Removed { number, text } => (
+                old_numbers.then_some(*number),
                 '-',
                 *text,
                 SpanRole::DiffRemoved,
@@ -420,7 +441,7 @@ fn line_rows(
             TranscriptSpan::new(sign.to_string(), SpanStyle::role(role)),
         ];
         spans.extend(body);
-        rows.push(row(spans, bg, options, style.dim));
+        rows.push((Some(index), row(spans, bg, options, style.dim)));
     }
     rows
 }
@@ -442,7 +463,7 @@ fn word_pairs(lines: &[Line<'_>]) -> std::collections::HashMap<usize, Vec<(usize
         let added = index - added_start;
         if removed > 0 && removed == added {
             for offset in 0..removed {
-                if let (Line::Removed { text: old }, Line::Added { text: new, .. }) =
+                if let (Line::Removed { text: old, .. }, Line::Added { text: new, .. }) =
                     (&lines[removed_start + offset], &lines[added_start + offset])
                 {
                     let (old_marks, new_marks) = word_marks(old, new);
@@ -635,4 +656,279 @@ pub(crate) fn render_patch(diff: &PatchDiff, style: DiffStyle<'_>) -> DiffRows {
         }
     }
     DiffRows { header, body }
+}
+
+/// The side of a diff that a line belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The base text: a removed line.
+    Base,
+    /// The current text: an added line or a context line.
+    Current,
+}
+
+/// A line that the review cursor can reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Anchor {
+    pub side: Side,
+    pub number: usize,
+    pub text: String,
+    /// The line is an added line or a removed line.
+    pub changed: bool,
+}
+
+/// One logical line of a diff of the review: its rows, and its anchor when
+/// the cursor can reach it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewLine {
+    pub rows: Vec<TranscriptRow>,
+    pub anchor: Option<Anchor>,
+    /// The hunk of the line, counted from 0.
+    pub hunk: usize,
+}
+
+fn clean_anchor_text(text: &str, options: RenderOptions) -> String {
+    clean_single_line_with(text, TextPlace::Diff, options.display())
+}
+
+/// The lines of the diff from a base text to a current text, for the review.
+/// `None` for the base text: the file did not exist.
+pub(crate) fn review_text_diff(
+    base: Option<&str>,
+    current: &str,
+    path: &Path,
+    style: DiffStyle<'_>,
+) -> Vec<ReviewLine> {
+    let options = style.options;
+    let total = base.map_or(0, str::len) + current.len();
+    if total > DIFF_LIMIT {
+        return vec![ReviewLine {
+            rows: row(
+                vec![TranscriptSpan::new(
+                    format!(
+                        "Diff too large to show ({})",
+                        format_binary_size(total as u64)
+                    ),
+                    SpanStyle::dim(),
+                )],
+                RowBg::None,
+                options,
+                style.dim,
+            ),
+            anchor: None,
+            hunk: 0,
+        }];
+    }
+    let language = options
+        .syntax_highlight
+        .then(|| Language::from_uri_or_path(&path.to_string_lossy()))
+        .flatten();
+    let new = split_lines(current);
+    let old = base.map(split_lines).unwrap_or_default();
+    let lines = if base.is_none() {
+        new.iter()
+            .enumerate()
+            .map(|(at, text)| Line::Added {
+                number: at + 1,
+                text,
+            })
+            .collect()
+    } else {
+        line_diff(&old, &new)
+    };
+    let mut hunk = 0;
+    let mut out: Vec<ReviewLine> = Vec::new();
+    for (index, rows) in indexed_rows(&lines, language, style, true) {
+        let Some(index) = index else {
+            // A gap starts the next hunk.
+            if !out.is_empty() {
+                hunk += 1;
+            }
+            out.push(ReviewLine {
+                rows,
+                anchor: None,
+                hunk,
+            });
+            continue;
+        };
+        let anchor = match &lines[index] {
+            Line::Context { number, text } => Anchor {
+                side: Side::Current,
+                number: *number,
+                text: clean_anchor_text(text, options),
+                changed: false,
+            },
+            Line::Added { number, text } => Anchor {
+                side: Side::Current,
+                number: *number,
+                text: clean_anchor_text(text, options),
+                changed: true,
+            },
+            Line::Removed { number, text } => Anchor {
+                side: Side::Base,
+                number: *number,
+                text: clean_anchor_text(text, options),
+                changed: true,
+            },
+        };
+        out.push(ReviewLine {
+            rows,
+            anchor: Some(anchor),
+            hunk,
+        });
+    }
+    out
+}
+
+/// A section of a patch: its lines and the paths that its `diff --git` line
+/// names.
+type Section<'a> = (Option<(String, String)>, Vec<&'a str>);
+
+fn patch_sections(text: &str) -> Vec<Section<'_>> {
+    let mut sections: Vec<Section<'_>> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let names = rest
+                .split_once(" b/")
+                .map(|(a, b)| (a.strip_prefix("a/").unwrap_or(a).to_owned(), b.to_owned()));
+            sections.push((names, vec![line]));
+        } else if let Some(last) = sections.last_mut() {
+            last.1.push(line);
+        } else {
+            sections.push((None, vec![line]));
+        }
+    }
+    sections
+}
+
+/// The lines of a `git_patch` text that belong to the file at `paths`. A patch
+/// with no `diff --git` line is shown whole.
+pub(crate) fn patch_text_lines<'a>(text: &'a str, paths: &[&Path]) -> Vec<&'a str> {
+    patch_lines_for(text, paths)
+}
+
+fn patch_lines_for<'a>(text: &'a str, paths: &[&Path]) -> Vec<&'a str> {
+    let sections = patch_sections(text);
+    if sections.iter().all(|(names, _)| names.is_none()) {
+        return sections.into_iter().flat_map(|(_, lines)| lines).collect();
+    }
+    sections
+        .into_iter()
+        .filter(|(names, _)| {
+            names.as_ref().is_some_and(|(a, b)| {
+                paths
+                    .iter()
+                    .any(|path| path.ends_with(b.as_str()) || path.ends_with(a.as_str()))
+            })
+        })
+        .flat_map(|(_, lines)| lines)
+        .collect()
+}
+
+/// The numbers of a hunk header `@@ -a,b +c,d @@`: the first old line and the
+/// first new line.
+fn hunk_start(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (old, rest) = rest.split_once(' ')?;
+    let new = rest.strip_prefix('+')?.split(' ').next()?;
+    let first = |part: &str| part.split(',').next()?.parse::<usize>().ok();
+    Some((first(old)?, first(new)?))
+}
+
+/// The lines of the text of a `git_patch` for the review. `paths` are the paths
+/// of the change, which pick its section.
+pub(crate) fn review_patch(text: &str, paths: &[&Path], style: DiffStyle<'_>) -> Vec<ReviewLine> {
+    let options = style.options;
+    let mut out = Vec::new();
+    let mut hunk = 0;
+    let mut in_hunk = false;
+    let mut old = 0;
+    let mut new = 0;
+    for line in patch_lines_for(text, paths) {
+        let clean = clean_single_line_with(line, TextPlace::Diff, options.display());
+        let header = ["diff ", "index ", "--- ", "+++ ", "@@"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix));
+        if line.starts_with("diff ") {
+            in_hunk = false;
+        }
+        if line.starts_with("@@") {
+            if in_hunk || out.iter().any(|l: &ReviewLine| l.anchor.is_some()) {
+                hunk += 1;
+            }
+            in_hunk = true;
+            let (o, n) = hunk_start(line).unwrap_or((1, 1));
+            old = o;
+            new = n;
+        }
+        let dim = !in_hunk || header || line.starts_with('\\');
+        let (role, bg, side) = if dim {
+            (SpanRole::DiffContext, RowBg::None, None)
+        } else if line.starts_with('+') {
+            (SpanRole::DiffAdded, RowBg::DiffAdded, Some(Side::Current))
+        } else if line.starts_with('-') {
+            (SpanRole::DiffRemoved, RowBg::DiffRemoved, Some(Side::Base))
+        } else {
+            (SpanRole::DiffContext, RowBg::None, Some(Side::Current))
+        };
+        let text_style = if dim {
+            SpanStyle::role(role).with_dim()
+        } else {
+            SpanStyle::role(role)
+        };
+        let rows = row(
+            vec![TranscriptSpan::new(clean, text_style)],
+            bg,
+            options,
+            style.dim,
+        );
+        let anchor = side.map(|side| {
+            let body: String = line.chars().skip(1).collect();
+            let number = match side {
+                Side::Base => {
+                    old += 1;
+                    old - 1
+                }
+                Side::Current => {
+                    let number = new;
+                    new += 1;
+                    if !line.starts_with('+') {
+                        old += 1;
+                    }
+                    number
+                }
+            };
+            Anchor {
+                side,
+                number,
+                text: clean_anchor_text(&body, options),
+                changed: !line.starts_with(' ') && !line.is_empty(),
+            }
+        });
+        out.push(ReviewLine { rows, anchor, hunk });
+    }
+    out
+}
+
+/// The counts of added and removed lines of a base text and a current text.
+pub(crate) fn text_counts(base: Option<&str>, current: &str) -> Option<(usize, usize)> {
+    let total = base.map_or(0, str::len) + current.len();
+    if total > DIFF_LIMIT {
+        return None;
+    }
+    let new = split_lines(current);
+    let Some(base) = base else {
+        return Some((new.len(), 0));
+    };
+    let old = split_lines(base);
+    let lines = line_diff(&old, &new);
+    let added = lines
+        .iter()
+        .filter(|line| matches!(line, Line::Added { .. }))
+        .count();
+    let removed = lines
+        .iter()
+        .filter(|line| matches!(line, Line::Removed { .. }))
+        .count();
+    Some((added, removed))
 }

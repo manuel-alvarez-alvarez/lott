@@ -17,6 +17,7 @@ mod key;
 mod keymap;
 pub mod model;
 pub mod plans;
+pub mod review;
 pub mod safety;
 pub mod session_index;
 pub mod session_list;
@@ -251,6 +252,7 @@ pub struct State {
     status_scroll: usize,
     /// The cursor and the scroll of the plan view.
     plan_view: plans::PlanViewState,
+    review: review::ReviewState,
     /// The columns and rows that the last draw gave to the status lines.
     status_area: std::cell::Cell<(u16, u16)>,
     handshake: Option<HandshakeInfo>,
@@ -588,6 +590,7 @@ impl State {
     pub fn update_at(&mut self, event: Event, now: Instant) {
         self.update_event(event, now);
         self.sync_plan_view();
+        self.sync_review();
     }
 
     fn update_event(&mut self, event: Event, now: Instant) {
@@ -608,6 +611,7 @@ impl State {
             Event::Key(key) if self.install_running() && key == Key::plain(KeyCode::Esc) => {
                 self.cancel_install();
             }
+            Event::Key(key) if self.review_input_open() => self.review_input_key(key, now),
             Event::Key(key) if self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) if self.mention_open() => {
@@ -735,6 +739,9 @@ impl State {
                     }
                 }
             },
+            Event::Paste(text) if self.review_input_open() => {
+                self.review_input_paste(&text, now);
+            }
             Event::Paste(text) => {
                 if self.focus() == Focus::Dialog(Dialog::Rename) {
                     self.rename_insert(&text);
@@ -1391,6 +1398,10 @@ impl State {
         match action.id {
             "agent.login" if !matches!(self.connection, Connection::Connected { .. }) => {
                 Some("The agent is not connected")
+            }
+            "diff.review" if self.visible().is_none() => Some(NO_SESSION),
+            "review.comment" | "review.submit" if self.in_child_view() => {
+                Some(review::NOT_FOR_SUBAGENT)
             }
             "agent.logout" if !self.abilities.logout => Some("The agent cannot log out"),
             "agent.logout" if !matches!(self.connection, Connection::Connected { .. }) => {
@@ -2337,6 +2348,8 @@ impl State {
             }
             "plan.toggle" => self.toggle_plan(),
             "plan.view" => self.open_plan_view(),
+            "diff.review" => self.open_review(),
+            id if self.focus() == Focus::Overlay(Overlay::Review) => self.run_review(id),
             "transcript.thoughts_toggle" => self.toggle_thoughts(),
             "transcript.detail_toggle" => self.toggle_detail(),
             // The login command dialog scrolls its own text with these keys.

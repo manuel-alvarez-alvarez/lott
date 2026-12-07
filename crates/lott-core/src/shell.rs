@@ -50,6 +50,8 @@ pub enum Overlay {
     PlanView,
     /// The login view of `authentication`.
     Login,
+    /// The diff review of `diff-review`.
+    Review,
 }
 
 impl Overlay {
@@ -57,6 +59,7 @@ impl Overlay {
     pub fn context(self) -> Context {
         match self {
             Overlay::SessionList => Context::Sessions,
+            Overlay::Review => Context::Review,
             Overlay::TranscriptViewer
             | Overlay::ProtocolLog
             | Overlay::Status
