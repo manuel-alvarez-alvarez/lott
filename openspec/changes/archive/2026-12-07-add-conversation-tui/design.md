@@ -2,8 +2,8 @@
 
 `lott` starts one agent, does the ACP v1 handshake and shows the agent name.
 This change specifies the full terminal UI on top of that skeleton.
-The user made the product choices in the decisions [0007](../../../docs/decisions/0007-acp-v1-default-v2-opt-in.md), [0008](../../../docs/decisions/0008-shape-of-the-tui.md) and [0009](../../../docs/decisions/0009-scope-of-the-first-tui.md).
-The evidence is in the [survey](../../../docs/research/tui-survey.md).
+The user made the product choices in the decisions [0007](../../../../docs/decisions/0007-acp-v1-default-v2-opt-in.md), [0008](../../../../docs/decisions/0008-shape-of-the-tui.md) and [0009](../../../../docs/decisions/0009-scope-of-the-first-tui.md).
+The evidence is in the [survey](../../../../docs/research/tui-survey.md).
 
 The delta specs are the claims. This page gives the terms, the model and the reasons that the specs share.
 When this page and a delta spec disagree, the delta spec is correct, and this page needs a repair.
@@ -48,7 +48,7 @@ The proposal lists the parts that are out of scope.
 
 ## Architecture
 
-The layer rules of [ARCHITECTURE.md](../../../ARCHITECTURE.md) stay. The code tasks keep that page correct.
+The layer rules of [ARCHITECTURE.md](../../../../ARCHITECTURE.md) stay. The code tasks keep that page correct.
 
 | Crate | New role |
 | --- | --- |
@@ -311,7 +311,7 @@ In v2, the `messageId` of the response joins the prompt with the user message of
 
 ## Tests
 
-Each scenario gets one test. The test cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each scenario gets one test. The test cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 
 | Kind of claim | Test |
 | --- | --- |

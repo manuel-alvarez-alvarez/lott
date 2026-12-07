@@ -6,8 +6,11 @@ Its goal is to talk to coding agents through the [Agent Client Protocol](https:/
 ## Status
 
 `lott` is in early development. No release exists.
-`lott` starts one agent, does the ACP v1 handshake and shows the agent name.
-It quits when you press `Ctrl+C` two times within 2 seconds. It does not open a session yet.
+`lott` is a conversation TUI. It starts an agent, and you talk to it in a session.
+It speaks ACP v1 by default. ACP v2 is an option.
+It has a transcript, a composer, permission dialogs, diffs, plans, subagents, shell commands, a command palette, themes, a vim mode and a screen reader mode.
+You can pick an agent by name from a registry.
+The specs in [openspec/specs/](openspec/specs/) state each behavior.
 
 Start `lott` with the agent command after `--`:
 

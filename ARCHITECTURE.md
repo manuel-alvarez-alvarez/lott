@@ -51,7 +51,7 @@ The port holds no protocol type.
 
 - `process` starts, watches and stops the agent process. It does not depend on the protocol version.
 - `v1` holds each type and rule of ACP v1, behind the `Protocol` trait of `process`.
-  It reads each message as JSON and takes the known parts, as decision D2 of the [design](openspec/changes/add-conversation-tui/design.md#d2-tolerant-decoding) tells.
+  It reads each message as JSON and takes the known parts, as decision D2 of the [design](openspec/changes/archive/2026-12-07-add-conversation-tui/design.md#d2-tolerant-decoding) tells.
   It takes the JSON-RPC error codes from the official ACP Rust SDK.
 - `v2` holds each type and rule of ACP v2, behind the same trait.
   It reuses the readers and writers of `v1` for the values that the two versions share.
@@ -72,7 +72,7 @@ The view does not change the state.
 A new input becomes a new event.
 
 `lott-core` holds the state and the events. `lott-tui` holds the view and the terminal loop.
-The screen reader mode is a second front end in `lott-tui`, as decision D21 of the [design](openspec/changes/add-conversation-tui/design.md#d21-screen-reader-mode-is-a-second-front-end) tells.
+The screen reader mode is a second front end in `lott-tui`, as decision D21 of the [design](openspec/changes/archive/2026-12-07-add-conversation-tui/design.md#d21-screen-reader-mode-is-a-second-front-end) tells.
 It reads the same state and prints lines in order on the primary screen. Its printer keeps only the memory of the lines that it printed.
 The keys, the signals and the agent each have a thread that sends events to the loop.
 When a timed part of the state ends, the loop sends a tick event.

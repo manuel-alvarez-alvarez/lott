@@ -78,7 +78,7 @@ This change specifies that terminal UI, so that the code tasks can build it.
 
 ## Impact
 
-- The decisions [0007](../../../docs/decisions/0007-acp-v1-default-v2-opt-in.md), [0008](../../../docs/decisions/0008-shape-of-the-tui.md) and [0009](../../../docs/decisions/0009-scope-of-the-first-tui.md) record the choices of the user. Decision 0007 replaces decision 0002.
+- The decisions [0007](../../../../docs/decisions/0007-acp-v1-default-v2-opt-in.md), [0008](../../../../docs/decisions/0008-shape-of-the-tui.md) and [0009](../../../../docs/decisions/0009-scope-of-the-first-tui.md) record the choices of the user. Decision 0007 replaces decision 0002.
 - [design.md](design.md) gives the terms, the model and the reasons that the delta specs share.
 - [tasks.md](tasks.md) cuts the work into code tasks. The last code task archives this change.
 - The tests of the two accepted capabilities change with the modified requirements.
