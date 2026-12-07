@@ -236,6 +236,28 @@ impl Script {
         })
     }
 
+    /// Read one `session/list` request, save it when given, and answer it with
+    /// `sessions` and optional `next_cursor`.
+    #[must_use]
+    pub fn list_sessions(
+        self,
+        sessions: Value,
+        next_cursor: Option<&str>,
+        save: Option<PathBuf>,
+    ) -> Self {
+        let mut result = json!({ "sessions": sessions });
+        if let Some(cursor) = next_cursor {
+            result["nextCursor"] = json!(cursor);
+        }
+        self.read_and_respond(save, result)
+    }
+
+    /// Read one `session/list` request, save it when given, and answer it with an error.
+    #[must_use]
+    pub fn list_sessions_error(self, code: i64, message: &str, save: Option<PathBuf>) -> Self {
+        self.read_and_respond_error(save, code, message)
+    }
+
     /// Write the script to `path`.
     ///
     /// # Panics
@@ -380,6 +402,40 @@ pub fn permission_request(
         "session/request_permission",
         json!({ "sessionId": session, "toolCall": tool_call, "options": options }),
     )
+}
+
+/// An `agent_message_chunk` notification for `session`, as one line.
+pub fn agent_message_chunk(session: &str, text: &str) -> String {
+    session_update(
+        session,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text },
+        }),
+    )
+}
+
+/// A `session_info_update` notification for `session`, as one line.
+/// `Some(Some(v))` sets the field, `Some(None)` sets it to `null`, `None` omits it.
+pub fn session_info_update(
+    session: &str,
+    title: Option<Option<&str>>,
+    updated_at: Option<Option<&str>>,
+) -> String {
+    let mut update = json!({ "sessionUpdate": "session_info_update" });
+    if let Some(title) = title {
+        update["title"] = match title {
+            Some(text) => json!(text),
+            None => Value::Null,
+        };
+    }
+    if let Some(updated_at) = updated_at {
+        update["updatedAt"] = match updated_at {
+            Some(text) => json!(text),
+            None => Value::Null,
+        };
+    }
+    session_update(session, update)
 }
 
 /// Run the script that [`SCRIPT_VARIABLE`] names.

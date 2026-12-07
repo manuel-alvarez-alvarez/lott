@@ -17,6 +17,7 @@ mod keymap;
 pub mod model;
 pub mod plans;
 pub mod safety;
+pub mod session_list;
 pub mod settings;
 pub mod shell;
 mod start;
@@ -52,13 +53,15 @@ pub use diagnostics::{CopyRequest, ProtocolLog, WireItem, WireTap};
 pub use editor::{EditorOutcome, HostPort};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Keymap};
-pub use model::FormValue;
 use model::{
     Activity, ContentBlock, DeferredTurnEnd, LocalId, NoteKind, PendingRequest, PromptContent,
     PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
     Sessions, Setup, StateReport, StopReason,
 };
 pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
+pub use model::{FormValue, SessionMark};
+use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
+pub use session_list::{SessionListRow, SessionListView, SessionScope};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
@@ -179,6 +182,8 @@ pub struct State {
     draft: Draft,
     /// The directory where `lott` started. Each new session has it.
     directory: PathBuf,
+    /// The home directory of the user, for shortening paths to `~`.
+    home: Option<PathBuf>,
     /// The commands for the agent that the loop has not taken.
     commands: Vec<ModelCommand>,
     /// The error text of the last setup failure with no live session.
@@ -210,7 +215,7 @@ pub struct State {
     login_needed: bool,
     error: Option<String>,
     message: Option<String>,
-    stored_sessions: Vec<StoredSession>,
+    session_list: SessionListState,
     /// The time of the event that the state applies now.
     now: Option<Instant>,
     history: History,
@@ -594,6 +599,11 @@ impl State {
                             self.queue_overlay.filter.push(text);
                             self.queue_overlay.selected = 0;
                         }
+                        Focus::Overlay(Overlay::SessionList) => {
+                            self.session_list.filter.push(text);
+                            self.session_list.selected = 0;
+                            self.maybe_load_next_session_page();
+                        }
                         _ => {}
                     }
                 }
@@ -623,6 +633,11 @@ impl State {
                             Focus::Overlay(Overlay::Queue) => {
                                 self.queue_overlay.filter.pop();
                                 self.queue_overlay.selected = 0;
+                            }
+                            Focus::Overlay(Overlay::SessionList) => {
+                                self.session_list.filter.pop();
+                                self.session_list.selected = 0;
+                                self.maybe_load_next_session_page();
                             }
                             _ => {}
                         }
@@ -830,7 +845,22 @@ impl State {
                 self.say(text.clone());
                 self.message = Some(text);
             }
-            AgentEvent::SessionList { sessions, .. } => self.stored_sessions = sessions,
+            AgentEvent::SessionList {
+                sessions,
+                next_cursor,
+            } => {
+                self.session_list.append_page(sessions, next_cursor);
+                self.maybe_load_next_session_page();
+            }
+            AgentEvent::SessionListFailed(text) => {
+                let cursor = self.session_list.loading.take().flatten();
+                let clean = safe_text(&text);
+                self.error = Some(clean.clone());
+                self.session_list.error = Some(ListError {
+                    cursor,
+                    text: clean,
+                });
+            }
             AgentEvent::LogEntry(entry) => {
                 let ascii = self.settings.ui.ascii;
                 self.protocol_log.push_entry(*entry, ascii);
@@ -840,6 +870,7 @@ impl State {
             AgentEvent::Failed(failure) => {
                 self.pending_options.clear();
                 self.pending_defaults.clear();
+                self.session_list.loading = None;
                 self.note_failure(&failure.kind);
                 self.sessions.disconnect_all();
                 self.connection.update(AgentEvent::Failed(failure));
@@ -852,6 +883,56 @@ impl State {
                     self.start_session();
                 }
             }
+        }
+    }
+
+    /// Run `session.new`: enforce the live session limit, close the session
+    /// list if open, and start a new session.
+    fn new_session_action(&mut self) {
+        if let Some(message) = self.live_limit_message() {
+            self.say(message);
+            return;
+        }
+        if self.views.overlay() == Some(Overlay::SessionList) {
+            self.close_overlay();
+        }
+        self.start_session();
+    }
+
+    fn live_limit_message(&self) -> Option<String> {
+        let limit = usize::try_from(self.settings.sessions.max_live).unwrap_or(usize::MAX);
+        if self.sessions.live().count() >= limit {
+            let noun = if limit == 1 {
+                "live session"
+            } else {
+                "live sessions"
+            };
+            Some(format!("Close a session first ({limit} {noun})"))
+        } else {
+            None
+        }
+    }
+
+    fn switch_session_next(&mut self) {
+        if self.sessions.select_next() {
+            self.child_view = None;
+            self.mention.active = None;
+        }
+    }
+
+    fn switch_session_previous(&mut self) {
+        if self.sessions.select_previous() {
+            self.child_view = None;
+            self.mention.active = None;
+        }
+    }
+
+    fn switch_session_next_waiting(&mut self) {
+        if self.sessions.select_next_waiting() {
+            self.child_view = None;
+            self.mention.active = None;
+        } else {
+            self.say("No session waits for you".to_owned());
         }
     }
 
@@ -897,6 +978,11 @@ impl State {
     /// The directory where `lott` started. Each new session has it.
     pub fn set_directory(&mut self, directory: PathBuf) {
         self.directory = directory;
+    }
+
+    /// The home directory of the user, shown as `~` in the session list.
+    pub fn set_home(&mut self, home: Option<PathBuf>) {
+        self.home = home;
     }
 
     /// Take the commands for the agent. The loop sends them in order.
@@ -968,8 +1054,14 @@ impl State {
 
     /// The reason that `action` is not available now.
     fn unavailable(&self, action: &Action) -> Option<&'static str> {
+        let disconnected = !matches!(self.connection, Connection::Connected { .. });
         match action.id {
             "prompt.paste_image" if self.composer().shell_mode() => Some(NO_IMAGES_IN_SHELL),
+            "session.new" | "session.fork" | "session.rename" | "session.delete"
+                if disconnected =>
+            {
+                Some("The agent is not connected")
+            }
             "session.fork" if !self.abilities.fork_session => {
                 Some("The agent cannot fork a session")
             }
@@ -1877,8 +1969,11 @@ impl State {
                 self.quit_armed = armed;
                 self.suspend = true;
             }
-            "session.new" => self.start_session(),
-            "session.list" => self.views.open_overlay(Overlay::SessionList),
+            "session.new" => self.new_session_action(),
+            "session.next" => self.switch_session_next(),
+            "session.previous" => self.switch_session_previous(),
+            "session.next_waiting" => self.switch_session_next_waiting(),
+            "session.list" => self.open_session_list(),
             "transcript.view" => self.views.open_overlay(Overlay::TranscriptViewer),
             "plan.toggle" => self.toggle_plan(),
             "plan.view" => self.open_plan_view(),
@@ -1942,8 +2037,8 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::ProtocolLog) => {
                 self.run_protocol_log(id);
             }
-            "list.cancel" if matches!(self.focus(), Focus::Overlay(Overlay::SessionList)) => {
-                self.close_overlay();
+            id if self.focus() == Focus::Overlay(Overlay::SessionList) => {
+                self.run_session_list(id);
             }
             id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
                 self.run_history_search(id);
@@ -3867,23 +3962,30 @@ impl State {
                     config_ui::current_display_name(opt)?,
                 ))
             });
+        let is_replay = time.is_none();
         if let (Some((old_val, old_name)), Some((new_val, new_name))) = (old_mode, new_mode)
             && old_val != new_val
-            && let Some(session) = self.sessions.get_mut(&session_id)
         {
-            session.timeline.push(model::Item::Note(model::Note {
-                kind: NoteKind::Information,
-                text: format!("Mode: {old_name} {arrow} {new_name}"),
-            }));
+            self.sessions.push_note(
+                &session_id,
+                model::Note {
+                    kind: NoteKind::Information,
+                    text: format!("Mode: {old_name} {arrow} {new_name}"),
+                },
+                is_replay,
+            );
         }
         if let (Some((old_val, old_name)), Some((new_val, new_name))) = (old_model, new_model)
             && old_val != new_val
-            && let Some(session) = self.sessions.get_mut(&session_id)
         {
-            session.timeline.push(model::Item::Note(model::Note {
-                kind: NoteKind::Information,
-                text: format!("Model: {old_name} {arrow} {new_name}"),
-            }));
+            self.sessions.push_note(
+                &session_id,
+                model::Note {
+                    kind: NoteKind::Information,
+                    text: format!("Model: {old_name} {arrow} {new_name}"),
+                },
+                is_replay,
+            );
         }
     }
 
@@ -3927,12 +4029,14 @@ impl State {
             Err(text) => {
                 let clean = safe_text(text);
                 if from_defaults {
-                    if let Some(session) = self.sessions.get_mut(&session_id) {
-                        session.timeline.push(model::Item::Note(model::Note {
+                    self.sessions.push_note(
+                        &session_id,
+                        model::Note {
                             kind: NoteKind::Error,
                             text: clean,
-                        }));
-                    }
+                        },
+                        false,
+                    );
                 } else {
                     self.say(clean);
                 }
@@ -3989,16 +4093,18 @@ impl State {
             );
             match found {
                 None => {
-                    if let Some(session) = self.sessions.get_mut(session_id) {
-                        session.timeline.push(model::Item::Note(model::Note {
+                    self.sessions.push_note(
+                        session_id,
+                        model::Note {
                             kind: NoteKind::Warning,
                             text: format!(
                                 "No {} value {}",
                                 safe_text(&category),
                                 safe_text(&value_text)
                             ),
-                        }));
-                    }
+                        },
+                        false,
+                    );
                 }
                 Some((_, current, target)) if current == target => {}
                 Some((option_id, _, target)) => {
@@ -4074,7 +4180,145 @@ impl State {
 
     /// The stored sessions that the agent listed last.
     pub fn stored_sessions(&self) -> &[StoredSession] {
-        &self.stored_sessions
+        &self.session_list.stored
+    }
+
+    /// The session list overlay view at the current clock time.
+    pub fn session_list(&self) -> Option<SessionListView> {
+        self.session_list_at(SystemTime::now())
+    }
+
+    /// The session list overlay view at `now`.
+    pub fn session_list_at(&self, now: SystemTime) -> Option<SessionListView> {
+        (self.views.overlay() == Some(Overlay::SessionList)).then(|| {
+            let options = if self.settings.ui.ascii {
+                safety::DisplayOptions::ascii()
+            } else {
+                safety::DisplayOptions::unicode()
+            };
+            session_list::build_view(
+                &self.session_list,
+                &self.sessions,
+                self.home.as_deref(),
+                self.abilities.list_sessions,
+                matches!(self.connection, Connection::Connected { .. }),
+                now,
+                options,
+            )
+        })
+    }
+
+    fn open_session_list(&mut self) {
+        self.session_list.reset();
+        self.views.open_overlay(Overlay::SessionList);
+        if matches!(self.connection, Connection::Connected { .. }) && self.abilities.list_sessions {
+            self.send_session_list_request(None);
+        }
+    }
+
+    fn send_session_list_request(&mut self, cursor: Option<String>) {
+        if !matches!(self.connection, Connection::Connected { .. }) || !self.abilities.list_sessions
+        {
+            return;
+        }
+        let cwd = (self.session_list.scope == SessionScope::ThisDirectory)
+            .then(|| self.effective_run_dir());
+        self.session_list.error = None;
+        self.session_list.loading = Some(cursor.clone());
+        self.commands
+            .push(ModelCommand::ListSessions { cwd, cursor });
+    }
+
+    fn maybe_load_next_session_page(&mut self) {
+        if self.views.overlay() != Some(Overlay::SessionList)
+            || !matches!(self.connection, Connection::Connected { .. })
+            || !self.abilities.list_sessions
+            || self.session_list.loading.is_some()
+            || self.session_list.error.is_some()
+        {
+            return;
+        }
+        let Some(cursor) = self.session_list.next_cursor.clone() else {
+            return;
+        };
+        let Some(view) = self.session_list() else {
+            return;
+        };
+        let session_count = view.rows.iter().filter(|row| row.is_session()).count();
+        let selected = self
+            .session_list
+            .selected
+            .min(session_count.saturating_sub(1));
+        let remaining = session_count.saturating_sub(1).saturating_sub(selected);
+        if session_count == 0 || remaining <= PAGE_PREFETCH_THRESHOLD {
+            self.send_session_list_request(Some(cursor));
+        }
+    }
+
+    fn run_session_list(&mut self, id: &str) {
+        let Some(view) = self.session_list() else {
+            return;
+        };
+        let last = view.rows.len().saturating_sub(1);
+        let selected = self.session_list.selected.min(last);
+        match id {
+            "list.up" => {
+                self.session_list.selected = selected.saturating_sub(1);
+                self.maybe_load_next_session_page();
+            }
+            "list.down" => {
+                self.session_list.selected = (selected + 1).min(last);
+                self.maybe_load_next_session_page();
+            }
+            "list.page_up" => {
+                self.session_list.selected = selected.saturating_sub(commands::PAGE);
+                self.maybe_load_next_session_page();
+            }
+            "list.page_down" => {
+                self.session_list.selected = (selected + commands::PAGE).min(last);
+                self.maybe_load_next_session_page();
+            }
+            "list.first" => {
+                self.session_list.selected = 0;
+                self.maybe_load_next_session_page();
+            }
+            "list.last" => {
+                self.session_list.selected = last;
+                self.maybe_load_next_session_page();
+            }
+            "list.cancel" => self.close_overlay(),
+            "sessions.scope" => {
+                self.session_list.scope = self.session_list.scope.toggle();
+                self.session_list.clear_stored();
+                if matches!(self.connection, Connection::Connected { .. })
+                    && self.abilities.list_sessions
+                {
+                    self.send_session_list_request(None);
+                }
+            }
+            "list.accept" => match view.rows.get(selected) {
+                Some(SessionListRow::Live { place, .. }) => {
+                    let place = place.clone();
+                    self.sessions.select_place(place);
+                    self.child_view = None;
+                    self.mention.active = None;
+                    self.close_overlay();
+                }
+                Some(SessionListRow::Error(_)) => {
+                    if let Some(err) = self.session_list.error.take() {
+                        self.send_session_list_request(err.cursor);
+                    }
+                }
+                Some(
+                    SessionListRow::Stored { .. }
+                    | SessionListRow::Loading
+                    | SessionListRow::Disconnected
+                    | SessionListRow::Empty,
+                )
+                | None => {}
+            },
+            _ => {}
+        }
     }
 
     /// Give the facts of the status view that the host layer knows.

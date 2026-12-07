@@ -284,6 +284,7 @@ fn main() -> ExitCode {
         state.note_log_file_fault(fault);
     }
     state.set_directory(cwd);
+    state.set_home(home);
     if let Some(catalog) = &catalog {
         state.load_consents(catalog.read_consents());
     }

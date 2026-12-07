@@ -65,6 +65,8 @@ pub struct Machine {
     wire: Vec<WireItem>,
     /// The message in work lost a part.
     flawed: bool,
+    /// The JSON-RPC ID of the latest `session/list` request, so stale replies are ignored.
+    last_list_id: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -188,6 +190,7 @@ impl Machine {
             out: Vec::new(),
             wire: Vec::new(),
             flawed: false,
+            last_list_id: None,
         }
     }
 
@@ -546,9 +549,15 @@ impl Machine {
                 true
             }
             Pending::List => {
-                match outcome {
-                    Ok(result) => self.list(result),
-                    Err(error) => self.failed(&error),
+                if self.last_list_id == Some(id) {
+                    self.last_list_id = None;
+                    match outcome {
+                        Ok(result) => self.list(result),
+                        Err(error) => {
+                            let text = write::error_text(error.code, &error.message);
+                            self.event(AgentEvent::SessionListFailed(text));
+                        }
+                    }
                 }
                 true
             }
@@ -993,13 +1002,17 @@ impl Machine {
                     self.request("session/delete", params, Pending::Other);
                 }
             }
-            ModelCommand::ListSessions { cursor } => {
+            ModelCommand::ListSessions { cwd, cursor } => {
                 if self.abilities.list_sessions {
-                    let params = match cursor {
-                        Some(cursor) => json!({ "cursor": cursor }),
-                        None => json!({}),
-                    };
-                    self.request("session/list", params, Pending::List);
+                    let mut params = serde_json::Map::new();
+                    if let Some(cwd) = cwd {
+                        params.insert("cwd".into(), json!(cwd.to_string_lossy()));
+                    }
+                    if let Some(cursor) = cursor {
+                        params.insert("cursor".into(), json!(cursor));
+                    }
+                    let id = self.request("session/list", Value::Object(params), Pending::List);
+                    self.last_list_id = Some(id);
                 }
             }
             ModelCommand::SetTitle { session, title } => {

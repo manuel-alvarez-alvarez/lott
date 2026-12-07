@@ -8,19 +8,21 @@ use lott_core::safety::{
     DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
     truncate_to_width_ellipsis,
 };
+use lott_core::session_list;
 use lott_core::settings::Colors;
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
     AgentFailure, AgentPickerView, AgentRowKind, ConfigListView, Connection, HelpView,
     HistorySearchView, InlineStyle, MentionList, Note, NoteLevel, PaletteView, QueueView,
-    SPINNER_FRAME, SelectedAgent, SlashList, State, ValuePickerRow, ValuePickerView,
+    SPINNER_FRAME, SelectedAgent, SessionListRow, SlashList, State, ValuePickerRow,
+    ValuePickerView,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::footer;
 use crate::layout::{LiveArea, Regions};
@@ -53,6 +55,11 @@ pub fn view(state: &State, frame: &mut Frame) {
 
 /// Draw `state` on the full frame, as it looks at `now`.
 pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
+    view_at_time(state, frame, now, SystemTime::now());
+}
+
+/// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
+pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
@@ -99,6 +106,8 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
         } else if overlay == Overlay::PlanView {
             // The plan view takes the whole area, so that a small screen shows more rows.
             draw_plan_view(state, area, frame);
+        } else if overlay == Overlay::SessionList {
+            draw_session_list(state, area, wall, frame);
         } else {
             let title = if overlay == Overlay::ValuePicker {
                 state
@@ -891,6 +900,54 @@ fn overlay_title(overlay: Overlay) -> &'static str {
         Overlay::Queue => "Queue",
         Overlay::PlanView => "Plan",
     }
+}
+
+/// Draw the session list overlay across the full overlay width: header on row 0,
+/// optional filter row when active, then live, stored and status rows.
+fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let Some(list) = state.session_list_at(wall) else {
+        return;
+    };
+    let width = usize::from(area.width);
+    let options = display_options(state);
+    let header = truncate_to_width(&list.header, width);
+    frame.render_widget(
+        Line::from(header).bold(),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height < 2 {
+        return;
+    }
+    let body = if !list.filter.is_empty() && area.height >= 3 {
+        let query = truncate_to_width(&format!("> {}", list.filter), width);
+        frame.render_widget(
+            Line::from(query),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+        Rect::new(area.x, area.y + 2, area.width, area.height - 2)
+    } else {
+        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+    };
+    let colour = state.settings().ui.colors != Colors::None;
+    let lines: Vec<Line<'static>> = list
+        .rows
+        .iter()
+        .map(|row| {
+            let text = session_list::format_row(row, width, options);
+            let line = Line::from(text);
+            match row {
+                SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty => {
+                    line.dim()
+                }
+                SessionListRow::Error(_) if colour => line.red(),
+                _ => line,
+            }
+        })
+        .collect();
+    draw_rows(lines, list.selected, body, frame);
 }
 
 /// Draw the protocol log overlay across the full overlay width (so narrow 40-col

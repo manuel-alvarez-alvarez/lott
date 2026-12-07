@@ -99,6 +99,10 @@ pub struct Session {
     pub(crate) newest_item: Option<usize>,
     /// Per-session transcript view state (thoughts mode, detail, scroll, cache).
     pub(crate) transcript: TranscriptView,
+    /// Whether the session had a turn end or a note while not visible.
+    pub unread: bool,
+    /// Whether this session is disconnected from the agent.
+    pub disconnected: bool,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -277,6 +281,8 @@ impl Session {
             dimmed: Vec::new(),
             newest_item: None,
             transcript: TranscriptView::default(),
+            unread: false,
+            disconnected: false,
         }
     }
 
@@ -357,6 +363,7 @@ impl Session {
     /// Pause the queue when the session becomes disconnected. A prompt that
     /// waited for the agent goes back to the front of the queue.
     pub(crate) fn disconnect(&mut self) {
+        self.disconnected = true;
         self.reported = ReportedState::Idle;
         self.turn_started = None;
         self.turn_clock = None;
@@ -875,6 +882,35 @@ pub enum Activity {
     Unknown,
     /// The agent reported a state that `lott` does not know.
     Busy,
+}
+
+/// The mark shown before the title of a live session in the session list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionMark {
+    NeedsUser,
+    Working,
+    Unknown,
+    Failed,
+    Unread,
+    Idle,
+}
+
+impl SessionMark {
+    /// The symbol of this mark, in Unicode or ASCII.
+    pub fn symbol(self, ascii: bool) -> &'static str {
+        match (self, ascii) {
+            (SessionMark::NeedsUser, _) => "!",
+            (SessionMark::Working, false) => "●",
+            (SessionMark::Working, true) => "*",
+            (SessionMark::Unknown, _) => "?",
+            (SessionMark::Failed, false) => "✗",
+            (SessionMark::Failed, true) => "x",
+            (SessionMark::Unread, false) => "•",
+            (SessionMark::Unread, true) => "+",
+            (SessionMark::Idle, false) => "○",
+            (SessionMark::Idle, true) => "o",
+        }
+    }
 }
 
 /// The state that the agent reports. The v1 adapter reports `running` while

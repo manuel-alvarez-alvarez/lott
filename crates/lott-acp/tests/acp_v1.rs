@@ -611,7 +611,10 @@ fn no_method_is_sent_without_its_gate() {
             cwd: place().0,
             additional_directories: place().1,
         },
-        ModelCommand::ListSessions { cursor: None },
+        ModelCommand::ListSessions {
+            cwd: None,
+            cursor: None,
+        },
         ModelCommand::DeleteSession(s1()),
         ModelCommand::ForkSession {
             id: s1(),
@@ -735,7 +738,10 @@ fn a_capability_of_the_wrong_type_is_absent() {
         cwd: CWD.into(),
         additional_directories: Vec::new(),
     });
-    agent.link.send(ModelCommand::ListSessions { cursor: None });
+    agent.link.send(ModelCommand::ListSessions {
+        cwd: None,
+        cursor: None,
+    });
     // The next request shows that `lott` handled the commands before it.
     agent.link.send(ModelCommand::NewSession {
         local: LocalId(1),

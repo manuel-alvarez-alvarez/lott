@@ -16,9 +16,12 @@ use std::time::{Duration, Instant};
 
 use common::{QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
-use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result};
+use lott_fake_agent::{
+    SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result, initialize_result_with,
+    permission_request, session_info_update,
+};
 use portable_pty::CommandBuilder;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn main() -> ExitCode {
     if std::env::var_os(SCRIPT_VARIABLE).is_some() {
@@ -48,6 +51,22 @@ fn main() -> ExitCode {
         (
             "a_new_try_after_a_failure_keeps_the_draft",
             a_new_try_after_a_failure_keeps_the_draft,
+        ),
+        (
+            "live_session_limit_stops_at_eight_live_sessions",
+            live_session_limit_stops_at_eight_live_sessions,
+        ),
+        (
+            "switching_sessions_keeps_drafts_updates_and_jumps_to_waiting",
+            switching_sessions_keeps_drafts_updates_and_jumps_to_waiting,
+        ),
+        (
+            "session_list_requests_cwd_toggles_scope_and_filters",
+            session_list_requests_cwd_toggles_scope_and_filters,
+        ),
+        (
+            "session_list_error_stays_and_retries_on_enter",
+            session_list_error_stays_and_retries_on_enter,
         ),
     ];
     let trials = tests
@@ -97,14 +116,22 @@ impl Fixture {
         terminal
     }
 
-    fn wait_for_lines(&self, name: &str) -> Vec<String> {
+    fn wait_for_line_count(&self, name: &str, count: usize) -> Vec<String> {
         let path = self.path(name);
         let start = Instant::now();
-        while lines(&path).is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(10), "timeout: {name}");
+        while lines(&path).len() < count {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timeout waiting for {count} lines in {name} (got {})",
+                lines(&path).len()
+            );
             thread::sleep(Duration::from_millis(10));
         }
         lines(&path)
+    }
+
+    fn wait_for_lines(&self, name: &str) -> Vec<String> {
+        self.wait_for_line_count(name, 1)
     }
 }
 
@@ -239,5 +266,198 @@ fn a_new_try_after_a_failure_keeps_the_draft() {
     // The quit key does not quit while the draft holds text.
     terminal.press(b"\x03");
     wait_for_text_gone(&terminal, "hello");
+    quit(&mut terminal);
+}
+
+fn agent_with_list() -> Value {
+    let mut result = initialize_result_with(json!({ "sessionCapabilities": { "list": {} } }));
+    result["agentInfo"] = json!({ "name": "fake", "title": "Fake Agent", "version": "0.0.0" });
+    result
+}
+
+// Scenario: sessions > Live session limit > New session at the limit
+fn live_session_limit_stops_at_eight_live_sessions() {
+    let mut script = Script::new().handshake(agent());
+    for i in 1..=8 {
+        script = script.new_session(&format!("s{i}"), Some("new.jsonl".into()));
+    }
+    let fixture = Fixture::new(script);
+    let mut terminal = fixture.lott();
+    fixture.wait_for_line_count("new.jsonl", 1);
+    wait_for_text_gone(&terminal, "Starting session");
+
+    for expected in 2..=8 {
+        terminal.press(b"\x0e");
+        fixture.wait_for_line_count("new.jsonl", expected);
+        wait_for_text_gone(&terminal, "Starting session");
+    }
+
+    // 9th Ctrl+N hits the limit of 8 live sessions.
+    terminal.press(b"\x0e");
+    wait_for_text(&terminal, "Close a session first (8 live sessions)");
+    assert_eq!(lines(&fixture.path("new.jsonl")).len(), 8);
+    quit(&mut terminal);
+}
+
+// Scenario: sessions > State of each live session > Update for a session that is not visible
+// Scenario: sessions > Next session that waits > Jump to the session that waits
+fn switching_sessions_keeps_drafts_updates_and_jumps_to_waiting() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .new_session("s2", Some("s2.jsonl".into()))
+            .then(Step::Write {
+                line: agent_message_chunk("s1", "done"),
+            })
+            .then(Step::Write {
+                line: permission_request(
+                    "p1",
+                    "s1",
+                    json!({ "toolCallId": "tc1", "title": "Run test" }),
+                    json!([{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]),
+                ),
+            }),
+    );
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "Fake Agent");
+    wait_for_text_gone(&terminal, "Starting session");
+
+    // Type draft on s1, then create s2.
+    terminal.press(b"later");
+    wait_for_text(&terminal, "later");
+    terminal.press(b"\x0e");
+    fixture.wait_for_lines("s2.jsonl");
+    wait_for_text_gone(&terminal, "Starting session");
+    wait_for_text(&terminal, "2 sessions, 1 wait");
+
+    // s2 does not show the message sent to s1.
+    assert!(!terminal.screen().contents().contains("done"));
+
+    // Alt+W jumps to s1 (which has the waiting permission request).
+    terminal.press(b"\x1bw");
+    wait_for_text(&terminal, "done");
+    wait_for_text(&terminal, "later");
+
+    // Clear draft then quit (one session has a waiting request -> confirm y).
+    terminal.press(b"\x03");
+    wait_for_text_gone(&terminal, "later");
+    terminal.press(QUIT);
+    wait_for_text(&terminal, "Quit?");
+    terminal.press(b"y");
+    terminal.wait_for_exit();
+}
+
+// Scenario: sessions > Stored sessions from the agent > List of this directory
+// Scenario: sessions > Stored sessions from the agent > Change to all directories
+// Scenario: sessions > Filter of the session list > Filter by title
+fn session_list_requests_cwd_toggles_scope_and_filters() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent_with_list())
+            .new_session("s1", None)
+            .then(Step::Write {
+                line: session_info_update("s1", Some(Some("Port race")), None),
+            })
+            .list_sessions(
+                json!([
+                    { "sessionId": "s9", "cwd": "/work/app", "title": "Fix docs", "updatedAt": "2026-12-06T09:00:00Z" }
+                ]),
+                None,
+                Some("list.jsonl".into()),
+            )
+            .list_sessions(
+                json!([
+                    { "sessionId": "s8", "cwd": "/work/other", "title": "Other dir", "updatedAt": "2026-12-06T10:00:00Z" }
+                ]),
+                None,
+                Some("list.jsonl".into()),
+            ),
+    );
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "Fake Agent");
+    wait_for_text_gone(&terminal, "Starting session");
+
+    // Press F2 to open the session list.
+    terminal.press(b"\x1bOQ");
+    let first_reqs = fixture.wait_for_line_count("list.jsonl", 1);
+    let first: Value = serde_json::from_str(&first_reqs[0]).unwrap();
+    assert_eq!(first["method"], "session/list");
+    assert!(first["params"]["cwd"].is_string(), "{first}");
+    assert!(first["params"].get("cursor").is_none(), "{first}");
+
+    wait_for_text(&terminal, "Sessions · this directory");
+    wait_for_text(&terminal, "Port race");
+    wait_for_text(&terminal, "Fix docs");
+
+    // Filter by title.
+    terminal.press(b"port");
+    wait_for_text_gone(&terminal, "Fix docs");
+    assert!(terminal.screen().contents().contains("Port race"));
+
+    // Clear filter and press Tab to switch to all directories.
+    terminal.press(b"\x7f\x7f\x7f\x7f");
+    terminal.press(b"\t");
+    let all_reqs = fixture.wait_for_line_count("list.jsonl", 2);
+    let second: Value = serde_json::from_str(&all_reqs[1]).unwrap();
+    assert_eq!(second["method"], "session/list");
+    assert!(second["params"].get("cwd").is_none(), "{second}");
+    assert!(second["params"].get("cursor").is_none(), "{second}");
+
+    wait_for_text(&terminal, "Sessions · all directories");
+    wait_for_text(&terminal, "Other dir");
+    wait_for_text(&terminal, "/work/other");
+
+    // Esc closes the session list, then quit.
+    terminal.press(b"\x1b");
+    wait_for_text_gone(&terminal, "Sessions · all directories");
+    quit(&mut terminal);
+}
+
+// Scenario: sessions > Failure of the session list > Error on the second page
+// Scenario: sessions > Failure of the session list > Try again
+fn session_list_error_stays_and_retries_on_enter() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent_with_list())
+            .new_session("s1", None)
+            .list_sessions(
+                json!([
+                    { "sessionId": "s2", "cwd": "/work/app", "title": "First page" }
+                ]),
+                Some("c2"),
+                Some("list.jsonl".into()),
+            )
+            .list_sessions_error(-32603, "boom", Some("list.jsonl".into()))
+            .list_sessions(
+                json!([
+                    { "sessionId": "s3", "cwd": "/work/app", "title": "Second page" }
+                ]),
+                None,
+                Some("list.jsonl".into()),
+            ),
+    );
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "Fake Agent");
+    wait_for_text_gone(&terminal, "Starting session");
+
+    // F2 opens the list; short first page immediately fetches cursor c2, which errors.
+    terminal.press(b"\x1bOQ");
+    let reqs = fixture.wait_for_line_count("list.jsonl", 2);
+    let page2: Value = serde_json::from_str(&reqs[1]).unwrap();
+    assert_eq!(page2["params"]["cursor"], "c2");
+    wait_for_text(&terminal, "First page");
+    wait_for_text(&terminal, "Error -32603: boom");
+
+    // End selects the error row, Enter retries with cursor c2.
+    terminal.press(b"\x1b[F");
+    terminal.press(b"\r");
+    let reqs = fixture.wait_for_line_count("list.jsonl", 3);
+    let retry: Value = serde_json::from_str(&reqs[2]).unwrap();
+    assert_eq!(retry["params"]["cursor"], "c2");
+    wait_for_text(&terminal, "Second page");
+
+    terminal.press(b"\x1b");
+    wait_for_text_gone(&terminal, "Sessions · this directory");
     quit(&mut terminal);
 }

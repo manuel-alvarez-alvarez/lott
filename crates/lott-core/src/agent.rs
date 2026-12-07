@@ -78,6 +78,7 @@ pub enum ModelCommand {
     DeleteSession(SessionId),
     /// Ask for the stored sessions.
     ListSessions {
+        cwd: Option<PathBuf>,
         cursor: Option<String>,
     },
     SetTitle {
@@ -232,6 +233,8 @@ pub enum AgentEvent {
         sessions: Vec<StoredSession>,
         next_cursor: Option<String>,
     },
+    /// A `session/list` request failed. The text is for the user.
+    SessionListFailed(String),
     /// One bounded protocol log entry for the in-memory log.
     LogEntry(Box<LogEntry>),
     /// One line of standard error from the agent.

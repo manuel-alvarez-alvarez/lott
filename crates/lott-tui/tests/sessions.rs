@@ -121,3 +121,165 @@ fn a_failed_second_session_shows_its_error_in_the_footer() {
         "{screen}"
     );
 }
+
+// --- Session list view tests ---
+
+fn screen_sized_at(state: &State, width: u16, height: u16, wall: std::time::SystemTime) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at_time(state, frame, std::time::Instant::now(), wall))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    let w = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(w)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn utc(secs: u64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}
+
+fn press(state: &mut State, name: &str) {
+    state.update(Event::Key(lott_core::Key::parse(name).unwrap()));
+}
+
+fn list_ready_state(list_ability: bool, ascii: bool) -> State {
+    let mut settings = lott_core::Settings::default();
+    settings.ui.ascii = ascii;
+    let mut state = State::new(settings, Vec::new());
+    state.set_directory(PathBuf::from("/work/app"));
+    state.set_home(Some(PathBuf::from("/home/ana")));
+    state.update(Event::Agent(AgentEvent::Abilities {
+        abilities: lott_core::Abilities {
+            list_sessions: list_ability,
+            ..lott_core::Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    }));
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    state.update(session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work/app"),
+        additional_directories: Vec::new(),
+    }));
+    state.take_commands();
+    state
+}
+
+// Scenario: sessions > Header of the session list > Header with an agent list
+// Scenario: sessions > Session marks > Request wins over work
+// Scenario: sessions > Row of the session list > Directory in the scope all directories
+#[test]
+fn session_list_renders_header_marks_titles_directories_and_times() {
+    let now = utc(1_796_558_400);
+    let mut state = list_ready_state(true, false);
+    let two_min_ago = now - std::time::Duration::from_secs(120);
+    state.update(session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(two_min_ago),
+        update: lott_core::model::SessionUpdate::State(lott_core::model::StateReport {
+            state: lott_core::model::ReportedState::Running,
+            stop_reason: None,
+            background: None,
+        }),
+    }));
+    state.update(session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(two_min_ago),
+        update: lott_core::model::SessionUpdate::RequestWaiting(lott_core::model::PendingRequest {
+            id: "r1".into(),
+            kind: lott_core::model::RequestKind::Permission {
+                tool_call: None,
+                options: Vec::new(),
+            },
+        }),
+    }));
+    state.update(session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(now),
+        update: lott_core::model::SessionUpdate::Info {
+            title: lott_core::model::Field::Value("Port race".into()),
+            updated_at: lott_core::model::Field::Keep,
+        },
+    }));
+
+    press(&mut state, "f2");
+    state.take_commands();
+    let screen = screen_sized_at(&state, 60, 12, now);
+    assert!(screen.contains("Sessions · this directory"), "{screen}");
+    assert!(screen.contains("! Port race"), "{screen}");
+    assert!(screen.contains("2m"), "{screen}");
+    assert!(screen.contains("Loading"), "{screen}");
+
+    // Switch to all directories and load a stored session under /home/ana.
+    press(&mut state, "tab");
+    state.take_commands();
+    state.update(Event::Agent(AgentEvent::SessionList {
+        sessions: vec![lott_core::StoredSession {
+            id: "s9".into(),
+            cwd: PathBuf::from("/home/ana/src/lib"),
+            title: Some("Lib fix".into()),
+            updated_at: Some(now - std::time::Duration::from_secs(3 * 3600)),
+        }],
+        next_cursor: None,
+    }));
+
+    let screen = screen_sized_at(&state, 60, 12, now);
+    assert!(screen.contains("Sessions · all directories"), "{screen}");
+    assert!(screen.contains("Lib fix"), "{screen}");
+    assert!(screen.contains("~/src/lib"), "{screen}");
+    assert!(screen.contains("3h"), "{screen}");
+}
+
+// Scenario: sessions > Long rows of the session list > Row on a screen of 40 columns
+#[test]
+fn session_list_on_40_columns_truncates_title_and_keeps_mark_and_time() {
+    let now = utc(1_796_558_400);
+    let mut state = list_ready_state(false, false);
+    state.update(session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(now),
+        update: lott_core::model::SessionUpdate::Info {
+            title: lott_core::model::Field::Value("a".repeat(60)),
+            updated_at: lott_core::model::Field::Value(now - std::time::Duration::from_secs(120)),
+        },
+    }));
+
+    press(&mut state, "f2");
+    let screen = screen_sized_at(&state, 40, 12, now);
+    let lines: Vec<&str> = screen.lines().collect();
+
+    assert!(
+        lines[0].contains("Sessions known to lott · this directory"),
+        "{screen}"
+    );
+    let row = lines[1];
+    assert!(row.starts_with("○ a"), "{row:?}");
+    assert!(row.contains("…"), "{row:?}");
+    assert!(row.ends_with("2m"), "{row:?}");
+}
+
+#[test]
+fn session_list_uses_ascii_marks_when_ui_ascii_is_on() {
+    let now = utc(1_796_558_400);
+    let mut state = list_ready_state(false, true);
+    state.update(session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(now),
+        update: lott_core::model::SessionUpdate::State(lott_core::model::StateReport {
+            state: lott_core::model::ReportedState::Running,
+            stop_reason: None,
+            background: None,
+        }),
+    }));
+
+    press(&mut state, "f2");
+    let screen = screen_sized_at(&state, 60, 12, now);
+    assert!(screen.contains("* New session"), "{screen}");
+}

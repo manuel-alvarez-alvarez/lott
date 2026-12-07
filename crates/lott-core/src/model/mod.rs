@@ -14,7 +14,7 @@ mod session;
 mod shell;
 mod timeline;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -27,7 +27,7 @@ pub use session::{
     Activity, AdvertisedCommand, BackgroundWork, ChildState, Choice, CompactionUpdate,
     ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind, FormField, FormSchema,
     FormValue, OptionKind, PendingRequest, PermissionOption, Plan, PlanEntry, Priority, Question,
-    QuestionMode, ReportedState, RequestKind, SelectGroup, SelectValue, Session,
+    QuestionMode, ReportedState, RequestKind, SelectGroup, SelectValue, Session, SessionMark,
     SessionMessageUpdate, SessionUpdate, Setup, StateReport, StopReason, SubagentUpdate, Terminal,
     TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
 };
@@ -157,6 +157,150 @@ impl Sessions {
         self.live.iter().filter_map(|place| self.at(place))
     }
 
+    /// The live sessions with their places, in the order of their start.
+    pub(crate) fn live_entries(&self) -> impl Iterator<Item = (&Place, &Session)> {
+        self.live
+            .iter()
+            .filter_map(|place| self.at(place).map(|session| (place, session)))
+    }
+
+    /// The mark of the ready session `id`.
+    pub fn mark(&self, id: &SessionId) -> Option<SessionMark> {
+        let session = self.sessions.get(id)?;
+        Some(self.mark_of_session(session))
+    }
+
+    /// The mark of the live session at `place`.
+    pub(crate) fn mark_of_place(&self, place: &Place) -> SessionMark {
+        match self.at(place) {
+            Some(session) => self.mark_of_session(session),
+            None => SessionMark::Idle,
+        }
+    }
+
+    fn mark_of_session(&self, session: &Session) -> SessionMark {
+        let activity = session.activity();
+        let child_waits = !session.id.0.is_empty() && self.has_waiting_child_request(&session.id);
+        if activity == Activity::RequiresAction || child_waits {
+            SessionMark::NeedsUser
+        } else if matches!(activity, Activity::Running | Activity::Busy)
+            || session.is_starting()
+            || session.is_loading()
+        {
+            SessionMark::Working
+        } else if activity == Activity::Unknown {
+            SessionMark::Unknown
+        } else if session.disconnected
+            || matches!(
+                session
+                    .last_turn
+                    .as_ref()
+                    .and_then(|t| t.stop_reason.as_ref()),
+                Some(StopReason::Error(_))
+            )
+        {
+            SessionMark::Failed
+        } else if session.unread {
+            SessionMark::Unread
+        } else {
+            SessionMark::Idle
+        }
+    }
+
+    fn has_waiting_child_request(&self, id: &SessionId) -> bool {
+        let mut stack: Vec<SessionId> = self.children(id).map(|c| c.id.clone()).collect();
+        let mut visited = HashSet::from([id.clone()]);
+        while let Some(child_id) = stack.pop() {
+            if !visited.insert(child_id.clone()) {
+                continue;
+            }
+            if let Some(child) = self.sessions.get(&child_id) {
+                if !child.requests.is_empty() || child.activity() == Activity::RequiresAction {
+                    return true;
+                }
+                stack.extend(self.children(&child_id).map(|c| c.id.clone()));
+            }
+        }
+        false
+    }
+
+    /// Make `place` the visible session and clear its unread flag.
+    pub(crate) fn select_place(&mut self, place: Place) -> bool {
+        if !self.live.contains(&place) {
+            return false;
+        }
+        self.visible = Some(place);
+        self.clear_visible_unread();
+        true
+    }
+
+    /// Show the next live session in the order of creation, wrapping to the first.
+    pub(crate) fn select_next(&mut self) -> bool {
+        if self.live.len() < 2 {
+            return false;
+        }
+        let current = self
+            .visible_place()
+            .and_then(|place| self.live.iter().position(|p| p == place))
+            .unwrap_or(0);
+        let next = (current + 1) % self.live.len();
+        self.select_place(self.live[next].clone())
+    }
+
+    /// Show the previous live session in the order of creation, wrapping to the last.
+    pub(crate) fn select_previous(&mut self) -> bool {
+        if self.live.len() < 2 {
+            return false;
+        }
+        let current = self
+            .visible_place()
+            .and_then(|place| self.live.iter().position(|p| p == place))
+            .unwrap_or(0);
+        let prev = (current + self.live.len() - 1) % self.live.len();
+        self.select_place(self.live[prev].clone())
+    }
+
+    /// Show the next other live session with mark `NeedsUser`, searching after
+    /// the visible session and wrapping to the first.
+    pub(crate) fn select_next_waiting(&mut self) -> bool {
+        if self.live.len() < 2 {
+            return false;
+        }
+        let current = self
+            .visible_place()
+            .and_then(|place| self.live.iter().position(|p| p == place))
+            .unwrap_or(0);
+        for offset in 1..self.live.len() {
+            let index = (current + offset) % self.live.len();
+            let place = &self.live[index];
+            if self.mark_of_place(place) == SessionMark::NeedsUser {
+                let target = place.clone();
+                return self.select_place(target);
+            }
+        }
+        false
+    }
+
+    fn clear_visible_unread(&mut self) {
+        if let Some(session) = self.visible_mut() {
+            session.unread = false;
+        }
+    }
+
+    /// Append a note to `id` and set its unread flag when it is not visible
+    /// and this is not a replay.
+    pub(crate) fn push_note(&mut self, id: &SessionId, note: Note, is_replay: bool) {
+        let is_visible = self.visible_place() == Some(&Place::Ready(id.clone()));
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let place = session.timeline.push(Item::Note(note));
+        session.newest_item = Some(place);
+        if !is_replay && !session.is_loading() && session.parent.is_none() && !is_visible {
+            session.unread = true;
+        }
+    }
+
     /// The session that the main screen shows.
     pub fn visible(&self) -> Option<&Session> {
         self.visible_place().and_then(|place| self.at(place))
@@ -224,6 +368,7 @@ impl Sessions {
                 Setup::Starting { return_to } => return_to.clone(),
                 Setup::Ready | Setup::ApplyingDefaults | Setup::Loading => None,
             };
+            self.clear_visible_unread();
         }
         Some(failed)
     }
@@ -401,6 +546,7 @@ impl Sessions {
         self.live.retain(|live| *live != place);
         if self.visible.as_ref() == Some(&place) {
             self.visible = None;
+            self.clear_visible_unread();
         }
     }
 
@@ -411,15 +557,30 @@ impl Sessions {
         update: SessionUpdate,
         now: Instant,
     ) {
+        let is_visible = self.visible_place() == Some(&Place::Ready(id.clone()));
         // An update for a session that `lott` does not know changes nothing.
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
+        let is_replay = time.is_none() || session.is_loading();
+        let was_idle = session.reported == ReportedState::Idle;
+        let sets_unread = !is_replay
+            && session.parent.is_none()
+            && !is_visible
+            && (matches!(update, SessionUpdate::Note(_))
+                || matches!(
+                    &update,
+                    SessionUpdate::State(report)
+                        if !was_idle && report.state == ReportedState::Idle
+                ));
         // An information update sets the time with its own field only. Without
         // the field, the time stays.
         let own_time = matches!(update, SessionUpdate::Info { .. });
         if !own_time && time.is_some() {
             session.last_activity = time;
+        }
+        if sets_unread {
+            session.unread = true;
         }
         match update {
             SessionUpdate::Subagent(update) => self.subagent(id, *update, time, now),
