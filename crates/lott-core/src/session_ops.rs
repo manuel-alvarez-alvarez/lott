@@ -196,6 +196,17 @@ impl State {
     /// The session `id` left the live set. When no live session stays, the
     /// session list opens.
     pub(crate) fn session_left(&mut self, id: SessionId) {
+        self.session_gone(&id);
+        if self.sessions.live().next().is_none()
+            && self.views.overlay() != Some(Overlay::SessionList)
+        {
+            self.open_session_list();
+        }
+    }
+
+    /// The session `id` left the live set. No overlay opens.
+    pub(crate) fn session_gone(&mut self, id: &SessionId) {
+        let id = id.clone();
         self.kill_session_commands(&id);
         self.pending_options.remove(&id);
         self.pending_defaults.remove(&id);
@@ -209,11 +220,6 @@ impl State {
             self.views.close_dialog(Dialog::Rename);
         }
         self.sessions.drop_session(&id);
-        if self.sessions.live().next().is_none()
-            && self.views.overlay() != Some(Overlay::SessionList)
-        {
-            self.open_session_list();
-        }
     }
 
     // Confirmation.
@@ -702,5 +708,313 @@ impl State {
         let cwd = (self.session_list.scope == SessionScope::ThisDirectory)
             .then(|| self.effective_run_dir());
         self.session_list.stored = self.session_index.stored(&agent, cwd.as_deref());
+    }
+}
+
+/// The most sessions that `--continue` reads from the agent.
+const CONTINUE_LIMIT: usize = 1000;
+/// The note of the new session when `--continue` finds no session.
+const NO_EARLIER_SESSION: &str = "No earlier session in this directory";
+
+/// Which session `lott` opens after the first handshake.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StartSession {
+    /// A new session.
+    #[default]
+    New,
+    /// The newest stored session of the directory of the run.
+    Continue,
+    /// The stored session with that ID, or the session list with no ID.
+    Resume(Option<String>),
+}
+
+/// The session that gets the text of `--prompt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PromptTarget {
+    /// The first new session.
+    New,
+    /// The stored session with that ID, or the first stored session that opens.
+    Stored(Option<SessionId>),
+}
+
+/// The text of `--prompt` that waits for its session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FirstPrompt {
+    pub text: String,
+    pub target: PromptTarget,
+}
+
+/// The read of the pages of `session/list` for `--continue`.
+#[derive(Debug, Default)]
+pub(crate) struct ContinueScan {
+    count: usize,
+    newest: Option<StoredSession>,
+}
+
+impl ContinueScan {
+    fn add(&mut self, stored: StoredSession) {
+        self.count += 1;
+        // A session with no time is the oldest. The first of equal times stays.
+        if self
+            .newest
+            .as_ref()
+            .is_none_or(|best| stored.updated_at > best.updated_at)
+        {
+            self.newest = Some(stored);
+        }
+    }
+}
+
+/// The word of a command line that a POSIX shell reads as one word.
+fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+impl State {
+    /// Set the session that `lott` opens after the first handshake, and the
+    /// text of `--prompt`.
+    pub fn set_start_session(&mut self, start: StartSession, prompt: Option<String>) {
+        let target = match &start {
+            StartSession::New => PromptTarget::New,
+            StartSession::Continue => PromptTarget::Stored(None),
+            StartSession::Resume(id) => PromptTarget::Stored(id.as_deref().map(SessionId::from)),
+        };
+        self.first_prompt = prompt.map(|text| FirstPrompt { text, target });
+        self.session_start = start;
+    }
+
+    /// Set the words of the agent part of the command line of the run, for
+    /// the resume hint at the exit.
+    pub fn set_agent_words(&mut self, words: Vec<String>) {
+        self.agent_words = words;
+    }
+
+    /// After the first handshake with no live session: open the session that
+    /// the command line chose.
+    pub(crate) fn begin_first_session(&mut self) {
+        match std::mem::take(&mut self.session_start) {
+            StartSession::New => self.start_session(),
+            StartSession::Continue => {
+                if self.abilities.list_sessions {
+                    self.continue_scan = Some(ContinueScan::default());
+                    self.commands.push(ModelCommand::ListSessions {
+                        cwd: Some(self.effective_run_dir()),
+                        cursor: None,
+                    });
+                } else {
+                    let stored = self
+                        .agent_identity()
+                        .map(|agent| {
+                            self.session_index
+                                .stored(&agent, Some(&self.effective_run_dir()))
+                        })
+                        .unwrap_or_default();
+                    self.continue_pick(stored);
+                }
+            }
+            StartSession::Resume(None) => {
+                self.resume_list = true;
+                self.open_session_list();
+            }
+            StartSession::Resume(Some(id)) => {
+                let id = SessionId::from(id);
+                let known = self
+                    .agent_identity()
+                    .and_then(|agent| self.session_index.cwd_of(&agent, &id));
+                let cwd = known.unwrap_or_else(|| self.effective_run_dir());
+                self.open_at_start(StoredSession {
+                    id,
+                    cwd,
+                    title: None,
+                    updated_at: None,
+                });
+            }
+        }
+    }
+
+    /// A page of `session/list` for `--continue` arrived.
+    pub(crate) fn continue_page(&mut self, sessions: Vec<StoredSession>, next: Option<String>) {
+        let Some(scan) = self.continue_scan.as_mut() else {
+            return;
+        };
+        for stored in sessions.into_iter().take(CONTINUE_LIMIT - scan.count) {
+            scan.add(stored);
+        }
+        if let Some(cursor) = next
+            && scan.count < CONTINUE_LIMIT
+        {
+            self.commands.push(ModelCommand::ListSessions {
+                cwd: Some(self.effective_run_dir()),
+                cursor: Some(cursor),
+            });
+            return;
+        }
+        let scan = self.continue_scan.take().unwrap_or_default();
+        self.continue_pick(scan.newest.into_iter().collect());
+    }
+
+    /// The read of `session/list` for `--continue` failed.
+    pub(crate) fn continue_failed(&mut self, text: &str) {
+        self.continue_scan = None;
+        self.first_prompt = None;
+        self.new_session_with_note(NoteKind::Warning, safe_text(text));
+    }
+
+    fn continue_pick(&mut self, mut stored: Vec<StoredSession>) {
+        let newest = stored
+            .drain(..)
+            .fold(None::<StoredSession>, |best, next| match best {
+                Some(best) if best.updated_at >= next.updated_at => Some(best),
+                _ => Some(next),
+            });
+        match newest {
+            Some(stored) => self.open_at_start(stored),
+            None => {
+                self.first_prompt = None;
+                self.new_session_with_note(NoteKind::Information, NO_EARLIER_SESSION.to_owned());
+            }
+        }
+    }
+
+    /// Open a stored session as the first session of the run.
+    fn open_at_start(&mut self, stored: StoredSession) {
+        if !self.abilities.load_session && !self.abilities.resume_session {
+            self.first_prompt = None;
+            return self.new_session_with_note(NoteKind::Warning, CANNOT_OPEN.to_owned());
+        }
+        if let Some(prompt) = &mut self.first_prompt {
+            prompt.target = PromptTarget::Stored(Some(stored.id.clone()));
+        }
+        self.start_open = Some(stored.id.clone());
+        self.opening.insert(
+            stored.id.clone(),
+            Opening {
+                return_to: None,
+                title: stored.title.clone(),
+            },
+        );
+        self.commands.push(ModelCommand::OpenSession {
+            id: stored.id,
+            cwd: stored.cwd,
+            additional_directories: self.additional_dirs.clone(),
+        });
+    }
+
+    /// The open request of the first session failed with no replay: a new
+    /// session replaces it, with a note and no footer message.
+    pub(crate) fn start_open_failed(&mut self, id: &SessionId, text: &str, unknown: bool) {
+        self.start_open = None;
+        self.first_prompt = None;
+        self.opening.remove(id);
+        self.sessions.drop_session(id);
+        let note = if unknown {
+            self.forget_stored(id);
+            UNKNOWN_SESSION.to_owned()
+        } else {
+            safe_text(text)
+        };
+        self.new_session_with_note(NoteKind::Warning, note);
+    }
+
+    fn new_session_with_note(&mut self, kind: NoteKind, text: String) {
+        self.start_session();
+        if let Some(session) = self.sessions.visible_mut() {
+            session.timeline.push(Item::Note(Note { kind, text }));
+        }
+    }
+
+    /// The session list of `--resume` closed with no session: make one.
+    pub(crate) fn resume_list_closed(&mut self) {
+        if self.resume_list
+            && self.opening.is_empty()
+            && self.sessions.live().next().is_none()
+            && self.views.overlay() != Some(Overlay::SessionList)
+        {
+            self.resume_list = false;
+            self.first_prompt = None;
+            self.start_session();
+        }
+    }
+
+    /// A session is ready: queue the text of `--prompt` once for its session.
+    pub(crate) fn queue_first_prompt(&mut self, id: &SessionId, started: bool) {
+        let matches = self
+            .first_prompt
+            .as_ref()
+            .is_some_and(|prompt| match &prompt.target {
+                PromptTarget::New => started,
+                PromptTarget::Stored(only) => !started && only.as_ref().is_none_or(|o| o == id),
+            });
+        if !matches {
+            return;
+        }
+        let prompt = self.first_prompt.take().expect("checked above");
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.enqueue_back(vec![ContentBlock::Text(prompt.text)], None);
+        }
+    }
+
+    /// The agent exited and started again: the last visible session opens
+    /// again, and the other sessions leave the live set.
+    pub(crate) fn take_disconnected_visible(&mut self) -> Option<SavedSession> {
+        let saved = self
+            .sessions
+            .visible()
+            .filter(|s| !s.is_starting() && s.disconnected)
+            .map(|s| self.save_session(s))?;
+        self.opening.clear();
+        self.sessions.clear();
+        Some(saved)
+    }
+
+    pub(crate) fn save_session(&self, s: &Session) -> SavedSession {
+        SavedSession {
+            id: s.id.clone(),
+            cwd: s.cwd.clone().unwrap_or_else(|| self.directory.clone()),
+            additional_directories: s.additional_directories.clone().unwrap_or_default(),
+            timeline: s.timeline.clone(),
+            draft: s.draft.clone(),
+            queue: s.queue.clone(),
+            title: s.title.clone(),
+        }
+    }
+
+    /// The lines that `lott` writes to standard output after the terminal
+    /// restore of an exit with status 0.
+    pub fn exit_lines(&self) -> Vec<String> {
+        if !self.settings.exit.print_resume_hint
+            || (!self.abilities.load_session && !self.abilities.resume_session)
+        {
+            return Vec::new();
+        }
+        let agent: Vec<String> = self.agent_words.iter().map(|w| shell_quote(w)).collect();
+        let options = self.display_options();
+        self.sessions
+            .live()
+            .filter(|s| s.parent.is_none() && !s.is_starting() && !s.id.0.is_empty())
+            .filter(|s| {
+                s.timeline.items().iter().any(
+                    |item| matches!(item, Item::Message(m) if m.kind == model::MessageKind::User),
+                )
+            })
+            .map(|s| {
+                let mut line = format!("lott --resume {}", shell_quote(&s.id.0));
+                for word in &agent {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                line.push_str("  # ");
+                line.push_str(&session_title(s, options));
+                line
+            })
+            .collect()
     }
 }

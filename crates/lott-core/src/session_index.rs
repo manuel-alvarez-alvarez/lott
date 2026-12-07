@@ -91,6 +91,14 @@ impl SessionIndex {
             .collect()
     }
 
+    /// The directory of the entry of `id` for `agent`.
+    pub(crate) fn cwd_of(&self, agent: &str, id: &SessionId) -> Option<PathBuf> {
+        self.entries
+            .iter()
+            .find(|e| e.agent == agent && e.id == *id)
+            .map(|e| e.cwd.clone())
+    }
+
     /// Whether the index changed since the last call.
     pub(crate) fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)

@@ -72,7 +72,7 @@ pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
 pub use session_index::{INDEX_LIMIT, SessionEntry, SessionIndex};
 use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
 pub use session_list::{SessionListRow, SessionListView, SessionScope};
-pub use session_ops::{EARLIER_HIDDEN, LOST_PLACEHOLDER};
+pub use session_ops::{EARLIER_HIDDEN, LOST_PLACEHOLDER, StartSession};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
 pub use status::{HandshakeInfo, StatusContext};
@@ -328,6 +328,18 @@ pub struct State {
     confirmation: Option<session_ops::Confirmation>,
     /// The open input of `session.rename`.
     rename: Option<session_ops::RenameInput>,
+    /// The session that the first handshake opens (`--continue`, `--resume`).
+    session_start: StartSession,
+    /// The text of `--prompt` that waits for its session.
+    first_prompt: Option<session_ops::FirstPrompt>,
+    /// The agent part of the command line of the run, for the resume hint.
+    agent_words: Vec<String>,
+    /// The read of the pages of `session/list` for `--continue`.
+    continue_scan: Option<session_ops::ContinueScan>,
+    /// The stored session that the first handshake opens.
+    start_open: Option<SessionId>,
+    /// The session list of `--resume` with no ID is open and no session exists.
+    resume_list: bool,
 }
 
 /// One in-flight request to set a config option of a session.
@@ -938,14 +950,22 @@ impl State {
                 not_found,
                 login,
             }) => {
-                if !self
+                if self.start_open.as_ref() == Some(&id) {
+                    if login {
+                        self.start_open = None;
+                        self.opening.remove(&id);
+                        self.sessions.drop_session(&id);
+                    } else {
+                        self.start_open_failed(&id, &text, not_found);
+                    }
+                } else if !self
                     .reopening
                     .as_ref()
                     .is_some_and(|r| r.id.as_ref() == Some(&id))
                 {
                     self.open_failed(id, &text, not_found);
                 } else {
-                    self.session_left(id.clone());
+                    self.session_gone(&id);
                     let reopening = self.reopening.take().expect("checked above");
                     if !login {
                         let note_text = if not_found {
@@ -953,14 +973,16 @@ impl State {
                         } else {
                             safe_text(&text)
                         };
-                        self.pending_session_notes.push(model::Note {
-                            kind: NoteKind::Warning,
-                            text: note_text,
-                        });
                         let local = self.start_session_for(
                             self.directory.clone(),
                             reopening.saved.additional_directories.clone(),
                         );
+                        if let Some(session) = self.sessions.visible_mut() {
+                            session.timeline.push(model::Item::Note(model::Note {
+                                kind: NoteKind::Warning,
+                                text: note_text,
+                            }));
+                        }
                         self.reopening = Some(Reopening {
                             id: None,
                             local: Some(local),
@@ -984,6 +1006,7 @@ impl State {
                     _ => None,
                 };
                 let had_live = self.visible().is_some();
+                let started_first = matches!(&event, SessionEvent::Started { .. });
                 let ready = match &event {
                     SessionEvent::Opened { id, .. }
                     | SessionEvent::Started { id, .. }
@@ -1073,6 +1096,7 @@ impl State {
                     self.index_session(&id);
                 }
                 if let Some(id) = ready {
+                    self.queue_first_prompt(&id, started_first);
                     self.drain_ready_queue(id);
                 }
                 if let Some((id, stop_reason)) = turn_end {
@@ -1157,6 +1181,13 @@ impl State {
             AgentEvent::SessionList {
                 sessions,
                 next_cursor,
+            } if self.continue_scan.is_some() => self.continue_page(sessions, next_cursor),
+            AgentEvent::SessionListFailed(text) if self.continue_scan.is_some() => {
+                self.continue_failed(&text);
+            }
+            AgentEvent::SessionList {
+                sessions,
+                next_cursor,
             } => {
                 self.session_list.append_page(sessions, next_cursor);
                 self.maybe_load_next_session_page();
@@ -1199,6 +1230,8 @@ impl State {
                 self.registry_connected();
                 if let Some(saved) = self.reopen_after_login.take() {
                     self.reopen_saved_session(saved);
+                } else if let Some(saved) = self.take_disconnected_visible() {
+                    self.reopen_saved_session(saved);
                 } else if let Some(cmd) = self.post_login_action.take() {
                     if matches!(cmd, ModelCommand::NewSession { .. }) {
                         self.run_failed_action(cmd);
@@ -1210,7 +1243,7 @@ impl State {
                     }
                 } else if self.sessions.live().next().is_none() {
                     // A session that is live already needs no first session.
-                    self.start_session();
+                    self.begin_first_session();
                 }
                 self.note_additional_directories();
             }
@@ -2193,6 +2226,7 @@ impl State {
 
     fn close_overlay(&mut self) {
         self.views.close_focus();
+        self.resume_list_closed();
         if self.picker_active && !self.agent_started && self.views.overlay().is_none() {
             self.views.open_overlay(Overlay::AgentPicker);
         }

@@ -13,7 +13,7 @@ use lott_core::settings::{Clipboard, Embed};
 use lott_core::{
     CatalogPort, ClipboardImageOutcome, EditorOutcome, Event, HistoryEntry, HostPort, IndexEvent,
     IndexRequest, MentionResolution, MentionTarget, Note, PastedPathOutcome, RegistryStatus,
-    SessionEntry, Settings, ShellEvent, State, StatusContext, WireTap,
+    SessionEntry, Settings, ShellEvent, StartSession, State, StatusContext, WireTap,
 };
 use lott_host::{
     Catalog, Config, Environment, Host, NativeCopy, SharedLogFile, ShellRunner, build_file_index,
@@ -183,6 +183,27 @@ impl lott_tui::Host for ProcessHost {
     }
 }
 
+/// The agent part of the command line of the run, for the resume hint.
+fn agent_words(target: &cli::Target, default_agent: Option<&str>) -> Vec<String> {
+    match target {
+        cli::Target::Program(command) => {
+            let mut words = vec![
+                "--".to_owned(),
+                command.program.to_string_lossy().into_owned(),
+            ];
+            words.extend(
+                command
+                    .args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned()),
+            );
+            words
+        }
+        cli::Target::Agent(name) => vec![name.clone()],
+        cli::Target::Default => default_agent.map(str::to_owned).into_iter().collect(),
+    }
+}
+
 fn main() -> ExitCode {
     // 1. Read the command line before the configuration file and the terminal.
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -290,6 +311,18 @@ fn main() -> ExitCode {
     state.set_directory(cwd);
     state.set_additional_directories(command_line.add_dirs.clone());
     state.set_home(home);
+    state.set_start_session(
+        match &command_line.session {
+            cli::SessionStart::New => StartSession::New,
+            cli::SessionStart::Continue => StartSession::Continue,
+            cli::SessionStart::Resume(id) => StartSession::Resume(id.clone()),
+        },
+        command_line.prompt.clone(),
+    );
+    state.set_agent_words(agent_words(
+        &command_line.target,
+        settings.default_agent.as_deref(),
+    ));
     if let Some(cmd) = &command {
         state.set_agent_command(cmd.clone());
     }

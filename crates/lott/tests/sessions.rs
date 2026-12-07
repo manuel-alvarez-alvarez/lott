@@ -18,7 +18,7 @@ use common::{QUIT, Terminal};
 use libtest_mimic::{Arguments, Trial};
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result, initialize_result_with,
-    permission_request, session_info_update,
+    permission_request, session_capabilities, session_info_update,
 };
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
@@ -67,6 +67,18 @@ fn main() -> ExitCode {
         (
             "session_list_error_stays_and_retries_on_enter",
             session_list_error_stays_and_retries_on_enter,
+        ),
+        (
+            "the_resume_line_comes_after_the_terminal_restore",
+            the_resume_line_comes_after_the_terminal_restore,
+        ),
+        (
+            "resume_with_an_id_opens_that_session_in_the_directory_of_the_run",
+            resume_with_an_id_opens_that_session_in_the_directory_of_the_run,
+        ),
+        (
+            "continue_opens_the_newest_session_of_the_directory",
+            continue_opens_the_newest_session_of_the_directory,
         ),
         (
             "an_added_directory_goes_to_the_session_and_the_index_file_has_it",
@@ -523,5 +535,85 @@ fn an_added_directory_goes_to_the_session_and_the_index_file_has_it() {
         cwd.canonicalize().unwrap(),
         fixture.dir.path().canonicalize().unwrap()
     );
+    quit(&mut terminal);
+}
+
+fn agent_that_loads() -> Value {
+    initialize_result_with(session_capabilities(true, &["list"]))
+}
+
+// Scenario: sessions > Resume hint at the exit > One session with a prompt
+fn the_resume_line_comes_after_the_terminal_restore() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent_that_loads())
+            .new_session("s1", None)
+            .then(Step::Write {
+                line: session_info_update("s1", Some(Some("Port race")), None),
+            })
+            .read_prompt(None)
+            .end_turn("end_turn"),
+    );
+    let mut terminal = fixture.lott();
+    wait_for_text(&terminal, "Type a prompt");
+
+    terminal.press(b"hi\r");
+    wait_for_text(&terminal, "> hi");
+    wait_for_text_gone(&terminal, "Working");
+    quit(&mut terminal);
+
+    let output = terminal.output();
+    let after = &output[output.rfind(common::LEAVE_ALTERNATE_SCREEN).unwrap()..];
+    let line = format!(
+        "lott --resume s1 -- {}  # Port race",
+        fixture.path("bin/fake-agent").display()
+    );
+    assert!(after.contains(&line), "{after:?}");
+}
+
+// Scenario: sessions > Resume option > Resume by ID
+fn resume_with_an_id_opens_that_session_in_the_directory_of_the_run() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent_that_loads())
+            .open_session(Some("open.jsonl".into())),
+    );
+    let mut terminal = fixture.lott_with(&["--resume".as_ref(), "s9".as_ref()], &[]);
+
+    let request: Value = serde_json::from_str(&fixture.wait_for_lines("open.jsonl")[0]).unwrap();
+
+    assert_eq!(request["method"], "session/load");
+    assert_eq!(request["params"]["sessionId"], "s9");
+    let cwd = PathBuf::from(request["params"]["cwd"].as_str().expect("a cwd"));
+    assert_eq!(
+        cwd.canonicalize().unwrap(),
+        fixture.dir.path().canonicalize().unwrap()
+    );
+    quit(&mut terminal);
+}
+
+// Scenario: sessions > Continue the last session > Newest session on the second page
+fn continue_opens_the_newest_session_of_the_directory() {
+    let fixture = Fixture::new(
+        Script::new()
+            .handshake(agent_that_loads())
+            .list_sessions(
+                json!([{ "sessionId": "s1", "cwd": "/work/app", "updatedAt": "2026-12-01T00:00:00Z" }]),
+                Some("c2"),
+                None,
+            )
+            .list_sessions(
+                json!([{ "sessionId": "s2", "cwd": "/work/app", "updatedAt": "2026-12-05T00:00:00Z" }]),
+                None,
+                None,
+            )
+            .open_session(Some("open.jsonl".into())),
+    );
+    let mut terminal = fixture.lott_with(&["--continue".as_ref()], &[]);
+
+    let request: Value = serde_json::from_str(&fixture.wait_for_lines("open.jsonl")[0]).unwrap();
+
+    assert_eq!(request["method"], "session/load");
+    assert_eq!(request["params"]["sessionId"], "s2");
     quit(&mut terminal);
 }

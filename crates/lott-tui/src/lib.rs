@@ -195,7 +195,15 @@ pub fn run(
     // Each command that runs ends with the program. This applies to each exit
     // that restored the terminal.
     host.kill_shells();
-    // The terminal is back. The stop of the agent can take some time.
+    // The terminal is back. An exit with status 0 writes its lines now.
+    if matches!(result, Ok(Exit::Quit)) {
+        let mut stdout = io::stdout().lock();
+        for line in state.exit_lines() {
+            let _ = writeln!(stdout, "{line}");
+        }
+        let _ = stdout.flush();
+    }
+    // The stop of the agent can take some time.
     if let Some(connection) = connection {
         connection.stop();
     }
