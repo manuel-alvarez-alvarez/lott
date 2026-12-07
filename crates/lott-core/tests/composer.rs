@@ -148,19 +148,22 @@ fn word_left_two_times_moves_before_the_second_word() {
 #[test]
 fn ctrl_a_on_a_wrapped_line_moves_to_the_start_of_the_first_visual_row() {
     let mut state = State::default();
-    // 12 screen columns -> 10 text columns inside the border.
+    // 42 screen columns -> 40 text columns inside the border.
     state.update(Event::Resize {
-        columns: 12,
+        columns: 42,
         rows: 24,
     });
-    apply(&mut state, typed("0123456789abcdefghij12345"));
-    let layout = state.composer().layout(10);
+    apply(
+        &mut state,
+        typed(&format!("{}abcde", "0123456789".repeat(8))),
+    );
+    let layout = state.composer().layout(40);
     assert_eq!(layout.rows.len(), 3);
     assert_eq!(layout.cursor_row, 2);
 
     state.update(key("ctrl+a"));
 
-    let layout = state.composer().layout(10);
+    let layout = state.composer().layout(40);
     assert_eq!(state.composer().cursor(), 0);
     assert_eq!(layout.cursor_row, 0);
     assert_eq!(layout.cursor_col, 0);

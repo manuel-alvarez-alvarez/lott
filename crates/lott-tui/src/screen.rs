@@ -69,6 +69,20 @@ pub fn view_at(state: &State, frame: &mut Frame, now: Instant) {
 /// Draw `state` on the full frame, as it looks at `now` and wall-clock `wall`.
 pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime) {
     crate::hits::clear();
+    let area = frame.area();
+    if lott_core::too_small(area.width, area.height) {
+        // Only one centred line shows. The state stays as it is.
+        let row = Rect {
+            y: area.y + area.height / 2,
+            height: area.height.min(1),
+            ..area
+        };
+        frame.render_widget(
+            Paragraph::new(lott_core::TOO_SMALL).alignment(ratatui::layout::Alignment::Center),
+            row,
+        );
+        return;
+    }
     let pal = Palette::of(state);
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());

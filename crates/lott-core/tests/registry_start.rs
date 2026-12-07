@@ -609,7 +609,7 @@ fn a_new_consent_dialog_starts_at_the_first_line() {
     let mut state = picker_with(vec![binary_entry(None)]);
     state.update(Event::Resize {
         columns: 40,
-        rows: 8,
+        rows: 10,
     });
     accept(&mut state);
     for _ in 0..5 {

@@ -277,6 +277,15 @@ fn main() -> ExitCode {
         let _ = writeln!(std::io::stderr(), "lott: {error}");
         return ExitCode::FAILURE;
     }
+    // A terminal with no screen control shows only the screen reader mode.
+    let term = env.get("TERM").unwrap_or_default();
+    if !loaded.config.settings().ui.screen_reader && (term.is_empty() || term == "dumb") {
+        let _ = writeln!(
+            std::io::stderr(),
+            "This terminal cannot show lott. Use --screen-reader."
+        );
+        return ExitCode::FAILURE;
+    }
 
     // 4. Find the agent of a name before taking the terminal.
     let settings = loaded.config.settings();

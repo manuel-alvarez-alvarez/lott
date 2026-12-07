@@ -165,18 +165,18 @@ fn interleaved_message_ids_assemble_in_first_seen_order() {
     state.update(update("s1", agent_chunk(Some("m2"), "B1")));
     state.update(update("s1", agent_chunk(Some("m1"), "A2")));
 
-    let terminal = draw(&state, 30, 10);
+    let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    "A1A2                          "
-    "                              "
-    "B1                            "
-    "                              "
-    "                              "
-    "                              "
-    "┌────────────────────────────┐"
-    "│Connecting                  │"
-    "└────────────────────────────┘"
-    "? help · / commands · @ files "
+    "A1A2                                    "
+    "                                        "
+    "B1                                      "
+    "                                        "
+    "                                        "
+    "                                        "
+    "┌──────────────────────────────────────┐"
+    "│Connecting                            │"
+    "└──────────────────────────────────────┘"
+    "? help · / commands · @ files           "
     "#);
 }
 
@@ -533,8 +533,8 @@ soft2
     let mut ascii_state = State::new(ascii_settings, Vec::new());
     ascii_state.update(opened("s1"));
     ascii_state.update(update("s1", agent_chunk(None, "- a\n\n> q\n\n---")));
-    let ascii_lines = transcript_rows(&ascii_state, 30, 12);
-    assert_eq!(&ascii_lines[..5], ["- a", "", "> q", "", &"-".repeat(30)]);
+    let ascii_lines = transcript_rows(&ascii_state, 40, 12);
+    assert_eq!(&ascii_lines[..5], ["- a", "", "> q", "", &"-".repeat(40)]);
 }
 
 // Scenario: transcript > Markdown in an agent message > Construct that is not in the table
@@ -576,7 +576,7 @@ fn open_bold_shows_text_in_bold_with_no_asterisks() {
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "**impor")));
 
-    let terminal = draw(&state, 30, 10);
+    let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_eq!(row_text(buffer, 0).trim_end(), "impor");
     assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
@@ -592,7 +592,7 @@ fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
     state.update(update("s1", agent_chunk(None, "```\na")));
     state.update(update("s1", agent_chunk(None, "\n```\nDone")));
 
-    let terminal = draw(&state, 30, 10);
+    let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_eq!(row_text(buffer, 0).trim_end(), "a");
     assert_eq!(row_text(buffer, 1).trim_end(), "Done");
@@ -629,7 +629,7 @@ fn code_block_without_language_shows_code_background_and_no_label_row() {
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "```\nx = 1\n```")));
 
-    let terminal = draw(&state, 30, 10);
+    let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_eq!(row_text(buffer, 0).trim_end(), "x = 1");
     assert_eq!(row_text(buffer, 1).trim_end(), "");
@@ -913,7 +913,7 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     let mut shown = State::new(shown_settings, Vec::new());
     shown.update(opened("s1"));
     shown.update(update("s1", thought_chunk(None, "one\n\ntwo")));
-    let terminal = draw(&shown, 30, 10);
+    let terminal = draw(&shown, 40, 10);
     let buf = terminal.backend().buffer();
     assert_eq!(row_text(buf, 0).trim_end(), "one");
     assert_eq!(row_text(buf, 2).trim_end(), "two");
@@ -926,7 +926,7 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     hidden.update(opened("s1"));
     hidden.update(update("s1", thought_chunk(None, "secret")));
     hidden.update(update("s1", agent_chunk(None, "Done")));
-    let rows = transcript_rows(&hidden, 30, 10);
+    let rows = transcript_rows(&hidden, 40, 10);
     assert_eq!(rows[0], "Done");
     assert!(
         rows.iter()

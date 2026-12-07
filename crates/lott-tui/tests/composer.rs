@@ -165,21 +165,24 @@ fn moving_cursor_above_the_view_scrolls_the_composer_up() {
 #[test]
 fn long_line_wraps_after_the_last_whitespace_that_fits() {
     let mut state = State::default();
-    // 22 screen columns = 20 text columns inside the border.
+    // 42 screen columns = 40 text columns inside the border.
     state.update(Event::Resize {
-        columns: 22,
+        columns: 42,
         rows: 24,
     });
-    apply(&mut state, typed("alpha beta gamma delta"));
+    apply(
+        &mut state,
+        typed("alpha beta gamma delta epsilon zeta theta"),
+    );
 
-    let terminal = screen_of(&state, 22, 24);
+    let terminal = screen_of(&state, 42, 24);
     let shown: Vec<String> = composer_rows(&state, &terminal)
         .into_iter()
         .map(|row| row.trim_end().to_owned())
         .collect();
 
-    assert_eq!(shown, ["alpha beta gamma", "delta"]);
-    assert_eq!(state.draft(), "alpha beta gamma delta");
+    assert_eq!(shown, ["alpha beta gamma delta epsilon zeta", "theta"]);
+    assert_eq!(state.draft(), "alpha beta gamma delta epsilon zeta theta");
 }
 
 // Scenario: composer > Line wrap > Long word
@@ -187,19 +190,19 @@ fn long_line_wraps_after_the_last_whitespace_that_fits() {
 fn word_wider_than_the_text_width_breaks_at_the_text_width() {
     let mut state = State::default();
     state.update(Event::Resize {
-        columns: 22,
+        columns: 42,
         rows: 24,
     });
-    let text = "x".repeat(25);
+    let text = "x".repeat(45);
     apply(&mut state, typed(&text));
 
-    let terminal = screen_of(&state, 22, 24);
+    let terminal = screen_of(&state, 42, 24);
     let shown: Vec<String> = composer_rows(&state, &terminal)
         .into_iter()
         .map(|row| row.trim_end().to_owned())
         .collect();
 
-    assert_eq!(shown, ["x".repeat(20), "x".repeat(5)]);
+    assert_eq!(shown, ["x".repeat(40), "x".repeat(5)]);
     assert_eq!(state.draft(), text);
 }
 
@@ -436,10 +439,13 @@ fn a_suggestion_shows_as_dim_text_in_the_empty_composer() {
 #[test]
 fn a_suggestion_shows_only_its_first_line_cut_to_the_width() {
     use lott_core::model::ContentBlock;
-    let text = "Run all the tests of the workspace\nthen commit";
+    let text = "Run all the tests of the whole workspace again\nthen commit";
     let state = connected_with_suggestion(vec![vec![ContentBlock::Text(text.into())]]);
-    let terminal = screen_of(&state, 20, 12);
-    assert_eq!(composer_rows(&state, &terminal)[0], "Run all the tests…");
+    let terminal = screen_of(&state, 42, 12);
+    assert_eq!(
+        composer_rows(&state, &terminal)[0],
+        "Run all the tests of the whole workspac…"
+    );
 }
 
 #[test]
@@ -449,9 +455,14 @@ fn a_paste_chip_shows_its_label_and_a_wide_chip_is_cut() {
     let terminal = screen_of(&state, 80, 24);
     assert!(composer_rows(&state, &terminal)[0].starts_with("[Pasted #1 +10 lines]"));
 
-    // The text width is 10 columns: 9 columns of label and the ellipsis.
-    let terminal = screen_of(&state, 12, 12);
-    assert_eq!(composer_rows(&state, &terminal)[0], "[Pasted #…");
+    // At a text width of 10 columns: 9 columns of label and the ellipsis.
+    // A screen that small shows only `Terminal too small`, so the layout gives the row.
+    let draft = state.composer();
+    let layout = draft.layout(10);
+    assert_eq!(
+        layout.display_row(draft, 0, lott_core::safety::DisplayOptions::unicode()),
+        "[Pasted #…"
+    );
 }
 
 #[test]

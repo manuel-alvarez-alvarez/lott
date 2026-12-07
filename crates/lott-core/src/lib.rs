@@ -205,6 +205,17 @@ struct ScreenSize {
     rows: u16,
 }
 
+/// The smallest terminal that shows the full screen.
+pub const SMALLEST_SCREEN: (u16, u16) = (40, 10);
+
+/// The one line of a screen that is smaller than [`SMALLEST_SCREEN`].
+pub const TOO_SMALL: &str = "Terminal too small";
+
+/// Whether a terminal of this size is too small for the full screen.
+pub fn too_small(columns: u16, rows: u16) -> bool {
+    columns < SMALLEST_SCREEN.0 || rows < SMALLEST_SCREEN.1
+}
+
 impl Default for ScreenSize {
     fn default() -> Self {
         ScreenSize {
@@ -732,6 +743,27 @@ impl State {
             self.previous_yank = self.yank.take();
             self.footer_message = None;
             self.footer_since = None;
+        }
+        // A screen that is too small takes only the keys of `app.cancel_or_quit`.
+        if !self.screen_reader() && too_small(self.screen.columns, self.screen.rows) {
+            match event {
+                Event::Key(key)
+                    if self
+                        .keymap
+                        .keys(Context::Global, "app.cancel_or_quit")
+                        .contains(&key) =>
+                {
+                    self.run(registered("app.cancel_or_quit"), now);
+                    return;
+                }
+                Event::Key(_)
+                | Event::Paste(_)
+                | Event::Mouse(_)
+                | Event::Wheel { .. }
+                | Event::Click(_)
+                | Event::Select(_) => return,
+                _ => {}
+            }
         }
         match event {
             Event::Key(key) if self.screen_reader() && !self.reader_passthrough => {
