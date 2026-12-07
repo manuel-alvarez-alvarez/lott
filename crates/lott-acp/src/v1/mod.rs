@@ -8,9 +8,9 @@
 //! [`Machine`] holds the rules: lines and commands in, lines and model events
 //! out. [`V1`] runs a machine on the streams of the agent process.
 
-mod machine;
-mod read;
-mod write;
+pub(crate) mod machine;
+pub(crate) mod read;
+pub(crate) mod write;
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ impl Protocol for V1 {
     }
 }
 
-fn emit_wire(
+pub(crate) fn emit_wire(
     items: Vec<WireItem>,
     tap: Option<&Arc<dyn WireTap>>,
     report: &(dyn Fn(Report) + Send),
@@ -109,7 +109,7 @@ fn emit_wire(
 }
 
 /// The kind of a line: a JSON-RPC 2.0 message, a response, or neither.
-fn classify_line(line: &str) -> Line {
+pub(crate) fn classify_line(line: &str) -> Line {
     let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
         return Line::Invalid;
     };

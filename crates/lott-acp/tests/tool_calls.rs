@@ -1,4 +1,4 @@
-//! The `tool-calls` capability on the whole path of a v1 agent: the machine
+//! The `tool-calls` capability on the whole path of an agent: the machine
 //! reads the lines of the agent, and the state of `lott-core` shows the rows.
 
 use std::time::{Duration, Instant};
@@ -117,4 +117,157 @@ fn a_replayed_completed_tool_call_shows_a_check_and_no_duration() {
     run.respond(id, json!({}));
 
     assert_eq!(run.rows(), ["✓ Work"]);
+}
+
+/// The stop of one tool call or terminal, on the whole path of a v2 agent.
+mod v2 {
+    use lott_acp::v2::{Machine, Output};
+    use lott_core::settings::Settings;
+    use lott_core::{Event, ModelCommand, State};
+    use lott_fake_agent::{initialize_result_v2, session_update, terminal_update_v2};
+    use serde_json::{Value, json};
+
+    struct Loop {
+        machine: Machine,
+        state: State,
+        lines: Vec<Value>,
+    }
+
+    impl Loop {
+        /// A v2 agent with the session `s1` and the tool call `t1` in
+        /// progress, which the agent lets `lott` stop.
+        fn new() -> Self {
+            let mut settings = Settings::default();
+            settings.ui.animations = false;
+            let mut machine = Machine::new("fake-agent");
+            let start = machine.start();
+            let mut this = Loop {
+                machine,
+                state: State::new(settings, Vec::new()),
+                lines: Vec::new(),
+            };
+            this.absorb(start);
+            this.respond(1, initialize_result_v2(json!({ "session": {} })));
+            let id = this.id_of("session/new");
+            this.respond(id, json!({ "sessionId": "s1" }));
+            this.tool(json!({ "title": "Run", "status": "in_progress",
+                "capabilities": { "cancel": {} }, "content": [{ "type": "terminal", "terminalId": "term1" }] }));
+            this
+        }
+
+        fn absorb(&mut self, outputs: Vec<Output>) {
+            for output in outputs {
+                match output {
+                    Output::Line(line) => self.lines.push(serde_json::from_str(&line).unwrap()),
+                    Output::Event(event) => self.state.update(Event::Agent(event)),
+                    other => panic!("an unexpected output: {other:?}"),
+                }
+            }
+            for command in self.state.take_commands() {
+                let outputs = self.machine.command(command);
+                self.absorb(outputs);
+            }
+        }
+
+        fn line(&mut self, line: &str) {
+            let outputs = self.machine.receive(line);
+            self.absorb(outputs);
+        }
+
+        fn respond(&mut self, id: u64, result: Value) {
+            self.line(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+        }
+
+        fn respond_error(&mut self, id: u64, code: i64, message: &str) {
+            let error = json!({ "code": code, "message": message });
+            self.line(&json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string());
+        }
+
+        fn id_of(&self, method: &str) -> u64 {
+            self.lines
+                .iter()
+                .rev()
+                .find(|line| line["method"] == method)
+                .and_then(|line| line["id"].as_u64())
+                .unwrap_or_else(|| panic!("lott sent {method}"))
+        }
+
+        fn tool(&mut self, fields: Value) {
+            let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1" });
+            for (key, value) in fields.as_object().unwrap() {
+                update[key] = value.clone();
+            }
+            self.line(&session_update("s1", update));
+        }
+
+        fn command(&mut self, command: ModelCommand) {
+            let outputs = self.machine.command(command);
+            self.absorb(outputs);
+        }
+
+        fn first_row(&self) -> String {
+            self.state.transcript_frame(80, 20).rows[0].plain_text()
+        }
+    }
+
+    fn stop_call(run: &mut Loop) -> u64 {
+        run.command(ModelCommand::CancelToolCall {
+            session: "s1".into(),
+            tool_call: "t1".into(),
+        });
+        run.id_of("tool_call/cancel")
+    }
+
+    // Scenario: tool-calls > Result of a stop request > Agent accepts the stop
+    #[test]
+    fn the_row_changes_only_with_the_update_of_the_agent() {
+        let mut run = Loop::new();
+        let id = stop_call(&mut run);
+        run.respond(id, json!({}));
+        assert!(run.first_row().starts_with('●'), "{}", run.first_row());
+        run.tool(json!({ "status": "cancelled" }));
+        assert!(run.first_row().starts_with('⊘'), "{}", run.first_row());
+    }
+
+    // Scenario: tool-calls > Result of a stop request > Agent refuses the stop
+    #[test]
+    fn a_refused_stop_of_a_tool_call_shows_its_message() {
+        let mut run = Loop::new();
+        let id = stop_call(&mut run);
+        run.respond_error(id, -32602, "already final");
+        assert_eq!(
+            run.state.footer_message(),
+            Some("The agent cannot stop this tool call")
+        );
+    }
+
+    // Scenario: tool-calls > Result of a stop request > Agent refuses the stop of a terminal
+    #[test]
+    fn a_refused_stop_of_a_terminal_shows_its_message() {
+        let mut run = Loop::new();
+        run.line(&terminal_update_v2(
+            "s1",
+            "term1",
+            json!({ "capabilities": { "cancel": {} } }),
+        ));
+        run.command(ModelCommand::CancelTerminal {
+            session: "s1".into(),
+            terminal: "term1".into(),
+        });
+        let id = run.id_of("terminal/cancel");
+        run.respond_error(id, -32602, "already ended");
+        assert_eq!(
+            run.state.footer_message(),
+            Some("The agent cannot stop this terminal")
+        );
+    }
+
+    // Scenario: tool-calls > Result of a stop request > Other error of a stop
+    #[test]
+    fn another_error_of_a_stop_shows_the_error_text() {
+        let mut run = Loop::new();
+        let id = stop_call(&mut run);
+        run.respond_error(id, -32603, "busy");
+        assert_eq!(run.state.footer_message(), Some("Error -32603: busy"));
+    }
 }

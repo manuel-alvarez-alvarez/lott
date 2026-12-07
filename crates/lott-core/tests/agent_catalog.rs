@@ -8,7 +8,7 @@ use lott_core::catalog::{
     AgentRowKind, RegistryAvailability, RegistryEntry, RegistryStatus, SelectedAgent,
     is_valid_agent_name, named_agent_command,
 };
-use lott_core::settings::AgentSettings;
+use lott_core::settings::{AgentSettings, Protocol};
 use lott_core::shell::{Focus, Overlay};
 use lott_core::{
     AgentCommand, AgentEvent, AgentFailure, Connection, Event, Exit, FailureKind, Key, Settings,
@@ -306,6 +306,7 @@ fn accepting_a_named_agent_in_the_picker_starts_it_and_sets_its_identity() {
             program: "fake-agent".into(),
             args: vec!["--flag".into(), "two words".into()],
             env: BTreeMap::from([("FAKE_MODE".into(), "b".into())]),
+            protocol: Default::default(),
         })
     );
     // Once started, the picker must not open again.
@@ -435,12 +436,12 @@ fn named_agent_validation_and_command_building_obey_the_spec() {
 
     let mut entry = agent("fake-agent --flag");
     entry.args = vec!["~/dir".into(), "$HOME".into()];
-    let cmd = named_agent_command(&entry).expect("command");
+    let cmd = named_agent_command(&entry, Protocol::V1).expect("command");
     assert_eq!(cmd.program, "fake-agent --flag");
     assert_eq!(cmd.args, ["~/dir", "$HOME"]);
 
     let empty = AgentSettings::default();
-    assert_eq!(named_agent_command(&empty), None);
+    assert_eq!(named_agent_command(&empty, Protocol::V1), None);
 
     let view_row_check = AgentRowKind::Named {
         command: "fake-agent".into(),

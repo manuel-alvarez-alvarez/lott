@@ -194,6 +194,8 @@ pub struct Message {
     pub content: Vec<ContentBlock>,
     /// The prompt that `lott` sent, for the user message that it added.
     pub prompt: Option<SentPrompt>,
+    /// The agent did not take the prompt (v2), with the cause for the user.
+    pub not_sent: Option<String>,
 }
 
 impl Message {
@@ -203,6 +205,7 @@ impl Message {
             id,
             content: Vec::new(),
             prompt: None,
+            not_sent: None,
         }
     }
 }
@@ -393,6 +396,8 @@ pub struct FileChange {
     pub old_path: Option<PathBuf>,
     /// `binary`, `directory` or `symlink`, as the agent sent it.
     pub file_type: Option<String>,
+    /// The MIME type of the file, as the agent sent it.
+    pub mime_type: Option<String>,
 }
 
 /// The patch of a v2 diff.

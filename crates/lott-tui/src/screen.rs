@@ -1636,6 +1636,9 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
     }
 }
 
+/// The start view text for an agent that offers no sessions.
+const NO_SESSIONS: &str = "The agent offers no sessions";
+
 /// The name and the version, the connection state, then each note.
 fn start_view(state: &State) -> Text<'_> {
     let pal = Palette::of(state);
@@ -1647,6 +1650,10 @@ fn start_view(state: &State) -> Text<'_> {
         text.lines
             .push(Line::from("Session failed").style(pal.text(Role::Error)));
         text.lines.push(Line::from(error));
+    } else if state.abilities().no_sessions
+        && matches!(state.connection(), Connection::Connected { .. })
+    {
+        text.lines.push(Line::from(NO_SESSIONS));
     } else if let Some(notice) = state.start_login_notice() {
         text.lines
             .push(Line::from(notice).style(pal.text(Role::Warning)));

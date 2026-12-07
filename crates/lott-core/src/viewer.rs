@@ -9,7 +9,7 @@ use crate::shell::Overlay;
 use crate::transcript::source::{self, ChildInfo};
 use crate::transcript::viewer::{CodeList, Jump, Search};
 use crate::transcript::{self, CursorMove, ViewerFrame, ViewerState};
-use crate::{CopyRequest, Key, KeyCode, State};
+use crate::{CopyRequest, Key, KeyCode, ModelCommand, State};
 
 const NO_CODE_BLOCK: &str = "No code block here";
 const NO_AGENT_MESSAGE: &str = "No agent message to copy";
@@ -27,6 +27,7 @@ pub struct ExportRequest {
 }
 
 const NOTHING_TO_STOP: &str = "Nothing to stop here";
+const CANNOT_STOP: &str = "The agent does not let you stop this";
 const NO_SUBAGENT: &str = "No subagent here";
 
 /// The footer message of a copy of `text`.
@@ -89,6 +90,38 @@ impl State {
             }
             _ => false,
         }
+    }
+
+    /// The stop of the tool call at the cursor: `None` when the cursor is not
+    /// on a tool call, and `Some(None)` when the agent lets `lott` stop neither
+    /// the tool call nor one of its display terminals.
+    ///
+    /// The tool call goes first. Then the first display terminal of the tool
+    /// call that runs and that the agent lets `lott` stop.
+    fn cursor_tool_call_stop(&self) -> Option<Option<ModelCommand>> {
+        let session = self.on_screen()?;
+        let index = transcript::viewer_cursor(session)?;
+        let Item::ToolCall(call) = &session.timeline.items()[index] else {
+            return None;
+        };
+        if call.can_cancel {
+            return Some(Some(ModelCommand::CancelToolCall {
+                session: session.id.clone(),
+                tool_call: call.id.clone(),
+            }));
+        }
+        let terminal = call.content.iter().find_map(|content| match content {
+            ToolContent::Terminal(id) => session
+                .terminals
+                .get(id)
+                .filter(|terminal| terminal.can_cancel && terminal.exit.is_none())
+                .map(|_| id.clone()),
+            _ => None,
+        });
+        Some(terminal.map(|terminal| ModelCommand::CancelTerminal {
+            session: session.id.clone(),
+            terminal,
+        }))
     }
 
     /// The session on screen, the viewer state and the settings, as borrows that do not clash.
@@ -252,6 +285,11 @@ impl State {
             "view.cancel_item" => {
                 if self.cursor_is_subagent(false) {
                     self.viewer_cancel_subagent();
+                } else if let Some(stop) = self.cursor_tool_call_stop() {
+                    match stop {
+                        Some(command) => self.commands.push(command),
+                        None => self.say(CANNOT_STOP.to_owned()),
+                    }
                 } else {
                     self.say(NOTHING_TO_STOP.to_owned());
                 }

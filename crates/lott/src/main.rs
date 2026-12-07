@@ -284,12 +284,17 @@ fn main() -> ExitCode {
     let mut registry_start: Option<(lott_core::IndexLoad, String)> = None;
     let (command, selected_agent) =
         match command_line.resolve_target(settings.default_agent.as_deref()) {
-            ResolvedTarget::Program(command) => {
+            ResolvedTarget::Program(mut command) => {
+                command.protocol = settings.protocol;
                 let identity = program_identity(&command, &cwd, &env);
                 (Some(command), Some(SelectedAgent::Program { identity }))
             }
             ResolvedTarget::Agent(name) => {
-                if let Some(command) = settings.agents.get(&name).and_then(named_agent_command) {
+                if let Some(command) = settings
+                    .agents
+                    .get(&name)
+                    .and_then(|agent| named_agent_command(agent, settings.protocol))
+                {
                     (Some(command), Some(SelectedAgent::Named { name }))
                 } else {
                     // The name is not a configured agent: ask the registry.

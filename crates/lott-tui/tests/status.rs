@@ -116,6 +116,7 @@ fn all_abilities() -> Abilities {
         audio_prompt: true,
         embedded_context: true,
         steering: true,
+        no_sessions: false,
     }
 }
 

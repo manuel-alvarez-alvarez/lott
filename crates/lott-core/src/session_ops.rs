@@ -800,6 +800,10 @@ impl State {
     /// After the first handshake with no live session: open the session that
     /// the command line chose.
     pub(crate) fn begin_first_session(&mut self) {
+        // An agent that offers no sessions gets no session request.
+        if self.abilities.no_sessions {
+            return;
+        }
         match std::mem::take(&mut self.session_start) {
             StartSession::New => self.start_session(),
             StartSession::Continue => {

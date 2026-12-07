@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::agent::{AgentCommand, safe_text};
-use crate::settings::AgentSettings;
 pub use crate::settings::Distribution;
+use crate::settings::{AgentSettings, Protocol};
 
 /// Whether `name` matches `^[a-z][a-z0-9-]*$`.
 pub fn is_valid_agent_name(name: &str) -> bool {
@@ -20,12 +20,15 @@ pub fn is_valid_agent_name(name: &str) -> bool {
 
 /// Build the [`AgentCommand`] for a named agent, without splitting `command`,
 /// using a shell, or expanding `~` or variables.
-pub fn named_agent_command(agent: &AgentSettings) -> Option<AgentCommand> {
+///
+/// `protocol` is the setting `protocol`. The protocol of the agent wins over it.
+pub fn named_agent_command(agent: &AgentSettings, protocol: Protocol) -> Option<AgentCommand> {
     let command = agent.command.as_deref().filter(|c| !c.is_empty())?;
     Some(AgentCommand {
         program: OsString::from(command),
         args: agent.args.iter().map(OsString::from).collect(),
         env: agent.env.clone(),
+        protocol: agent.protocol.unwrap_or(protocol),
     })
 }
 

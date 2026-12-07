@@ -1505,7 +1505,7 @@ impl State {
     /// Send `session/new` for the directory of the run. The new session is
     /// starting, and it is the visible session at once.
     fn start_session(&mut self) {
-        if !matches!(self.connection, Connection::Connected { .. }) {
+        if !matches!(self.connection, Connection::Connected { .. }) || self.abilities.no_sessions {
             return;
         }
         let _ = self.start_session_for(self.directory.clone(), self.additional_dirs.clone());
@@ -2464,11 +2464,12 @@ impl State {
                 };
                 match row.kind {
                     AgentRowKind::Named { .. } => {
+                        let protocol = self.settings.protocol;
                         let Some(command) = self
                             .settings
                             .agents
                             .get(&row.id)
-                            .and_then(catalog::named_agent_command)
+                            .and_then(|agent| catalog::named_agent_command(agent, protocol))
                         else {
                             return;
                         };
@@ -5984,7 +5985,9 @@ fn command_session(command: &ModelCommand) -> Option<&SessionId> {
         | ModelCommand::SetTitle { session, .. }
         | ModelCommand::SetOption { session, .. }
         | ModelCommand::CloseSession(session)
-        | ModelCommand::Interrupt(session) => Some(session),
+        | ModelCommand::Interrupt(session)
+        | ModelCommand::CancelToolCall { session, .. }
+        | ModelCommand::CancelTerminal { session, .. } => Some(session),
         ModelCommand::Retry(inner) => command_session(inner),
         ModelCommand::NewSession { .. }
         | ModelCommand::OpenSession { .. }

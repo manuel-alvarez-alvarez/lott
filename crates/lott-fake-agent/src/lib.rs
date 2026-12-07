@@ -1,6 +1,7 @@
 //! Fake agent for tests. Other crates use it as a development dependency only.
 //!
-//! The fake agent speaks ACP v1 on stdio. A [`Script`] tells it each step.
+//! The fake agent speaks ACP v1 or ACP v2 on stdio. A [`Script`] tells it
+//! each step. The helpers with `v2` in their name build ACP v2 messages.
 //! The steps can also break the protocol, so that tests can check failures.
 //! The agent reads the script from the file that [`SCRIPT_VARIABLE`] names.
 
@@ -547,6 +548,46 @@ pub fn initialize_result_with_auth(
     result["agentCapabilities"] = capabilities;
     result["authMethods"] = auth_methods;
     result
+}
+
+/// A valid ACP v2 `initialize` result with these capabilities and the agent
+/// information of the fake agent.
+pub fn initialize_result_v2(capabilities: Value) -> Value {
+    json!({
+        "protocolVersion": 2,
+        "info": { "name": "fake", "version": "0.0.0" },
+        "capabilities": capabilities,
+    })
+}
+
+/// An ACP v2 `state_update` of `session` with these fields, as one line.
+pub fn state_update_v2(session: &str, fields: Value) -> String {
+    session_update(session, with_kind("state_update", fields))
+}
+
+/// An ACP v2 `terminal_update` of `session` with these fields, as one line.
+pub fn terminal_update_v2(session: &str, terminal: &str, fields: Value) -> String {
+    let mut update = with_kind("terminal_update", fields);
+    update["terminalId"] = json!(terminal);
+    session_update(session, update)
+}
+
+/// An ACP v2 whole message of the kind `kind` (`user_message`,
+/// `agent_message` or `agent_thought`) with one text block, as one line.
+pub fn message_v2(session: &str, kind: &str, message_id: &str, text: &str) -> String {
+    let fields = json!({ "messageId": message_id, "content": [{ "type": "text", "text": text }] });
+    session_update(session, with_kind(kind, fields))
+}
+
+/// An update object of the kind `kind` with the fields of `fields`.
+fn with_kind(kind: &str, fields: Value) -> Value {
+    let mut update = json!({ "sessionUpdate": kind });
+    if let Value::Object(fields) = fields {
+        for (key, value) in fields {
+            update[key] = value;
+        }
+    }
+    update
 }
 
 /// A JSON-RPC notification of the agent, as one line.

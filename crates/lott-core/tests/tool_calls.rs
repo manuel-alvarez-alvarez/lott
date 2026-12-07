@@ -1264,6 +1264,7 @@ fn change(operation: &str, path: &str) -> FileChange {
         path: path.into(),
         old_path: None,
         file_type: None,
+        mime_type: None,
     }
 }
 
@@ -2010,4 +2011,72 @@ fn an_empty_line_of_a_failed_text_keeps_its_row_and_counts() {
         },
     );
     assert_eq!(trimmed(&state)[1..], ["e1", "", "e3", "… +1 lines"]);
+}
+
+/// The tool call `t1` in progress, in the viewer, with the commands of the
+/// state taken.
+fn stop_in_viewer(state: &mut State) -> Vec<lott_core::ModelCommand> {
+    press(state, "f3");
+    state.take_commands();
+    press(state, "x");
+    state.take_commands()
+}
+
+// Scenario: tool-calls > Stop one tool call or terminal > Tool call with the cancel capability
+#[test]
+fn x_on_a_tool_call_with_the_cancel_capability_stops_it() {
+    let mut state = compact();
+    send(
+        &mut state,
+        ToolCallUpdate {
+            can_cancel: Field::Value(true),
+            ..titled("t1", "Run", ToolStatus::InProgress)
+        },
+    );
+    assert_eq!(
+        stop_in_viewer(&mut state),
+        [lott_core::ModelCommand::CancelToolCall {
+            session: "s1".into(),
+            tool_call: "t1".into(),
+        }]
+    );
+}
+
+// Scenario: tool-calls > Stop one tool call or terminal > Terminal with the cancel capability
+#[test]
+fn x_on_a_tool_call_stops_its_terminal_with_the_cancel_capability() {
+    let mut state = compact();
+    send(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![
+                ToolContent::Terminal("term0".into()),
+                ToolContent::Terminal("term1".into()),
+            ]),
+            ..titled("t1", "Run", ToolStatus::InProgress)
+        },
+    );
+    state.update(update(terminal("term0", |_| {})));
+    state.update(update(terminal("term1", |t| {
+        t.can_cancel = Field::Value(true)
+    })));
+    assert_eq!(
+        stop_in_viewer(&mut state),
+        [lott_core::ModelCommand::CancelTerminal {
+            session: "s1".into(),
+            terminal: "term1".into(),
+        }]
+    );
+}
+
+// Scenario: tool-calls > Stop one tool call or terminal > v1 tool call
+#[test]
+fn x_on_a_tool_call_without_the_cancel_capability_sends_nothing() {
+    let mut state = compact();
+    send(&mut state, titled("t1", "Run", ToolStatus::InProgress));
+    assert!(stop_in_viewer(&mut state).is_empty());
+    assert_eq!(
+        state.footer_message(),
+        Some("The agent does not let you stop this")
+    );
 }

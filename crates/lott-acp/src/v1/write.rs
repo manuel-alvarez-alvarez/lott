@@ -8,7 +8,7 @@ use lott_core::{Abilities, FormValue, QuestionAnswer};
 use serde_json::{Map, Value, json};
 
 /// The `params` of the `initialize` request.
-pub(super) fn initialize() -> Value {
+pub(crate) fn initialize() -> Value {
     json!({
         "protocolVersion": 1,
         "clientInfo": { "name": "lott", "version": env!("CARGO_PKG_VERSION") },
@@ -32,7 +32,7 @@ pub(super) fn initialize() -> Value {
 
 /// The `params` of a session setup request: `cwd`, `mcpServers`, and
 /// `additionalDirectories` when the agent can take them and the run has some.
-pub(super) fn setup(
+pub(crate) fn setup(
     abilities: &Abilities,
     session: Option<&str>,
     cwd: &Path,
@@ -52,7 +52,7 @@ pub(super) fn setup(
 }
 
 /// The content blocks of a prompt that the agent can take.
-pub(super) fn prompt(abilities: &Abilities, content: &[ContentBlock]) -> Value {
+pub(crate) fn prompt(abilities: &Abilities, content: &[ContentBlock]) -> Value {
     let blocks: Vec<Value> = content
         .iter()
         .filter_map(|block| match block {
@@ -125,7 +125,7 @@ fn encode_base64(bytes: &[u8]) -> String {
 }
 
 /// The result of a question for an answer.
-pub(super) fn answer(answer: &QuestionAnswer) -> Value {
+pub(crate) fn answer(answer: &QuestionAnswer) -> Value {
     match answer {
         QuestionAnswer::Form(values) => {
             let content: Map<String, Value> = values
@@ -155,17 +155,17 @@ fn form_value(value: &FormValue) -> Value {
 }
 
 /// The result of a permission request that the user did not answer.
-pub(super) fn cancelled_permission() -> Value {
+pub(crate) fn cancelled_permission() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 
 /// The result of a question that the user did not answer.
-pub(super) fn cancelled_question() -> Value {
+pub(crate) fn cancelled_question() -> Value {
     json!({ "action": "cancel" })
 }
 
 /// The display text of a JSON-RPC error: `Error <code>: <message>`.
-pub(super) fn error_text(code: i64, message: &str) -> String {
+pub(crate) fn error_text(code: i64, message: &str) -> String {
     let message = message.replace("\r\n", " ").replace(['\n', '\r'], " ");
     let message = if message.trim().is_empty() {
         error_name(code).to_owned()
@@ -175,7 +175,7 @@ pub(super) fn error_text(code: i64, message: &str) -> String {
     format!("Error {code}: {message}")
 }
 
-pub(super) fn error_name(code: i64) -> &'static str {
+pub(crate) fn error_name(code: i64) -> &'static str {
     let names = [
         (ErrorCode::PARSE_ERROR, "parse error"),
         (ErrorCode::INVALID_REQUEST, "invalid request"),
@@ -193,6 +193,6 @@ pub(super) fn error_name(code: i64) -> &'static str {
 }
 
 /// The value of an error code of the SDK.
-pub(super) fn code(code: ErrorCode) -> i64 {
+pub(crate) fn code(code: ErrorCode) -> i64 {
     i64::from(code.value())
 }

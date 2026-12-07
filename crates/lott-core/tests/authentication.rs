@@ -25,6 +25,7 @@ fn state_with_methods(methods: Vec<AuthMethod>, abilities: Abilities) -> State {
         program: OsString::from("/opt/bin/fake-agent"),
         args: vec![OsString::from("--acp")],
         env: BTreeMap::new(),
+        protocol: Default::default(),
     });
     state.update(Event::Agent(AgentEvent::Abilities {
         abilities,

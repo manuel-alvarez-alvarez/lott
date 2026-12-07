@@ -16,31 +16,31 @@ use lott_core::model::{
 use lott_core::{AuthKind, AuthMethod};
 use serde_json::{Map, Value};
 
-pub(super) type Object = Map<String, Value>;
+pub(crate) type Object = Map<String, Value>;
 
 /// The string at `key`.
-pub(super) fn string(object: &Object, key: &str) -> Option<String> {
+pub(crate) fn string(object: &Object, key: &str) -> Option<String> {
     object.get(key)?.as_str().map(str::to_owned)
 }
 
 /// The object at `key`.
-pub(super) fn object<'a>(object: &'a Object, key: &str) -> Option<&'a Object> {
+pub(crate) fn object<'a>(object: &'a Object, key: &str) -> Option<&'a Object> {
     object.get(key)?.as_object()
 }
 
 /// Whether the value at `key` is an object. `null` and other types are absent.
-pub(super) fn has_object(object: &Object, key: &str) -> bool {
+pub(crate) fn has_object(object: &Object, key: &str) -> bool {
     object.get(key).is_some_and(Value::is_object)
 }
 
 /// Whether the value at `key` is `true`.
-pub(super) fn is_true(object: &Object, key: &str) -> bool {
+pub(crate) fn is_true(object: &Object, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool) == Some(true)
 }
 
 /// A patch field: absent keeps, `null` clears, a value replaces.
 /// A value that `read` cannot read keeps.
-pub(super) fn patch<T>(
+pub(crate) fn patch<T>(
     object: &Object,
     key: &str,
     read: impl FnOnce(&Value) -> Option<T>,
@@ -53,7 +53,7 @@ pub(super) fn patch<T>(
 }
 
 /// A field that only a value changes: absent and `null` keep.
-pub(super) fn keep<T>(
+pub(crate) fn keep<T>(
     object: &Object,
     key: &str,
     read: impl FnOnce(&Value) -> Option<T>,
@@ -64,12 +64,12 @@ pub(super) fn keep<T>(
         .map_or(Field::Keep, Field::Value)
 }
 
-pub(super) fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
 /// The items of a list that `read` can read, in their order.
-pub(super) fn list<T>(
+pub(crate) fn list<T>(
     value: &Value,
     flawed: &mut bool,
     mut read: impl FnMut(&Value, &mut bool) -> Option<T>,
@@ -93,7 +93,7 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 /// One content block. A block of an unknown type keeps its type name.
-pub(super) fn content_block(value: &Value) -> Option<ContentBlock> {
+pub(crate) fn content_block(value: &Value) -> Option<ContentBlock> {
     let block = value.as_object()?;
     let kind = block.get("type")?.as_str()?;
     Some(match kind {
@@ -145,7 +145,7 @@ fn base64_size(data: &str) -> u64 {
 }
 
 /// One content item of a tool call. An item of an unknown type keeps its type name.
-pub(super) fn tool_content(value: &Value) -> Option<ToolContent> {
+pub(crate) fn tool_content(value: &Value) -> Option<ToolContent> {
     let item = value.as_object()?;
     Some(match item.get("type")?.as_str()? {
         "content" => ToolContent::Content(content_block(item.get("content")?)?),
@@ -166,7 +166,7 @@ pub(super) fn tool_content(value: &Value) -> Option<ToolContent> {
 }
 
 /// One location of a tool call. A line of 0 is absent.
-pub(super) fn location(value: &Value) -> Option<Location> {
+pub(crate) fn location(value: &Value) -> Option<Location> {
     let item = value.as_object()?;
     let line = item
         .get("line")
@@ -180,7 +180,7 @@ pub(super) fn location(value: &Value) -> Option<Location> {
 }
 
 /// The kind of a tool call. An unknown kind is `other`.
-pub(super) fn tool_kind(value: &Value) -> Option<ToolKind> {
+pub(crate) fn tool_kind(value: &Value) -> Option<ToolKind> {
     Some(match value.as_str()? {
         "read" => ToolKind::Read,
         "edit" => ToolKind::Edit,
@@ -196,7 +196,7 @@ pub(super) fn tool_kind(value: &Value) -> Option<ToolKind> {
 }
 
 /// The status of a tool call. An unknown status is absent.
-pub(super) fn tool_status(value: &Value) -> Option<ToolStatus> {
+pub(crate) fn tool_status(value: &Value) -> Option<ToolStatus> {
     Some(match value.as_str()? {
         "pending" => ToolStatus::Pending,
         "in_progress" => ToolStatus::InProgress,
@@ -207,7 +207,7 @@ pub(super) fn tool_status(value: &Value) -> Option<ToolStatus> {
 }
 
 /// One entry of an items plan. Only `content` is required.
-pub(super) fn plan_entry(value: &Value) -> Option<PlanEntry> {
+pub(crate) fn plan_entry(value: &Value) -> Option<PlanEntry> {
     let entry = value.as_object()?;
     let field = |key| string(entry, key).unwrap_or_default();
     Some(PlanEntry {
@@ -229,7 +229,7 @@ pub(super) fn plan_entry(value: &Value) -> Option<PlanEntry> {
 }
 
 /// One config option. An option of an unknown type is dropped.
-pub(super) fn config_option(value: &Value, flawed: &mut bool) -> Option<ConfigOption> {
+pub(crate) fn config_option(value: &Value, flawed: &mut bool) -> Option<ConfigOption> {
     let option = value.as_object()?;
     let value = match option.get("type")?.as_str()? {
         "select" => ConfigValue::Select {
@@ -293,7 +293,7 @@ fn select_value(value: &Value, group: Option<&SelectGroup>) -> Option<SelectValu
 }
 
 /// One agent command. An `input` that `lott` cannot read is absent.
-pub(super) fn command(value: &Value) -> Option<AdvertisedCommand> {
+pub(crate) fn command(value: &Value) -> Option<AdvertisedCommand> {
     let command = value.as_object()?;
     Some(AdvertisedCommand {
         name: string(command, "name")?,
@@ -303,7 +303,7 @@ pub(super) fn command(value: &Value) -> Option<AdvertisedCommand> {
 }
 
 /// One option of a permission request. An unknown kind keeps its text.
-pub(super) fn permission_option(value: &Value) -> Option<PermissionOption> {
+pub(crate) fn permission_option(value: &Value) -> Option<PermissionOption> {
     let option = value.as_object()?;
     let kind = match option.get("kind")?.as_str()? {
         "allow_once" => OptionKind::AllowOnce,
@@ -320,7 +320,7 @@ pub(super) fn permission_option(value: &Value) -> Option<PermissionOption> {
 }
 
 /// The schema of a form. The fields keep the order of the JSON text.
-pub(super) fn form_schema(schema: &Object, flawed: &mut bool) -> FormSchema {
+pub(crate) fn form_schema(schema: &Object, flawed: &mut bool) -> FormSchema {
     let required = schema.get("required").map(strings).unwrap_or_default();
     let fields = object(schema, "properties")
         .map(|properties| {
@@ -418,7 +418,7 @@ fn form_value(value: &Value) -> Option<FormValue> {
 }
 
 /// A stop reason. An unknown stop reason keeps its text.
-pub(super) fn stop_reason(text: &str) -> StopReason {
+pub(crate) fn stop_reason(text: &str) -> StopReason {
     match text {
         "end_turn" => StopReason::EndTurn,
         "max_tokens" => StopReason::MaxTokens,
@@ -431,7 +431,7 @@ pub(super) fn stop_reason(text: &str) -> StopReason {
 }
 
 /// A reported state. An unknown state keeps its text.
-pub(super) fn reported_state(text: &str) -> ReportedState {
+pub(crate) fn reported_state(text: &str) -> ReportedState {
     match text {
         "idle" => ReportedState::Idle,
         "running" => ReportedState::Running,
@@ -442,7 +442,7 @@ pub(super) fn reported_state(text: &str) -> ReportedState {
 }
 
 /// A JSON-RPC error object: its code and its message.
-pub(super) fn error(value: &Value) -> TurnError {
+pub(crate) fn error(value: &Value) -> TurnError {
     let error = value.as_object();
     TurnError {
         code: error
@@ -454,7 +454,7 @@ pub(super) fn error(value: &Value) -> TurnError {
 }
 
 /// A severity. An unknown severity keeps its text.
-pub(super) fn severity(text: &str) -> Severity {
+pub(crate) fn severity(text: &str) -> Severity {
     match text {
         "info" => Severity::Info,
         "warning" => Severity::Warning,
@@ -465,7 +465,7 @@ pub(super) fn severity(text: &str) -> Severity {
 
 /// One auth method. A method without the type `terminal` is an agent method,
 /// or a legacy terminal method with a `terminal-auth` command.
-pub(super) fn auth_method(value: &Value) -> Option<AuthMethod> {
+pub(crate) fn auth_method(value: &Value) -> Option<AuthMethod> {
     let method = value.as_object()?;
     let kind = if method.get("type").and_then(Value::as_str) == Some("terminal") {
         AuthKind::Terminal {
@@ -504,7 +504,7 @@ fn environment(value: Option<&Value>) -> Vec<(String, String)> {
 }
 
 /// A time in the RFC 3339 form, such as `2026-05-01T12:00:00Z`.
-pub(super) fn timestamp(value: &Value) -> Option<SystemTime> {
+pub(crate) fn timestamp(value: &Value) -> Option<SystemTime> {
     let text = value.as_str()?;
     let number = |range: std::ops::Range<usize>| -> Option<i64> {
         let part = text.get(range)?;

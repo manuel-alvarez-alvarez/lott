@@ -115,6 +115,8 @@ impl CommandLine {
 
 /// What `lott` should do after reading the command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// The parse makes one action for each run, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Action {
     Help,
     Version,

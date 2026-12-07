@@ -262,12 +262,15 @@ impl State {
             return;
         }
         let is_binary = plan.install.is_some();
+        let protocol = self.settings.agent_protocol(&entry.id);
         self.registry_flow.started = Some((entry.id.clone(), entry.version.clone(), is_binary));
         self.registry_flow.package_start = (!is_binary).then(|| safe_text(&entry.name));
         self.registry_flow.active = None;
         self.agent_started = true;
         self.connection = Connection::Connecting;
-        self.pending_start = Some(plan.command);
+        let mut command = plan.command;
+        command.protocol = protocol;
+        self.pending_start = Some(command);
     }
 
     fn go_back(&mut self) {

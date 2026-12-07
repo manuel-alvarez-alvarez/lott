@@ -43,6 +43,7 @@ fn binary(archive: &str) -> RegistryEntry {
                 program: "/cache/agents/amp-acp/0.13.0/amp-acp".into(),
                 args: Vec::new(),
                 env: BTreeMap::new(),
+                protocol: Default::default(),
             },
             package: None,
             install: Some(InstallRequest {
@@ -72,6 +73,7 @@ fn package() -> RegistryEntry {
                     .map(OsString::from)
                     .to_vec(),
                 env: BTreeMap::new(),
+                protocol: Default::default(),
             },
             package: Some("@augmentcode/auggie@0.37.0".into()),
             install: None,

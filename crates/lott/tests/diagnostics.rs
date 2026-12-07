@@ -628,6 +628,7 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications() {
                 fixture.path("script.json").display().to_string(),
             )]
             .into(),
+            protocol: Default::default(),
         },
         Box::new(move |event| s.lock().unwrap().update(Event::Agent(event))),
     );

@@ -47,6 +47,7 @@ fn state_with(
         program: OsString::from(program),
         args: agent_args.iter().map(OsString::from).collect(),
         env: BTreeMap::new(),
+        protocol: Default::default(),
     });
     state.update(Event::Agent(AgentEvent::Abilities {
         abilities,

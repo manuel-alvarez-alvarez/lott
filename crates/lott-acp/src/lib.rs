@@ -1,31 +1,34 @@
 //! Agent connection layer of lott. It implements the port of `lott-core`.
 //!
 //! [`process`] runs the agent process. That part does not depend on the
-//! protocol version. [`v1`] holds each type and rule of ACP v1.
-//! A new protocol version adds a module beside [`v1`].
+//! protocol version. [`v1`] holds each type and rule of ACP v1, and [`v2`]
+//! each type and rule of ACP v2. The protocol of the [`AgentCommand`]
+//! selects the version.
 
 mod process;
 pub mod v1;
+pub mod v2;
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use lott_core::diagnostics::ClockTime;
+use lott_core::settings::Protocol;
 use lott_core::{AgentCommand, AgentEvent, AgentLink, AgentPort, WireTap};
 
-/// The agent port for ACP v1, on the standard streams of the agent process.
+/// The agent port for ACP, on the standard streams of the agent process.
 #[derive(Clone, Default)]
 pub struct Acp {
     tap: Option<Arc<dyn WireTap>>,
 }
 
 impl Acp {
-    /// Create an ACP v1 port with no external wire tap.
+    /// Create an ACP port with no external wire tap.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create an ACP v1 port that sends every wire message and error line to `tap`.
+    /// Create an ACP port that sends every wire message and error line to `tap`.
     pub fn with_tap(tap: Arc<dyn WireTap>) -> Self {
         Acp { tap: Some(tap) }
     }
@@ -45,7 +48,10 @@ impl AgentPort for Acp {
         command: AgentCommand,
         events: Box<dyn Fn(AgentEvent) + Send>,
     ) -> Box<dyn AgentLink> {
-        process::start(&command, events, &v1::V1, self.tap.clone())
+        match command.protocol {
+            Protocol::V1 => process::start(&command, events, &v1::V1, self.tap.clone(), None),
+            Protocol::V2 => v2::connect(command, events, self.tap.clone()),
+        }
     }
 }
 

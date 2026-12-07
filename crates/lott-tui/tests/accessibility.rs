@@ -1107,6 +1107,7 @@ fn the_login_confirmation_covers_the_smallest_screen() {
         program: "fake-agent".into(),
         args: Vec::new(),
         env: Default::default(),
+        protocol: Default::default(),
     });
     state.update(Event::Resize {
         columns: 40,

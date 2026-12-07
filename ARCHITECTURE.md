@@ -53,8 +53,13 @@ The port holds no protocol type.
 - `v1` holds each type and rule of ACP v1, behind the `Protocol` trait of `process`.
   It reads each message as JSON and takes the known parts, as decision D2 of the [design](openspec/changes/add-conversation-tui/design.md#d2-tolerant-decoding) tells.
   It takes the JSON-RPC error codes from the official ACP Rust SDK.
+- `v2` holds each type and rule of ACP v2, behind the same trait.
+  It reuses the readers and writers of `v1` for the values that the two versions share.
+  It takes the error codes and the idempotency key from the SDK feature `unstable_protocol_v2`.
+  When the agent selects v1, it stops the agent and starts it again for v1, as decision D24 tells.
 
-A new protocol version adds a module beside `v1`. It changes no other crate.
+The protocol of the `AgentCommand` selects the module.
+A new protocol version adds a module beside `v1` and `v2`. It changes no other crate.
 
 ## UI data flow
 

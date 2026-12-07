@@ -268,6 +268,7 @@ pub fn parse_entries(
                             program,
                             args,
                             env: package.env.clone(),
+                            ..AgentCommand::default()
                         },
                         Some(package.package.clone()),
                         None,
@@ -285,6 +286,7 @@ pub fn parse_entries(
                             program,
                             args: target.args.iter().map(OsString::from).collect(),
                             env: target.env.clone(),
+                            ..AgentCommand::default()
                         },
                         None,
                         Some(InstallRequest {

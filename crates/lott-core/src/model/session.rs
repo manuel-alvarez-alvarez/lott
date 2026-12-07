@@ -847,6 +847,14 @@ impl Session {
                 let draft = self.sending.take().and_then(|s| s.draft);
                 self.enqueue_front(content, draft);
             }
+            SessionUpdate::PromptNotSent { prompt, cause } => {
+                if let Some(place) = self.timeline.position(|item| {
+                    matches!(item, Item::Message(Message { prompt: Some(p), .. }) if p.id == prompt)
+                }) && let Item::Message(message) = self.timeline.at_mut(place)
+                {
+                    message.not_sent = Some(crate::safe_text(&cause));
+                }
+            }
             // The store of the sessions applies an announcement.
             SessionUpdate::Subagent(_) => {}
         }
@@ -1718,6 +1726,12 @@ pub enum SessionUpdate {
     TurnDropped,
     /// A prompt that the agent did not take goes back to the front of the queue.
     PromptReturned(PromptContent),
+    /// The agent did not take the prompt of an idle session (v2). Its user
+    /// message gets the mark `not sent`, with the cause for the user.
+    PromptNotSent {
+        prompt: PromptId,
+        cause: String,
+    },
 }
 
 /// An update of a tool call. An unknown ID makes the tool call.

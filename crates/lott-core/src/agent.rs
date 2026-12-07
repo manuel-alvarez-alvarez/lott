@@ -11,8 +11,10 @@ use std::time::SystemTime;
 
 use crate::diagnostics::LogEntry;
 use crate::model::{
-    FormValue, LocalId, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent, SessionId,
+    FormValue, LocalId, PendingRequest, PromptContent, PromptId, RequestId, SessionEvent,
+    SessionId, TerminalId, ToolCallId,
 };
+use crate::settings::Protocol;
 
 /// The command that starts the agent: a program, its arguments and environment
 /// entries.
@@ -24,6 +26,8 @@ pub struct AgentCommand {
     pub args: Vec<OsString>,
     /// Environment entries added to the environment of `lott`.
     pub env: BTreeMap<String, String>,
+    /// The ACP version that `lott` asks the agent for.
+    pub protocol: Protocol,
 }
 
 /// The port to an agent.
@@ -118,6 +122,16 @@ pub enum ModelCommand {
     },
     /// Interrupt the turn of a session.
     Interrupt(SessionId),
+    /// Stop one tool call that the agent lets `lott` stop.
+    CancelToolCall {
+        session: SessionId,
+        tool_call: ToolCallId,
+    },
+    /// Stop one display terminal that the agent lets `lott` stop.
+    CancelTerminal {
+        session: SessionId,
+        terminal: TerminalId,
+    },
     /// Answer a permission request. `None` cancels it.
     AnswerPermission {
         request: RequestId,
@@ -186,6 +200,8 @@ pub struct Abilities {
     pub audio_prompt: bool,
     pub embedded_context: bool,
     pub steering: bool,
+    /// The agent offers no sessions. `lott` then starts none.
+    pub no_sessions: bool,
 }
 
 /// A way to log in to the agent.

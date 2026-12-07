@@ -101,6 +101,7 @@ fn agent_identity_matches_each_row_of_the_table() {
         program: "fake-agent".into(),
         args: Vec::new(),
         env: BTreeMap::new(),
+        protocol: Default::default(),
     };
     assert_eq!(
         program_identity(&cmd_fake, &work_app, &env),
@@ -112,6 +113,7 @@ fn agent_identity_matches_each_row_of_the_table() {
         program: "./bin/agent".into(),
         args: Vec::new(),
         env: BTreeMap::new(),
+        protocol: Default::default(),
     };
     assert_eq!(
         program_identity(&cmd_rel, &work_app, &env),
@@ -123,6 +125,7 @@ fn agent_identity_matches_each_row_of_the_table() {
         program: "npx".into(),
         args: vec!["--yes".into(), "pkg-a".into()],
         env: BTreeMap::new(),
+        protocol: Default::default(),
     };
     assert_eq!(
         program_identity(&cmd_npx, &work_app, &env),
@@ -134,6 +137,7 @@ fn agent_identity_matches_each_row_of_the_table() {
         program: "no-such-program".into(),
         args: vec!["--flag".into()],
         env: BTreeMap::new(),
+        protocol: Default::default(),
     };
     assert_eq!(
         program_identity(&cmd_missing, &work_app, &env),
@@ -143,6 +147,7 @@ fn agent_identity_matches_each_row_of_the_table() {
         program: "./bin/missing".into(),
         args: Vec::new(),
         env: BTreeMap::new(),
+        protocol: Default::default(),
     };
     assert_eq!(
         program_identity(&cmd_missing_rel, &work_app, &env),

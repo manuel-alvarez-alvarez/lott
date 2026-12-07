@@ -1376,6 +1376,8 @@ impl Machine {
                 content,
             } => self.send_now(session, prompt, content, retry),
             ModelCommand::Interrupt(session) => self.interrupt(&session),
+            // ACP v1 has no stop of one tool call or one terminal.
+            ModelCommand::CancelToolCall { .. } | ModelCommand::CancelTerminal { .. } => {}
             ModelCommand::AnswerPermission { request, option } => {
                 let Some(index) = self.waiting.iter().position(|w| w.id == request) else {
                     return;
@@ -2282,6 +2284,7 @@ fn abilities(result: &Object) -> Abilities {
         audio_prompt: is_true(prompt, "audio"),
         embedded_context: is_true(prompt, "embeddedContext"),
         steering,
+        no_sessions: false,
     }
 }
 
@@ -2296,7 +2299,7 @@ fn mode_value(value: &Value) -> Option<SelectValue> {
     })
 }
 
-fn stored_session(value: &Value) -> Option<StoredSession> {
+pub(crate) fn stored_session(value: &Value) -> Option<StoredSession> {
     let session = value.as_object()?;
     Some(StoredSession {
         id: string(session, "sessionId")?.into(),
@@ -2307,7 +2310,7 @@ fn stored_session(value: &Value) -> Option<StoredSession> {
 }
 
 /// The token use of a turn. It needs the three counts.
-fn token_use(usage: &Object) -> Option<TokenUse> {
+pub(crate) fn token_use(usage: &Object) -> Option<TokenUse> {
     let count = |key| usage.get(key).and_then(Value::as_u64);
     Some(TokenUse {
         input: count("inputTokens")?,
@@ -2319,7 +2322,7 @@ fn token_use(usage: &Object) -> Option<TokenUse> {
     })
 }
 
-fn cost(value: &Value) -> Option<Cost> {
+pub(crate) fn cost(value: &Value) -> Option<Cost> {
     let cost = value.as_object()?;
     Some(Cost {
         amount: cost.get("amount")?.as_f64()?,
@@ -2327,7 +2330,7 @@ fn cost(value: &Value) -> Option<Cost> {
     })
 }
 
-fn compaction_status(value: &Value) -> Option<CompactionStatus> {
+pub(crate) fn compaction_status(value: &Value) -> Option<CompactionStatus> {
     Some(match value.as_str()? {
         "in_progress" => CompactionStatus::InProgress,
         "completed" => CompactionStatus::Completed,
@@ -2338,7 +2341,7 @@ fn compaction_status(value: &Value) -> Option<CompactionStatus> {
 }
 
 /// The text of an error: a string, or an object with a message.
-fn error_text(value: &Value) -> Option<String> {
+pub(crate) fn error_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Object(error) => string(error, "message"),
@@ -2347,7 +2350,7 @@ fn error_text(value: &Value) -> Option<String> {
 }
 
 /// The state of a child session. An idle state has a stop reason.
-fn child_state(value: &Value) -> Option<ChildState> {
+pub(crate) fn child_state(value: &Value) -> Option<ChildState> {
     let state = value.as_object()?;
     let reported = read::reported_state(&string(state, "state")?);
     let stop_reason = if reported == ReportedState::Idle {
@@ -2368,7 +2371,7 @@ fn child_state(value: &Value) -> Option<ChildState> {
 }
 
 /// A prompt suggestion: its blocks, when each one is text or a resource link.
-fn suggestion(value: &Value) -> Option<PromptContent> {
+pub(crate) fn suggestion(value: &Value) -> Option<PromptContent> {
     let blocks = value.as_object()?.get("prompt")?.as_array()?;
     let content: Vec<ContentBlock> = blocks
         .iter()
@@ -2391,7 +2394,7 @@ struct Received {
 }
 
 /// Format a JSON-RPC `id` value as display text (`7`, `req-1`).
-fn id_text(id: &Value) -> Option<String> {
+pub(crate) fn id_text(id: &Value) -> Option<String> {
     match id {
         Value::Number(n) => Some(n.to_string()),
         Value::String(s) => Some(s.clone()),

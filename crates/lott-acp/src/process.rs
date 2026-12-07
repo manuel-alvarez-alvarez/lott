@@ -102,6 +102,8 @@ pub(crate) enum Handshake {
     },
     /// The connection ended before a response.
     Ended,
+    /// The agent selected ACP v1 in answer to a v2 request.
+    Downgrade,
 }
 
 /// A notice to the supervisor.
@@ -119,13 +121,20 @@ enum Writer {
     Close,
 }
 
+/// What the supervisor runs after a downgrade stopped the agent process.
+pub(crate) type Downgrade = Box<dyn FnOnce() + Send>;
+
 /// Start the agent process and the handshake.
+///
+/// After a [`Handshake::Downgrade`], the supervisor stops the process, reports
+/// no failure and runs `downgrade`.
 pub(crate) fn start(
     command: &AgentCommand,
     events: Box<dyn Fn(AgentEvent) + Send>,
     protocol: &'static dyn Protocol,
     tap: Option<Arc<dyn WireTap>>,
-) -> Box<dyn AgentLink> {
+    downgrade: Option<Downgrade>,
+) -> Box<dyn AgentLink + Send> {
     let spawned = Command::new(&command.program)
         .args(&command.args)
         .envs(&command.env)
@@ -189,6 +198,7 @@ pub(crate) fn start(
         settled: false,
         output_closed: false,
         error_closed: false,
+        downgrade,
     };
     let thread = thread::spawn(move || supervisor.run());
     Box::new(Running {
@@ -339,6 +349,7 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
 enum Interrupt {
     Stop,
     HandshakeFailed(String),
+    Downgrade,
 }
 
 struct Supervisor {
@@ -351,6 +362,7 @@ struct Supervisor {
     settled: bool,
     output_closed: bool,
     error_closed: bool,
+    downgrade: Option<Downgrade>,
 }
 
 impl Supervisor {
@@ -391,8 +403,14 @@ impl Supervisor {
 
     fn interrupt(mut self, interrupt: Interrupt) {
         self.stop_process();
-        if let Interrupt::HandshakeFailed(cause) = interrupt {
-            self.fail(FailureKind::Handshake { cause });
+        match interrupt {
+            Interrupt::HandshakeFailed(cause) => self.fail(FailureKind::Handshake { cause }),
+            Interrupt::Downgrade => {
+                if let Some(downgrade) = self.downgrade.take() {
+                    downgrade();
+                }
+            }
+            Interrupt::Stop => {}
         }
     }
 
@@ -440,6 +458,7 @@ impl Supervisor {
                 return Err(Interrupt::HandshakeFailed(cause));
             }
             Notice::Handshake(Handshake::Ended) => self.settled = true,
+            Notice::Handshake(Handshake::Downgrade) => return Err(Interrupt::Downgrade),
             Notice::Event(event) => (self.events)(event),
             Notice::InvalidMessage => {
                 return Err(Interrupt::HandshakeFailed("invalid message".into()));

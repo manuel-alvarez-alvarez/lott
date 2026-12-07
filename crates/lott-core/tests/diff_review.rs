@@ -638,6 +638,7 @@ fn change(operation: &str, path: &str, old: Option<&str>) -> FileChange {
         path: PathBuf::from(path),
         old_path: old.map(PathBuf::from),
         file_type: None,
+        mime_type: None,
     }
 }
 
