@@ -380,6 +380,7 @@ mod operations {
         assert!(screen.contains("hi"), "{screen}");
     }
 
+    // Scenario: sessions > Confirmation dialog > Title table
     #[test]
     fn the_delete_confirmation_shows_over_the_session_list() {
         let mut state = stored_selected();
@@ -388,7 +389,8 @@ mod operations {
         let screen = screen_text(&state);
 
         assert!(screen.contains("Delete this session for ever?"), "{screen}");
-        assert!(screen.contains("y: yes · n: no"), "{screen}");
+        assert!(screen.contains("Delete session"), "{screen}");
+        assert!(screen.contains("Enter yes  Esc no"), "{screen}");
     }
 
     #[test]
@@ -401,7 +403,7 @@ mod operations {
 
         let screen = screen_text(&state);
 
-        assert!(screen.contains("Title"), "{screen}");
+        assert!(screen.contains("Rename session"), "{screen}");
         assert!(screen.contains("port"), "{screen}");
     }
 }

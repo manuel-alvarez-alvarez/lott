@@ -1,227 +1,461 @@
 use super::*;
+use lott_core::Hint;
+use lott_core::action::Context;
+use lott_core::catalog::wrap_words;
+use lott_core::icons::Icon;
+use ratatui::style::Modifier;
 
-/// Draw the permission dialog. The full view takes the screen above the footer.
-pub(super) fn draw_permission(
-    state: &State,
-    layout: lott_core::PermissionLayout,
-    regions: Regions,
-    frame: &mut Frame,
-) {
-    let pal = Palette::of(state);
-    let area = if regions.is_smallest() {
-        regions.screen
-    } else if layout.full {
-        let screen = frame.area();
-        Rect::new(
-            screen.x,
-            screen.y,
-            screen.width,
-            screen.height.saturating_sub(1),
-        )
+/// A dialog, drawn as a band, with what the screen needs around it.
+pub(super) struct DialogDraw {
+    /// The rows of the band: the title row first, the empty row last.
+    pub lines: Vec<Line<'static>>,
+    /// The hints of the footer while the dialog has the keys.
+    pub hints: Vec<Hint>,
+    /// The row of the band and the column of the cursor of the terminal.
+    pub cursor: Option<(usize, u16)>,
+    /// The first row of the band and the count of the rows of each option.
+    pub options: Vec<Option<(usize, usize)>>,
+    /// The band takes each row above the footer.
+    pub covers: bool,
+    /// The text of the composer row.
+    pub composer_note: &'static str,
+}
+
+/// The text of the composer row under a permission request.
+const NOTE_REQUEST: &str = "Answer the request above";
+/// The text of the composer row under a question.
+const NOTE_QUESTION: &str = "Answer the question above";
+/// The text of the composer row under each other dialog.
+const NOTE_OTHER: &str = "Answer above";
+
+/// The style of the selection plane. Without colour it is reverse video.
+fn plane(pal: &Palette) -> Style {
+    if pal.colours() {
+        pal.fill(Role::SelectionBackground)
     } else {
-        let rows = u16::try_from(layout.rows.len()).unwrap_or(u16::MAX);
-        regions.dialog(rows.saturating_add(2))
-    };
-    frame.render_widget(Clear, area);
-    let block = bordered(state).border_style(pal.text(Role::BorderFocus));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    // The options of the dialog are the targets of a click.
-    let options = layout
-        .options
-        .iter()
-        .map(|option| {
-            option.map(|(first, count)| {
-                (
-                    inner.y + u16::try_from(first).unwrap_or(u16::MAX),
-                    u16::try_from(count).unwrap_or(u16::MAX),
-                )
-            })
-        })
-        .collect();
-    crate::hits::set_dialog(crate::hits::DialogHit { area, options });
-    let caret = layout.caret;
-    let lines = styled_lines(state, layout.rows);
-    frame.render_widget(Text::from(lines), inner);
-    // The cursor of the terminal shows on the caret of a focused text field.
-    if let Some((row, column)) = caret {
-        let row = u16::try_from(row).unwrap_or(u16::MAX);
-        let column = u16::try_from(column).unwrap_or(u16::MAX);
-        if row < inner.height && column < inner.width {
-            frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
-        }
+        Style::new().add_modifier(Modifier::REVERSED)
     }
 }
 
-pub(super) fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'static>>) {
-    let pal = Palette::of(state);
-    match dialog {
-        Dialog::Consent => {
-            let mut lines: Vec<Line> = state
-                .consent_lines()
-                .unwrap_or_default()
-                .into_iter()
-                .map(Line::from)
-                .collect();
-            lines.push(Line::from("Enter: start  Esc: back").style(pal.dim()));
-            ("Registry agent", lines)
+/// `line` with each cell mapped: `f` gets the column and the text of the
+/// cell with its style, and gives the text and the style that replace it.
+fn map_cells(
+    line: Line<'static>,
+    f: impl Fn(usize, &str, Style) -> (String, Style),
+) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut column = 0;
+    for span in line.spans {
+        for ch in span.content.chars() {
+            let text = ch.to_string();
+            let width = display_width(&text);
+            let (text, style) = f(column, &text, span.style);
+            column += width;
+            match spans.last_mut() {
+                Some(last) if last.style == style => last.content.to_mut().push_str(&text),
+                _ => spans.push(Span::styled(text, style)),
+            }
         }
+    }
+    Line::from(spans)
+}
+
+/// The key hints of `ids` in the context `context`, with their verbs.
+fn hints_of(state: &State, context: Context, parts: &[(&str, &str)]) -> Vec<Hint> {
+    parts
+        .iter()
+        .filter_map(|(id, verb)| state.keymap().hint(context, id, verb, |_| false))
+        .collect()
+}
+
+/// The band of the dialog that has the keys, or `None` when no dialog shows.
+pub(super) fn build_dialog(state: &State, regions: Regions) -> Option<DialogDraw> {
+    let permission = state
+        .permission_layout()
+        .filter(|_| state.views().dialog().is_none());
+    if let Some(layout) = permission {
+        return Some(permission_band(state, layout, regions));
+    }
+    let Focus::Dialog(dialog) = state.focus() else {
+        return None;
+    };
+    match dialog {
+        Dialog::Permission | Dialog::Question => None,
+        Dialog::LoginCommand => login_band(state, regions),
+        _ => Some(plain_band(state, dialog, regions)),
+    }
+}
+
+/// The band of a permission request or of a question.
+fn permission_band(
+    state: &State,
+    layout: lott_core::PermissionLayout,
+    regions: Regions,
+) -> DialogDraw {
+    let pal = Palette::of(state);
+    let width = regions.screen.width;
+    let mut rows = styled_lines(state, layout.rows.clone());
+    for &(row, at, button) in &layout.attention {
+        if let Some(span) = rows.get_mut(row).and_then(|line| line.spans.get_mut(at)) {
+            let mut style = pal.text(Role::Attention);
+            if button {
+                style = style.add_modifier(Modifier::BOLD);
+                if !pal.colours() {
+                    style = style.add_modifier(Modifier::UNDERLINED);
+                }
+            }
+            span.style = style;
+        }
+    }
+    let question = layout.icon == Icon::Question;
+    let band = Band {
+        kind: BandKind::Request(layout.icon),
+        title: layout.title.clone(),
+        fact: layout.fact.clone(),
+        rows,
+    };
+    let mut lines = band_lines(state, &band, width);
+    // The rows of the band start under the title row.
+    let plane_style = plane(&pal);
+    for &row in &layout.planes {
+        if let Some(line) = lines.get_mut(row + 1) {
+            let taken = std::mem::take(line);
+            *line = map_cells(taken, |column, text, style| {
+                (
+                    text.to_owned(),
+                    if column >= 3 {
+                        style.patch(plane_style)
+                    } else {
+                        style
+                    },
+                )
+            });
+        }
+    }
+    let marker = if state.settings().ui.ascii {
+        ">"
+    } else {
+        "❯"
+    };
+    let mark_style = pal
+        .on(Role::Text, Role::AttentionBackground)
+        .add_modifier(Modifier::BOLD);
+    for &row in &layout.marks {
+        if let Some(line) = lines.get_mut(row + 1) {
+            let taken = std::mem::take(line);
+            *line = map_cells(taken, |column, text, style| {
+                if column == 2 {
+                    (marker.to_owned(), mark_style)
+                } else {
+                    (text.to_owned(), style)
+                }
+            });
+        }
+    }
+    let options = layout
+        .options
+        .iter()
+        .map(|option| option.map(|(first, count)| (first + 1, count)))
+        .collect();
+    let cursor = layout.caret.map(|(row, column)| {
+        (
+            row + 1,
+            u16::try_from(usize::from(TEXT_COLUMN) + column).unwrap_or(u16::MAX),
+        )
+    });
+    DialogDraw {
+        lines,
+        hints: layout.hints,
+        cursor,
+        options,
+        covers: layout.full,
+        composer_note: if question {
+            NOTE_QUESTION
+        } else {
+            NOTE_REQUEST
+        },
+    }
+}
+
+/// The band of a confirmation, the consent, the rename input and the logout.
+fn plain_band(state: &State, dialog: Dialog, regions: Regions) -> DialogDraw {
+    let width = regions.screen.width;
+    let text_width = usize::from(width.saturating_sub(5)).max(1);
+    let (title, texts, hints) = dialog_content(state, dialog);
+    let mut rows: Vec<String> = texts
+        .iter()
+        .flat_map(|text| wrap_words(text, text_width))
+        .collect();
+    let room = state.band_room(false).saturating_sub(2).max(1);
+    let mut hints = hints;
+    let mut fact = None;
+    if rows.len() > room {
+        // A dialog that is taller than the screen scrolls.
+        let top = if dialog == Dialog::Consent {
+            state.consent_scroll().min(rows.len() - room)
+        } else {
+            0
+        };
+        fact = Some(format!("{}-{}/{}", top + 1, top + room, rows.len()));
+        rows = rows.into_iter().skip(top).take(room).collect();
+        hints.extend(state.keymap().pair_hint(
+            Context::Confirm,
+            ("list.up", "list.down"),
+            "scroll",
+            |_| false,
+        ));
+    }
+    let band = Band {
+        kind: BandKind::Other,
+        title: title.to_owned(),
+        fact,
+        rows: rows.into_iter().map(Line::from).collect(),
+    };
+    let cursor = (dialog == Dialog::Rename)
+        .then(|| {
+            let draft = state.rename_input()?;
+            let before = draft.text().get(..draft.cursor()).unwrap_or_default();
+            let room = usize::from(width.saturating_sub(6));
+            let column = usize::from(TEXT_COLUMN) + display_width(before).min(room);
+            Some((1, u16::try_from(column).unwrap_or(0)))
+        })
+        .flatten();
+    DialogDraw {
+        lines: band_lines(state, &band, width),
+        hints,
+        cursor,
+        options: Vec::new(),
+        covers: false,
+        composer_note: NOTE_OTHER,
+    }
+}
+
+/// The title, the paragraphs and the hints of a dialog that has no layout of its own.
+fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<String>, Vec<Hint>) {
+    let confirm = |yes: &str, no: &str| {
+        hints_of(
+            state,
+            Context::Confirm,
+            &[("confirm.yes", yes), ("confirm.no", no)],
+        )
+    };
+    match dialog {
+        Dialog::Consent => (
+            "Registry agent",
+            state.consent_lines().unwrap_or_default(),
+            confirm("start", "back"),
+        ),
         Dialog::Confirm => (
-            "Confirm",
-            vec![
-                Line::from(state.confirmation_text().unwrap_or_default().to_owned()),
-                Line::from(ascii_form("y: yes · n: no", state.settings().ui.ascii))
-                    .style(pal.dim()),
-            ],
+            state.confirmation_title().unwrap_or("Confirm"),
+            vec![state.confirmation_text().unwrap_or_default().to_owned()],
+            confirm("yes", "no"),
         ),
         Dialog::Rename => (
-            "Title",
-            vec![Line::from(
+            "Rename session",
+            vec![
                 state
                     .rename_input()
                     .map(|draft| draft.text().to_owned())
                     .unwrap_or_default(),
-            )],
+            ],
+            hints_of(
+                state,
+                Context::Composer,
+                &[("prompt.submit", "save"), ("app.interrupt", "cancel")],
+            ),
         ),
         Dialog::Quit { working } => (
             "Quit",
-            vec![
-                Line::from(format!("Quit? Sessions that still work: {working}")),
-                Line::from("y: quit  n: stay").style(pal.dim()),
-            ],
+            vec![format!("Sessions that still work: {working}")],
+            confirm("quit", "stay"),
         ),
         Dialog::Restart { working } => (
             "Restart",
-            vec![
-                Line::from(format!(
-                    "Restart the agent? Sessions that still work: {working}"
-                )),
-                Line::from("y: restart  n: keep the agent").style(pal.dim()),
-            ],
+            vec![format!(
+                "Restart the agent? Sessions that still work: {working}"
+            )],
+            confirm("restart", "keep the agent"),
         ),
-        // The permission dialog has its own rows.
-        Dialog::Permission => ("Permission", Vec::new()),
-        Dialog::Question => ("Question", Vec::new()),
-        Dialog::LoginCommand => ("Run this command to log in?", Vec::new()),
         Dialog::Logout => (
             "Log out",
-            vec![
-                Line::from(format!("Log out of {}?", state.agent_name())),
-                Line::from(ascii_form("y: yes · n: no", state.settings().ui.ascii))
-                    .style(pal.dim()),
-            ],
+            vec![format!("Log out of {}?", state.agent_name())],
+            confirm("yes", "no"),
         ),
+        Dialog::Permission => ("Permission", Vec::new(), Vec::new()),
+        Dialog::Question => ("Question", Vec::new(), Vec::new()),
+        Dialog::LoginCommand => ("Run this command to log in?", Vec::new(), Vec::new()),
     }
 }
 
-/// Draw the scrollable terminal login command confirmation dialog so every
-/// wrapped command character and environment row is accessible before
-/// confirmation, even on narrow or short screens.
-pub(super) fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
+/// The band of the terminal login command confirmation. It scrolls, so that
+/// each wrapped command character and environment row is reachable before
+/// the user confirms, even on a narrow or short screen.
+fn login_band(state: &State, regions: Regions) -> Option<DialogDraw> {
     let pal = Palette::of(state);
-    let Some(confirm) = state.login_confirm() else {
-        return;
-    };
+    let confirm = state.login_confirm()?;
     let ascii = state.settings().ui.ascii;
-    let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
-    let layout = confirm.layout(inner_width, ascii);
-    let requested = u16::try_from(layout.lines.len().saturating_add(1))
-        .unwrap_or(u16::MAX)
-        .saturating_add(2);
-    let area = regions.dialog(requested);
-    frame.render_widget(Clear, area);
-    let block = bordered(state)
-        .border_style(pal.text(Role::BorderFocus))
-        .title(Line::styled(
-            "Run this command to log in?",
-            pal.text(Role::Accent),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-
-    let has_hint = inner.height >= 2;
-    let body_height = if has_hint {
-        usize::from(inner.height - 1)
-    } else {
-        usize::from(inner.height)
-    };
+    let width = regions.screen.width;
+    let layout = confirm.layout(usize::from(width.saturating_sub(5)).max(1), ascii);
+    let body_height = state.band_room(false).saturating_sub(2).max(1);
     let total = layout.lines.len();
-    let max_scroll = total.saturating_sub(body_height);
-    let scroll_top = confirm.scroll.min(max_scroll);
-
+    let scroll_top = confirm.scroll.min(total.saturating_sub(body_height));
     let selected_at = layout
         .lines
         .iter()
         .skip(scroll_top)
         .take(body_height)
         .position(|row| matches!(row.kind, LoginConfirmLineKind::Env { selected: true, .. }));
-    let visible: Vec<Line<'static>> = layout
+    let rows: Vec<Line<'static>> = layout
         .lines
         .into_iter()
         .skip(scroll_top)
         .take(body_height)
         .map(|row| {
-            let line = Line::from(row.text);
+            // The style sits on the span: the band keeps the spans of a row.
+            let styled = |style: Style| Line::from(Span::styled(row.text.clone(), style));
             match row.kind {
-                LoginConfirmLineKind::Command => line,
-                LoginConfirmLineKind::Warning => line.style(pal.text(Role::Warning)),
+                LoginConfirmLineKind::Command => Line::from(row.text.clone()),
+                LoginConfirmLineKind::Warning => styled(pal.text(Role::Warning)),
                 LoginConfirmLineKind::Env {
                     risky, selected, ..
                 } => {
                     let line = if selected {
-                        line.style(pal.selected())
+                        styled(pal.selected())
                     } else if risky {
-                        line.style(pal.text(Role::Warning))
+                        styled(pal.text(Role::Warning))
                     } else {
-                        line
+                        Line::from(row.text.clone())
                     };
                     mark_row(&pal, line, selected)
                 }
             }
         })
         .collect();
-    let body_area = Rect::new(
-        inner.x,
-        inner.y,
-        inner.width,
-        u16::try_from(body_height).unwrap_or(0),
-    );
-    frame.render_widget(Text::from(visible), body_area);
-    if let Some(index) = selected_at {
-        frame.set_cursor_position(Position::new(
-            body_area.x,
-            body_area.y + u16::try_from(index).unwrap_or(0),
-        ));
+    let fact = (total > body_height).then(|| {
+        format!(
+            "{}-{}/{}",
+            scroll_top + 1,
+            (scroll_top + body_height).min(total),
+            total
+        )
+    });
+    let band = Band {
+        kind: BandKind::Other,
+        title: "Run this command to log in?".to_owned(),
+        fact,
+        rows,
+    };
+    let mut parts: Vec<(&str, &str)> = Vec::new();
+    if !confirm.env.is_empty() {
+        parts.push(("confirm.toggle", "toggle"));
     }
+    parts.extend([("confirm.yes", "run"), ("confirm.no", "back")]);
+    Some(DialogDraw {
+        lines: band_lines(state, &band, width),
+        hints: hints_of(state, Context::Confirm, &parts),
+        cursor: selected_at.map(|index| (index + 1, TEXT_COLUMN)),
+        options: Vec::new(),
+        covers: false,
+        composer_note: NOTE_OTHER,
+    })
+}
 
-    if has_hint {
-        let sep = if ascii { " - " } else { " · " };
-        let hint = if total > body_height {
-            let first = scroll_top + 1;
-            let last = (scroll_top + body_height).min(total);
-            let nav = if ascii {
-                "Up/Down PgUp/PgDn"
-            } else {
-                "↑/↓ PgUp/PgDn"
-            };
-            if confirm.env.is_empty() {
-                format!("{first}-{last}/{total}{sep}{nav}{sep}y/n")
-            } else {
-                format!("{first}-{last}/{total}{sep}{nav}{sep}Space{sep}y/n")
-            }
-        } else if confirm.env.is_empty() {
-            format!("y: yes{sep}n: no")
-        } else {
-            format!("Space: toggle{sep}y: yes{sep}n: no")
-        };
-        let hint_text =
-            truncate_to_width_ellipsis(&hint, usize::from(inner.width), display_options(state));
-        let hint_area = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
-        frame.render_widget(Line::from(hint_text).style(pal.dim()), hint_area);
+/// The area of a band of `height` rows. It sits under the live area, and
+/// grows upward over the transcript when it needs the rows. The full view
+/// and the smallest screen take each row above the footer.
+pub(super) fn band_area(draw: &DialogDraw, regions: Regions) -> Rect {
+    let screen = regions.screen;
+    let covers = draw.covers || regions.is_smallest();
+    let limit = if covers {
+        regions.footer.y
+    } else {
+        // The composer row stays under the band.
+        regions.composer.bottom().saturating_sub(1)
+    };
+    let room = limit.saturating_sub(screen.y + u16::from(!covers));
+    let height = u16::try_from(draw.lines.len())
+        .unwrap_or(u16::MAX)
+        .min(room);
+    Rect::new(screen.x, limit - height, screen.width, height)
+}
+
+/// Draw the band of `draw` in `area`, and fill the hit targets and the cursor.
+pub(super) fn draw_band(draw: &DialogDraw, area: Rect, frame: &mut Frame) {
+    // The empty row before the band belongs to it.
+    let with_gap = Rect::new(
+        area.x,
+        area.y.saturating_sub(1),
+        area.width,
+        area.height + u16::from(area.y > 0),
+    );
+    frame.render_widget(Clear, with_gap);
+    let shown: Vec<Line> = draw
+        .lines
+        .iter()
+        .take(usize::from(area.height))
+        .cloned()
+        .collect();
+    frame.render_widget(Text::from(shown), area);
+    let options = draw
+        .options
+        .iter()
+        .map(|option| {
+            option.map(|(first, count)| {
+                (
+                    area.y + u16::try_from(first).unwrap_or(u16::MAX),
+                    u16::try_from(count).unwrap_or(u16::MAX),
+                )
+            })
+        })
+        .collect();
+    crate::hits::set_dialog(crate::hits::DialogHit { area, options });
+    if let Some((row, column)) = draw.cursor {
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        if row < area.height && column < area.width {
+            frame.set_cursor_position(Position::new(area.x + column, area.y + row));
+        }
     }
+}
+
+/// Draw the one text row of the composer under a dialog, with the dim `text`.
+pub(super) fn draw_composer_note(state: &State, text: &str, regions: Regions, frame: &mut Frame) {
+    let pal = Palette::of(state);
+    let area = regions.composer;
+    if area.height == 0 {
+        return;
+    }
+    let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    let icon = Icon::User.glyph(state.icon_form());
+    let line = gutter_line(
+        state,
+        GutterRow {
+            icon: Some(Span::styled(icon, pal.dim())),
+            text: vec![Span::styled(text.to_owned(), pal.dim())],
+            ..GutterRow::default()
+        },
+        area.width,
+    );
+    frame.render_widget(line, row);
+}
+
+/// The footer row of the dialog: each hint is a key in the role `user` and a
+/// verb in the role `text_dim`, with two spaces between two hints. A hint
+/// that does not fit leaves, from the end.
+pub(super) fn hints_line(state: &State, hints: &[Hint], width: u16) -> Line<'static> {
+    let pal = Palette::of(state);
+    let mut shown = hints.to_vec();
+    while display_width(&lott_core::join_hints(&shown)) > usize::from(width) && !shown.is_empty() {
+        shown.pop();
+    }
+    let mut spans = Vec::new();
+    for (index, hint) in shown.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("  ", pal.dim()));
+        }
+        spans.push(Span::styled(hint.key, pal.text(Role::User)));
+        spans.push(Span::styled(format!(" {}", hint.verb), pal.dim()));
+    }
+    Line::from(spans)
 }
 
 /// The kind of a band: a request of the agent, or each other dialog.

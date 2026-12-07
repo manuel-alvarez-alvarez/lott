@@ -246,11 +246,11 @@ fn the_quit_confirmation_shows_the_count_of_the_sessions_that_work() {
     "                                         "
     "                                         "
     "                                         "
-    "┌Quit───────────────────────────────────┐"
-    "│Quit? Sessions that still work: 1      │"
-    "│y: quit  n: stay                       │"
-    "└───────────────────────────────────────┘"
-    "                               2 sessions"
+    "▌   Quit                                 "
+    "▌   Sessions that still work: 1          "
+    "▌                                        "
+    " »  Answer above                         "
+    "Enter quit  Esc stay                     "
     "#);
 }
 

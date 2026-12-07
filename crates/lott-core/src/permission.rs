@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use crate::action::Context;
 use crate::agent::ModelCommand;
+use crate::icons::Icon;
+use crate::keymap::Hint;
 use crate::model::{
     ItemKey, OptionKind, PendingRequest, PermissionOption, PermissionOutcome, RequestId,
-    RequestKind, SessionId, ToolCall,
+    RequestKind, SessionId, ToolCall, ToolKind,
 };
-use crate::safety::{TextPlace, clean_single_line_with};
+use crate::safety::{TextPlace, clean_single_line_with, display_width};
 use crate::shell::{Dialog, Focus};
 use crate::transcript::markdown::render_markdown;
 use crate::transcript::style::{RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
@@ -89,6 +91,22 @@ pub struct PermissionLayout {
     /// The row of `rows` and the cell of the caret of a focused text field.
     /// The cursor of the terminal goes there.
     pub caret: Option<(usize, usize)>,
+    /// The first row of the title row of the band, without the position fact.
+    /// The rows of a title that wraps are the first rows of `rows`.
+    pub title: String,
+    /// The position fact at the right edge of the title row, such as `1 of 1`.
+    pub fact: Option<String>,
+    /// The icon of the title row.
+    pub icon: Icon,
+    /// The hints of the footer while the band has the keys.
+    pub hints: Vec<Hint>,
+    /// The spans of `rows` with the role `attention`: the row, the index of
+    /// the span and whether it is a button that has the focus.
+    pub attention: Vec<(usize, usize, bool)>,
+    /// The rows with the plane `selection_background`.
+    pub planes: Vec<usize>,
+    /// The rows of a label that has the focus. They have `❯` in column 2.
+    pub marks: Vec<usize>,
 }
 
 impl PermissionLayout {
@@ -117,6 +135,13 @@ impl PermissionLayout {
             viewport: 0,
             options: Vec::new(),
             caret: None,
+            title: String::new(),
+            fact: None,
+            icon: Icon::Question,
+            hints: Vec::new(),
+            attention: Vec::new(),
+            planes: Vec::new(),
+            marks: Vec::new(),
         }
     }
 
@@ -265,18 +290,38 @@ impl State {
         self.permission.shown.is_some() && self.permission.full
     }
 
+    /// The tool call whose diff the open band shows. The transcript MUST NOT
+    /// show the lines of that diff until the request ends.
+    pub fn band_diff_call(&self) -> Option<&crate::model::ToolCallId> {
+        if !self.permission.is_shown() || self.permission.is_question() {
+            return None;
+        }
+        let (session, request) = self.shown_request()?;
+        match &request.kind {
+            RequestKind::Permission { tool_call, .. } => {
+                let id = tool_call.as_ref()?;
+                let session = self.sessions.get(&session?)?;
+                let place = session.timeline.place_of(&ItemKey::ToolCall(id.clone()))?;
+                match &session.timeline.items()[place] {
+                    crate::model::Item::ToolCall(call)
+                        if call
+                            .content
+                            .iter()
+                            .any(|c| matches!(c, crate::model::ToolContent::Diff(_))) =>
+                    {
+                        Some(&call.id)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Whether an overlay sets a request aside. The composer rows then show
     /// [`ASIDE_TEXT`].
     pub fn permission_aside(&self) -> bool {
         self.views.overlay().is_some() && self.permission_head().is_some()
-    }
-
-    /// The footer text of the first key of `id` in `context`.
-    fn key_hint(&self, context: Context, id: &str) -> Option<String> {
-        self.keymap
-            .keys(context, id)
-            .first()
-            .map(|key| key.hint_label())
     }
 
     /// The letter of the option at `index`: a letter key works only when one
@@ -291,8 +336,8 @@ impl State {
         {
             return None;
         }
-        let key = self.keymap.keys(Context::Dialog, action).first()?;
-        Some(key.name())
+        let key = self.keymap.hint_key(Context::Dialog, action, |_| false)?;
+        Some(key.hint_label())
     }
 
     /// The key guard is over at `now`.
@@ -300,6 +345,48 @@ impl State {
         self.permission
             .since
             .is_none_or(|since| now.saturating_duration_since(since) >= KEY_GUARD)
+    }
+
+    /// The rows that the band may take: its title row and its last empty row
+    /// are in the count. The full view and the smallest screen take each row
+    /// above the footer. Another band leaves the composer row, the empty row
+    /// before the band and one row of the transcript.
+    pub fn band_room(&self, full: bool) -> usize {
+        let rows = usize::from(self.screen.rows);
+        if full || crate::is_smallest_screen(self.screen.columns, self.screen.rows) {
+            rows.saturating_sub(1)
+        } else {
+            rows.saturating_sub(4)
+        }
+        .max(3)
+    }
+
+    /// The width of a row of the band: from column 4 to the column before the last.
+    pub fn band_width(&self) -> usize {
+        usize::from(self.screen.columns.saturating_sub(5)).max(1)
+    }
+
+    /// The key of the action `id` in the hints of the dialog.
+    fn dialog_key(&self, context: Context, id: &str) -> Option<String> {
+        self.keymap
+            .hint_key(context, id, |_| false)
+            .map(|key| key.hint_label())
+    }
+
+    /// The lead line of a request: the agent, `asks to` and the phrase of the
+    /// kind of the tool call.
+    fn lead_phrase(&self, kind: Option<&ToolKind>) -> String {
+        let phrase = match kind {
+            Some(ToolKind::Edit) => "change a file",
+            Some(ToolKind::Delete) => "delete a file",
+            Some(ToolKind::Move) => "move a file",
+            Some(ToolKind::Read) => "read a file",
+            Some(ToolKind::Search) => "search the files",
+            Some(ToolKind::Execute) => "run a command",
+            Some(ToolKind::Fetch) => "fetch a page",
+            _ => "use a tool",
+        };
+        format!("{} asks to {phrase}.", self.agent_name())
     }
 
     /// The layout of the dialog, or `None` when no dialog shows.
@@ -320,7 +407,7 @@ impl State {
         };
         let ascii = self.settings.ui.ascii;
         let screen_rows = usize::from(self.screen.rows);
-        let width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+        let width = self.band_width();
         let render = crate::transcript::style::RenderOptions {
             width,
             ..self.transcript_render_options(self.screen.columns)
@@ -334,51 +421,72 @@ impl State {
                 _ => None,
             }
         });
+        let sep = if ascii { " - " } else { " · " };
 
-        // The header: the child session, the title and the description.
-        let mut header: Vec<TranscriptRow> = Vec::new();
-        if session.parent.is_some() {
-            let title = session
-                .title
-                .as_deref()
-                .map(|t| clean_single_line_with(t, TextPlace::Plain, display))
-                .filter(|t| !t.is_empty());
-            let text = title.map_or_else(|| "Subagent".to_owned(), |t| format!("Subagent {t}"));
-            header.extend(
-                wrap_code_line(&[span(&text, SpanStyle::role(SpanRole::Accent))], width, 0).0,
-            );
-        }
+        // The title row: `Permission · ` and the title, with the position fact.
+        let queued = self.permission_queue().len();
+        let fact = format!("{} of {}", 1, queued.max(1));
         let title = match details {
             Some(details) => details.title.as_str(),
             None => call.map_or("Tool call", ToolCall::label),
         };
         let title = clean_single_line_with(title, TextPlace::PermissionDialog, display);
-        header.extend(
-            wrap_code_line(
-                &[
-                    span(
-                        if display.ascii {
-                            "Permission - "
-                        } else {
-                            "Permission · "
-                        },
-                        SpanStyle::default().with_bold(),
-                    ),
-                    span(&title, SpanStyle::default().with_bold()),
-                ],
-                width,
-                0,
-            )
-            .0,
-        );
+        let title_width = width.saturating_sub(display_width(&fact) + 2).max(1);
+        let mut title_rows = wrap_code_line(
+            &[span(
+                &format!("Permission{sep}{title}"),
+                SpanStyle::default().with_bold(),
+            )],
+            title_width,
+            0,
+        )
+        .0;
+        let first_title = if title_rows.is_empty() {
+            String::new()
+        } else {
+            title_rows.remove(0).plain_text()
+        };
+
+        // The lead line, the description and the child session.
+        let mut head: Vec<TranscriptRow> = title_rows;
+        if session.parent.is_some() {
+            let name = session
+                .title
+                .as_deref()
+                .map(|t| clean_single_line_with(t, TextPlace::Plain, display))
+                .filter(|t| !t.is_empty());
+            let text = name.map_or_else(|| "Subagent".to_owned(), |t| format!("Subagent {t}"));
+            head.extend(
+                wrap_code_line(&[span(&text, SpanStyle::role(SpanRole::Accent))], width, 0).0,
+            );
+        }
+        let command = details.as_ref().and_then(|d| d.command.as_ref());
+        let lead = match (details, call) {
+            (None, call) => Some(self.lead_phrase(call.map(|c| &c.kind))),
+            (Some(_), _) if command.is_some() => Some(self.lead_phrase(Some(&ToolKind::Execute))),
+            (Some(_), Some(call)) => Some(self.lead_phrase(Some(&call.kind))),
+            (Some(_), None) => None,
+        };
+        if let Some(lead) = lead {
+            head.extend(
+                wrap_words_prefixed(
+                    &[span(&lead, SpanStyle::default())],
+                    width,
+                    &[],
+                    &[],
+                    RowBg::None,
+                    0,
+                    false,
+                )
+                .0,
+            );
+        }
         if let Some(description) = details.as_ref().and_then(|d| d.description.as_deref()) {
-            header
-                .extend(render_markdown(description, SpanStyle::role(SpanRole::Text), render, 0).0);
+            head.extend(render_markdown(description, SpanStyle::role(SpanRole::Text), render, 0).0);
         }
 
         // The subject and the detail.
         let cwd = self.sessions.working_directory(&session_id);
-        let command = details.as_ref().and_then(|d| d.command.as_ref());
         let rows = request_rows(call, command, cwd, &session.terminals, render);
         let mut body = rows.subject;
         if full {
@@ -388,17 +496,17 @@ impl State {
         // The option rows, with the first row of each option.
         let mut option_rows: Vec<TranscriptRow> = Vec::new();
         let mut firsts = Vec::new();
-        let marker = if ascii { ">" } else { "❯" };
+        let mut key_rows: Vec<usize> = Vec::new();
+        let mut selected_rows: Vec<usize> = Vec::new();
         for (index, option) in choices.iter().enumerate() {
             let selected = index == self.permission.selected;
-            let mut label = format!("{}. ", index + 1);
-            if let Some(letter) = self.option_letter(choices, index) {
-                label.push_str(&format!("[{letter}] "));
-            }
-            let first = format!("{} {label}", if selected { marker } else { " " });
-            let rest = " ".repeat(first.chars().count());
+            let key = self
+                .option_letter(choices, index)
+                .or_else(|| (index < 9).then(|| (index + 1).to_string()))
+                .unwrap_or_else(|| " ".to_owned());
+            let key_width = display_width(&key);
             let style = if selected {
-                SpanStyle::role(SpanRole::Accent).with_bold()
+                SpanStyle::default().with_bold()
             } else {
                 SpanStyle::default()
             };
@@ -406,16 +514,20 @@ impl State {
             let (wrapped, _) = wrap_words_prefixed(
                 &[span(&name, style)],
                 width,
-                &[span(&first, style)],
-                &[span(&rest, style)],
+                &[span(&key, style), span("  ", style)],
+                &[span(&" ".repeat(key_width + 2), style)],
                 RowBg::None,
                 0,
                 true,
             );
             firsts.push((option_rows.len(), wrapped.len().max(1)));
+            key_rows.push(option_rows.len());
+            if selected {
+                selected_rows.extend(option_rows.len()..option_rows.len() + wrapped.len().max(1));
+            }
             if wrapped.is_empty() {
                 option_rows.push(TranscriptRow::from_spans(
-                    vec![span(&first, style)],
+                    vec![span(&key, style), span("  ", style)],
                     RowBg::None,
                     0,
                 ));
@@ -431,61 +543,60 @@ impl State {
             ));
         }
 
-        // The hint row.
-        let queued = self.permission_queue().len();
-        let sep = if ascii { " - " } else { " · " };
-        let first_hint = if full {
-            "Esc: back".to_owned()
-        } else {
-            format!(
-                "{}: interrupt",
-                self.key_hint(Context::Global, "app.interrupt")
-                    .unwrap_or_else(|| "Esc".to_owned())
-            )
+        // The hints of the footer.
+        let mut hints = Vec::new();
+        let mut hint = |id: &str, verb: &str, context: Context| {
+            if let Some(key) = self.dialog_key(context, id) {
+                hints.push(Hint {
+                    key,
+                    verb: verb.to_owned(),
+                });
+            }
         };
+        if full {
+            hint("app.interrupt", "back", Context::Dialog);
+        } else {
+            hint("list.accept", "answer", Context::Dialog);
+            hint("permission.full_view", "full request", Context::Dialog);
+            hint("app.interrupt", "interrupt", Context::Dialog);
+        }
         let full_key = self
-            .key_hint(Context::Dialog, "permission.full_view")
+            .dialog_key(Context::Dialog, "permission.full_view")
             .unwrap_or_default();
-        let mut hint = first_hint;
-        if !full && !full_key.is_empty() {
-            hint = format!("{hint}{sep}{full_key}: full view");
-        }
-        if queued >= 2 {
-            hint = format!("{hint}{sep}1 of {queued}");
-        }
-        let hint_rows = wrap_words_prefixed(
-            &[span(&hint, SpanStyle::dim())],
-            width,
-            &[],
-            &[],
-            RowBg::None,
-            0,
-            false,
-        )
-        .0;
 
-        // The budget of the rows inside the border.
-        let inside = if full {
-            screen_rows.saturating_sub(3)
-        } else {
-            screen_rows.saturating_sub(4)
-        };
-        let fixed = header.len() + hint_rows.len();
-        let subject_min = usize::from(!body.is_empty());
-        let option_room = inside.saturating_sub(fixed + subject_min).max(1);
+        // The budget of the rows under the title row. The last row is empty.
+        let inside = self.band_room(full).saturating_sub(2);
+        let blanks = usize::from(!head.is_empty() && !body.is_empty())
+            + usize::from(!head.is_empty() || !body.is_empty());
+        let option_room = inside.saturating_sub(head.len().min(1)).max(1);
         let option_shown = option_rows.len().min(option_room);
-        let left = inside.saturating_sub(fixed + option_shown);
+        let mut left = inside.saturating_sub(head.len() + blanks + option_shown);
+        // A short screen gives up the empty rows and the head, in this order.
+        let mut use_blanks = true;
+        if inside < head.len() + blanks + option_shown + usize::from(!body.is_empty()) {
+            use_blanks = false;
+            left = inside.saturating_sub(head.len() + option_shown);
+            if left == 0 && !body.is_empty() {
+                let keep = inside.saturating_sub(option_shown + 1);
+                head.truncate(keep);
+                left = inside.saturating_sub(head.len() + option_shown);
+            }
+        }
 
-        let mut out = header;
+        let has_body = !body.is_empty();
+        let mut out = head;
         let mut max_scroll = 0;
         let mut viewport = 0;
+        if use_blanks && !out.is_empty() {
+            out.push(TranscriptRow::empty());
+        }
         if full {
             viewport = left.max(usize::from(!body.is_empty()));
             max_scroll = body.len().saturating_sub(viewport);
             let start = self.permission.scroll.min(max_scroll);
             let before = out.len();
             out.extend(body.into_iter().skip(start).take(viewport));
-            // The options and the hint stay at the bottom of the screen.
+            // The options stay at the bottom of the band.
             while out.len() < before + viewport {
                 out.push(TranscriptRow::empty());
             }
@@ -500,7 +611,7 @@ impl State {
                 let ellipsis = if ascii { "..." } else { "…" };
                 let mut text = format!("{ellipsis} +{hidden} lines");
                 if !full_key.is_empty() {
-                    text = format!("{text}{sep}{full_key}: full view");
+                    text = format!("{text}{sep}{full_key} full request");
                 }
                 out.push(TranscriptRow::from_spans(
                     vec![span(&text, SpanStyle::dim())],
@@ -508,6 +619,9 @@ impl State {
                     0,
                 ));
             }
+        }
+        if use_blanks && has_body {
+            out.push(TranscriptRow::empty());
         }
         // The window of the option rows keeps the selected option in view.
         let start = match firsts.get(self.permission.selected) {
@@ -523,7 +637,7 @@ impl State {
         };
         let base = out.len();
         out.extend(option_rows.into_iter().skip(start).take(option_shown));
-        let options = if choices.is_empty() {
+        let options: Vec<Option<(usize, usize)>> = if choices.is_empty() {
             Vec::new()
         } else {
             firsts
@@ -536,7 +650,14 @@ impl State {
                 })
                 .collect()
         };
-        out.extend(hint_rows);
+        let shift =
+            |row: usize| (row >= start && row - start < option_shown).then(|| base + row - start);
+        let attention = key_rows
+            .iter()
+            .filter_map(|&row| shift(row))
+            .map(|row| (row, 0, false))
+            .collect();
+        let planes = selected_rows.iter().filter_map(|&row| shift(row)).collect();
         Some(PermissionLayout {
             rows: out,
             full,
@@ -544,6 +665,13 @@ impl State {
             viewport,
             options,
             caret: None,
+            title: first_title,
+            fact: Some(fact),
+            icon: Icon::Permission,
+            hints,
+            attention,
+            planes,
+            marks: Vec::new(),
         })
     }
 

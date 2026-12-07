@@ -4,6 +4,7 @@ use super::checks::{self, FieldState};
 use super::{FormState, OPEN_BY_HAND, QuestionState, host, url_buttons};
 use crate::PermissionLayout;
 use crate::action::Context;
+use crate::icons::Icon;
 use crate::model::{FormSchema, Item, ItemKey, Question, QuestionMode, SessionId};
 use crate::safety::{
     TextPlace, clean_multiline_with, clean_single_line_with, display_width,
@@ -11,6 +12,7 @@ use crate::safety::{
 };
 use crate::transcript::style::{RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan};
 use crate::transcript::wrap::{wrap_code_line, wrap_words_prefixed};
+use crate::{Key, KeyCode};
 use crate::{PendingRequest, State};
 
 fn span(text: &str, style: SpanStyle) -> TranscriptSpan {
@@ -49,15 +51,12 @@ impl State {
         question: &Question,
     ) -> Option<PermissionLayout> {
         let state = self.questions.get(&request.id)?;
-        let ascii = self.settings.ui.ascii;
-        let screen_rows = usize::from(self.screen.rows);
-        let width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
+        let width = self.band_width();
         let render = crate::transcript::style::RenderOptions {
             width,
             ..self.transcript_render_options(self.screen.columns)
         };
         let display = render.display();
-        let sep = if ascii { " - " } else { " · " };
 
         let mut header: Vec<TranscriptRow> = Vec::new();
         // The full text of a name that the heading cuts, for the scrolling part.
@@ -86,8 +85,7 @@ impl State {
             full_names.push(row(vec![span("Agent:", SpanStyle::dim())]));
             full_names.extend(wrap_code_line(&[span(&from, plain_style())], width, 0).0);
         }
-        let from = cut;
-        header.push(row(vec![span(&from, SpanStyle::role(SpanRole::Accent))]));
+        let title = cut;
         let head_len = header.len();
 
         let message = clean_multiline_with(&question.message, TextPlace::Plain, display);
@@ -96,6 +94,9 @@ impl State {
         let mut buttons: Vec<(String, bool)> = Vec::new();
         let mut focus_range = None;
         let mut caret_cell = None;
+        let mut body_marks: Vec<usize> = Vec::new();
+        let mut body_planes: Vec<usize> = Vec::new();
+        let mut on_choice = false;
         let scroll = match state {
             QuestionState::Form(form) => form.scroll,
             QuestionState::Url(url) => url.scroll,
@@ -122,10 +123,13 @@ impl State {
                     let text = clean_multiline_with(description, TextPlace::Plain, display);
                     header.extend(wrap_text(&text, SpanStyle::dim(), width));
                 }
-                let (rows, range, caret) = self.form_rows(schema, form, width, display);
-                body = rows;
-                focus_range = Some(range);
-                caret_cell = caret;
+                let form_rows = self.form_rows(schema, form, width, display);
+                body = form_rows.rows;
+                focus_range = Some(form_rows.range);
+                caret_cell = form_rows.caret;
+                body_marks = form_rows.marks;
+                body_planes = form_rows.planes;
+                on_choice = form_rows.on_choice;
                 for (name, at) in [
                     ("Submit", schema.fields.len()),
                     ("Decline", schema.fields.len() + 1),
@@ -164,81 +168,41 @@ impl State {
         }
 
         let mut button_spans = Vec::new();
+        let mut focused_button = None;
         for (index, (name, focused)) in buttons.iter().enumerate() {
             if index > 0 {
                 button_spans.push(span("  ", plain));
             }
-            let style = if *focused {
-                SpanStyle {
-                    reverse: true,
-                    ..SpanStyle::role(SpanRole::Accent).with_bold()
-                }
+            if *focused {
+                focused_button = Some(button_spans.len());
+                button_spans.push(span(name, plain.with_bold()));
             } else {
-                plain
-            };
-            button_spans.push(span(&format!("[ {name} ]"), style));
+                button_spans.push(span(name, SpanStyle::role(SpanRole::TextDim)));
+            }
         }
         let button_row = row(button_spans);
-
-        let make_hint = |scroll: bool| {
-            let key = |id: &str| {
-                self.keymap
-                    .keys(Context::Form, id)
-                    .first()
-                    .map_or_else(String::new, |k| k.hint_label())
-            };
-            let mut hint = format!(
-                "{}: next{sep}{}: cancel",
-                key("form.next"),
-                key("form.cancel")
-            );
-            if scroll
-                && let (Some(up), Some(down)) = (self.scroll_key(false), self.scroll_key(true))
-            {
-                hint = format!(
-                    "{hint}{sep}{}/{}: scroll",
-                    up.hint_label(),
-                    down.hint_label()
-                );
-            }
-            let queued = self.permission_queue().len();
-            if queued >= 2 {
-                hint = format!("{hint}{sep}1 of {queued}");
-            }
-            wrap_words_prefixed(
-                &[span(&hint, SpanStyle::dim())],
-                width,
-                &[],
-                &[],
-                RowBg::None,
-                0,
-                false,
-            )
-            .0
-        };
+        let focused_name = buttons
+            .iter()
+            .find(|(_, focused)| *focused)
+            .map(|(name, _)| name.to_lowercase());
 
         // The dialog has no more rows than the screen without the footer.
-        // The line `Question from`, the buttons and the focused field always
-        // show. The rest of the heading (the title, the message, the
-        // description, the URL and the host) scrolls with PageUp and PageDown,
-        // so that the user can read all of it.
-        let inside = screen_rows.saturating_sub(4);
+        // The buttons and the focused field always show. The rest of the
+        // heading (the title, the message, the description, the URL and the
+        // host) scrolls with the keys of the scroll, so that the user can
+        // read all of it.
+        let inside = self.band_room(false).saturating_sub(2);
         let mut head = header;
         let mut tail = full_names;
         tail.extend(head.split_off(head_len));
         let range_height = focus_range.map_or(1, |(from, to)| to.saturating_sub(from).max(1));
         let min_body = body.len().min(range_height.min(2));
         let controls = head.len() + 1;
-        let mut hint = make_hint(false);
         let (mut max_scroll, mut viewport) = (0, 0);
-        if controls + min_body + tail.len() + hint.len() > inside {
-            hint = make_hint(true);
-            if controls + min_body + 1 + hint.len() > inside {
-                hint.clear();
-            }
-            let budget = inside
-                .saturating_sub(controls + min_body + hint.len())
-                .max(1);
+        let mut scrolls = false;
+        if controls + min_body + tail.len() > inside {
+            scrolls = true;
+            let budget = inside.saturating_sub(controls + min_body).max(1);
             viewport = budget;
             max_scroll = tail.len().saturating_sub(budget);
             tail = tail
@@ -247,9 +211,7 @@ impl State {
                 .take(budget)
                 .collect();
         }
-        let room = inside
-            .saturating_sub(controls + tail.len() + hint.len())
-            .max(1);
+        let room = inside.saturating_sub(controls + tail.len()).max(1);
         let mut first_body = 0;
         if body.len() > room {
             // The last row of the focus always shows.
@@ -259,17 +221,55 @@ impl State {
             body = body.into_iter().skip(start).take(room).collect();
         }
         let body_top = head.len() + tail.len();
-        let caret = caret_cell
-            .filter(|(at, _)| *at >= first_body && at - first_body < body.len())
-            .map(|(at, column)| (body_top + at - first_body, column));
+        let in_body = |at: usize| {
+            (at >= first_body && at - first_body < body.len()).then(|| body_top + at - first_body)
+        };
+        let caret = caret_cell.and_then(|(at, column)| in_body(at).map(|row| (row, column)));
+        let marks = body_marks.iter().filter_map(|&at| in_body(at)).collect();
+        let planes = body_planes.iter().filter_map(|&at| in_body(at)).collect();
+        let button_at = body_top + body.len();
         let mut out = head;
         out.extend(tail);
         out.extend(body);
         out.push(button_row);
-        out.extend(hint);
+
+        // The hints of the footer.
+        let taken = |key: Key| key == Key::plain(KeyCode::Down) || key == Key::plain(KeyCode::Up);
+        let mut hints = Vec::new();
+        let mut add = |id: &str, verb: &str| {
+            if let Some(hint) = self.keymap.hint(Context::Form, id, verb, taken) {
+                hints.push(hint);
+            }
+        };
+        if on_choice {
+            add("form.toggle", "choose");
+        }
+        add("form.next", "next");
+        add("form.accept", focused_name.as_deref().unwrap_or("next"));
+        add("form.cancel", "cancel");
+        if scrolls
+            && let Some(hint) = self.keymap.pair_hint(
+                Context::Form,
+                ("form.scroll_up", "form.scroll_down"),
+                "scroll",
+                taken,
+            )
+        {
+            hints.push(hint);
+        }
+        let queued = self.permission_queue().len();
         let mut layout = PermissionLayout::of_rows(out);
         layout.set_scroll(max_scroll, viewport);
         layout.caret = caret;
+        layout.title = title;
+        layout.fact = Some(format!("1 of {}", queued.max(1)));
+        layout.icon = Icon::Question;
+        layout.hints = hints;
+        layout.marks = marks;
+        layout.planes = planes;
+        if let Some(span) = focused_button {
+            layout.attention = vec![(button_at, span, true)];
+        }
         Some(layout)
     }
 
@@ -281,8 +281,10 @@ impl State {
         form: &FormState,
         width: usize,
         display: crate::safety::DisplayOptions,
-    ) -> (Vec<TranscriptRow>, RowRange, Option<Cell>) {
-        let marker = if self.settings.ui.ascii { ">" } else { "❯" };
+    ) -> FormRows {
+        let mut marks = Vec::new();
+        let mut planes = Vec::new();
+        let mut on_choice = false;
         let mut rows = Vec::new();
         let mut range = (0, 0);
         let mut caret_cell = None;
@@ -293,19 +295,17 @@ impl State {
             if field.required {
                 label.push_str(" *");
             }
-            let style = if focused {
-                SpanStyle::role(SpanRole::Accent).with_bold()
-            } else {
-                SpanStyle::default().with_bold()
-            };
-            let lead = if focused { marker } else { " " };
+            let style = SpanStyle::default().with_bold();
             let start = rows.len();
+            if focused {
+                marks.push(start);
+            }
             rows.extend(
                 wrap_words_prefixed(
                     &[span(&label, style)],
                     width,
-                    &[span(&format!("{lead} "), style)],
-                    &[span("  ", style)],
+                    &[],
+                    &[],
                     RowBg::None,
                     0,
                     true,
@@ -348,6 +348,7 @@ impl State {
                     multi,
                 } => {
                     let entries = checks::entries(field).unwrap_or_default();
+                    on_choice |= focused;
                     for (at, entry) in entries.iter().enumerate() {
                         let mark = match (multi, selected[at]) {
                             (false, false) => "( )",
@@ -355,18 +356,14 @@ impl State {
                             (true, false) => "[ ]",
                             (true, true) => "[x]",
                         };
-                        let lead = if focused && *cursor == at {
-                            marker
-                        } else {
-                            " "
-                        };
                         let title = entry.title.as_deref().unwrap_or(&entry.value);
                         let title = clean_single_line_with(title, TextPlace::Plain, display);
                         if focused && *cursor == at {
                             cursor_row = Some(rows.len());
+                            planes.push(rows.len());
                         }
                         rows.push(row(vec![span(
-                            &format!("  {lead} {mark} {title}"),
+                            &format!("  {mark} {title}"),
                             SpanStyle::default(),
                         )]));
                     }
@@ -389,8 +386,30 @@ impl State {
         if form.focus >= schema.fields.len() {
             range = (rows.len(), rows.len());
         }
-        (rows, range, caret_cell)
+        FormRows {
+            rows,
+            range,
+            caret: caret_cell,
+            marks,
+            planes,
+            on_choice,
+        }
     }
+}
+
+/// The rows of the fields of a form, with their marks.
+struct FormRows {
+    rows: Vec<TranscriptRow>,
+    /// The rows that hold the focus.
+    range: RowRange,
+    /// The row and the cell of the caret of a focused text field.
+    caret: Option<Cell>,
+    /// The first rows of the label that has the focus.
+    marks: Vec<usize>,
+    /// The cursor row of a choice list that has the focus.
+    planes: Vec<usize>,
+    /// The focus is on a choice list.
+    on_choice: bool,
 }
 
 /// The first row and the row after the last row of a part of the dialog.

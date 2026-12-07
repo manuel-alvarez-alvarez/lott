@@ -322,15 +322,16 @@ fn the_dialog_of_a_child_request_has_the_subagent_line_first() {
 
     let screen = rows(&state, 60, 14);
 
+    // The title row of the band comes first, then the subagent line.
+    let title = screen.iter().position(|row| row.contains("Permission"));
     let heading = screen
         .iter()
         .position(|row| row.contains("Subagent Explore"));
-    let title = screen.iter().position(|row| row.contains("Permission"));
     assert!(
-        heading.is_some() && title.is_some() && heading < title,
+        heading.is_some() && title.is_some() && title < heading,
         "{screen:#?}"
     );
-    assert!(screen.iter().any(|row| row.contains("1. [y] Allow")));
+    assert!(screen.iter().any(|row| row.contains("y  Allow")));
 }
 
 // Requirement "Transcript actions in a child view": the viewer draws the items of the child. The spec has no scenario for it.

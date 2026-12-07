@@ -146,7 +146,11 @@ impl Loop {
     fn dialog(&self) -> Vec<String> {
         self.state
             .permission_layout()
-            .map(|layout| layout.lines())
+            .map(|layout| {
+                let mut lines = vec![layout.title.clone()];
+                lines.extend(layout.lines());
+                lines
+            })
             .unwrap_or_default()
     }
 

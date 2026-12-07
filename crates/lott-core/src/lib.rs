@@ -360,6 +360,8 @@ pub struct State {
     review: review::ReviewState,
     /// The columns and rows that the last draw gave to the status lines.
     status_area: std::cell::Cell<(u16, u16)>,
+    /// The rows that the last draw left to the transcript above a band.
+    band_transcript: std::cell::Cell<Option<u16>>,
     handshake: Option<HandshakeInfo>,
     pending_copy: Option<CopyRequest>,
     /// The notifications that the loop has not sent.
@@ -5306,22 +5308,9 @@ impl State {
     }
 
     fn login_confirm_geometry(&self) -> (usize, usize) {
-        let inner_width = usize::from(self.screen.columns.saturating_sub(2)).max(1);
-        // `Regions::dialog` leaves 1 row for the footer and 1 row for the
-        // transcript, and the bordered dialog uses 2 rows. When inner height
-        // is at least 2, 1 row holds the pinned hint line at the bottom.
-        let inner_height = if is_smallest_screen(self.screen.columns, self.screen.rows) {
-            // The dialog takes the full screen: only the border takes rows.
-            usize::from(self.screen.rows.saturating_sub(2))
-        } else {
-            usize::from(self.screen.rows.saturating_sub(4))
-        };
-        let body_height = if inner_height >= 2 {
-            inner_height - 1
-        } else {
-            inner_height.max(1)
-        };
-        (inner_width, body_height)
+        // The band keeps its title row and its empty last row.
+        let body_height = self.band_room(false).saturating_sub(2).max(1);
+        (self.band_width(), body_height)
     }
 
     fn run_login_confirm(&mut self, id: &str, now: Instant) {
@@ -5868,12 +5857,17 @@ impl State {
         if self.views.overlay().is_none()
             && (self.views.dialog().is_some() || permission_rows.is_some())
         {
-            // Confirm dialogs have 2 text rows + 2 border rows = 4 rows.
-            let dialog_rows = permission_rows.unwrap_or_else(|| 4u16.max(composer_box));
-            let bottom = total.saturating_sub(footer);
-            let top = 1.min(transcript_h);
-            let used_by_dialog = dialog_rows.min(bottom.saturating_sub(top));
-            transcript_h = bottom.saturating_sub(used_by_dialog).max(1.min(total));
+            if let Some(rows) = self.band_transcript.get() {
+                // The last draw says how many rows the band left.
+                transcript_h = rows.max(1.min(total));
+            } else {
+                // Before a draw: the band, the empty row before it and the composer row.
+                let dialog_rows = permission_rows.unwrap_or(4).saturating_add(2);
+                let bottom = total.saturating_sub(footer);
+                let top = 1.min(transcript_h);
+                let used_by_dialog = dialog_rows.min(bottom.saturating_sub(top));
+                transcript_h = bottom.saturating_sub(used_by_dialog).max(1.min(total));
+            }
         }
         transcript_h
     }
@@ -6052,6 +6046,11 @@ impl State {
             rows.extend(safety::wrap_to_width(&line, usize::from(columns)));
         }
         rows
+    }
+
+    /// The draw tells the rows that it left to the transcript above a band.
+    pub fn set_band_transcript(&self, rows: Option<u16>) {
+        self.band_transcript.set(rows);
     }
 
     /// The draw tells the size of the area of the status lines.

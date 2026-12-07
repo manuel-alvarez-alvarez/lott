@@ -580,7 +580,16 @@ fn the_permission_dialog_covers_the_smallest_screen() {
     let mut state = asking(40, 10, 50, base);
     let terminal = screen_size(&state, 40, 10);
     let rows = lines(terminal.backend().buffer());
-    assert!(rows[0].starts_with('┌'), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Permission · Edit a.rs")),
+        "{rows:#?}"
+    );
+    // The band covers each row above the footer.
+    assert!(
+        rows[..9].iter().all(|row| row.starts_with('▌')),
+        "{rows:#?}"
+    );
     let all = rows.join("\n");
     // Each option is reachable with Down.
     for name in ["Allow once", "Allow always", "Reject once", "Reject always"] {
@@ -736,7 +745,21 @@ fn the_selected_option_and_the_diff_lines_have_their_signals_without_colour() {
     });
     let terminal = screen_size(&state, 60, 20);
     let rows = lines(terminal.backend().buffer());
-    assert!(rows.iter().any(|r| r.contains("❯ 1.")), "{rows:#?}");
+    let buffer = terminal.backend().buffer();
+    let (x, y) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(y, row)| {
+            row.find("Allow once")
+                .map(|byte| (row[..byte].chars().count(), y))
+        })
+        .unwrap_or_else(|| panic!("no selected option: {rows:#?}"));
+    assert!(
+        buffer[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())]
+            .modifier
+            .contains(Modifier::REVERSED),
+        "{rows:#?}"
+    );
     assert!(rows.iter().any(|r| r.contains("- old")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains("+ line 0")), "{rows:#?}");
 }
@@ -1122,11 +1145,13 @@ fn the_login_confirmation_covers_the_smallest_screen() {
     ));
     press(&mut state, "enter");
     let rows = screen_rows(&state, 40, 10);
+    // The band takes the rows above the footer, and the footer shows the hints.
+    assert!(rows[9].starts_with("Enter run"), "{rows:#?}");
     assert!(
-        rows[0].starts_with('┌') && rows[9].starts_with('└'),
+        rows.iter()
+            .any(|row| row.starts_with('▌') && row.contains("Run this command to log in?")),
         "{rows:#?}"
     );
-    assert!(rows[0].contains("Run this command to log in?"), "{rows:#?}");
 }
 
 #[test]

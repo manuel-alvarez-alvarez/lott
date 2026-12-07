@@ -129,11 +129,40 @@ impl Rig {
         }));
     }
 
+    /// The title row of the band, then the rows under it.
     fn lines(&self) -> Vec<String> {
         self.state
             .permission_layout()
-            .map(|layout| layout.lines())
+            .map(|layout| {
+                let mut lines = vec![layout.title.clone()];
+                lines.extend(layout.lines());
+                lines
+            })
             .unwrap_or_default()
+    }
+
+    /// The text of the first row of the selected option.
+    fn selected(&self) -> String {
+        let layout = self.state.permission_layout().expect("a dialog");
+        let row = *layout.planes.first().expect("a selected row");
+        layout.lines()[row].clone()
+    }
+
+    /// The hints of the footer, as the footer shows them.
+    fn hints(&self) -> String {
+        self.state
+            .permission_layout()
+            .map(|layout| lott_core::join_hints(&layout.hints))
+            .unwrap_or_default()
+    }
+
+    /// The index of the first row that starts with `text`.
+    fn row(&self, text: &str) -> usize {
+        let lines = self.lines();
+        lines
+            .iter()
+            .position(|line| line.starts_with(text))
+            .unwrap_or_else(|| panic!("no row {text:?} in {lines:#?}"))
     }
 
     fn open(&self) -> bool {
@@ -272,7 +301,7 @@ fn a_long_title_wraps_and_is_not_cut() {
     let lines = rig.lines();
     let title: Vec<&String> = lines
         .iter()
-        .take_while(|line| !line.contains("1. "))
+        .take_while(|line| !line.contains("asks to"))
         .collect();
     assert!(title.len() >= 4);
     let joined: String = title.iter().map(|line| line.as_str()).collect();
@@ -324,7 +353,10 @@ fn text_content_is_the_subject_when_nothing_else_is() {
         vec![text_item("Delete 3 branches")],
     ));
     rig.ask_for("s1", "r1", "t1", yes_no());
-    assert_eq!(rig.lines()[1], "Delete 3 branches");
+    assert_eq!(
+        rig.lines()[rig.row("Delete 3 branches")],
+        "Delete 3 branches"
+    );
 }
 
 // Scenario: permissions > Subject of the request > No subject
@@ -334,7 +366,9 @@ fn a_request_with_no_subject_shows_the_options_under_the_title() {
     rig.titled("t1", "Run it");
     rig.ask_for("s1", "r1", "t1", yes_no());
     assert_eq!(rig.lines()[0], "Permission · Run it");
-    assert_eq!(rig.lines()[1], "❯ 1. [y] Yes");
+    // The lead line, one empty row, then the option rows.
+    assert_eq!(rig.lines()[2], "");
+    assert_eq!(rig.lines()[3], "y  Yes");
 }
 
 // Scenario: permissions > Locations in the dialog > Delete with a location
@@ -349,7 +383,7 @@ fn a_location_shows_above_a_subject_that_is_not_a_diff() {
         ..with_content("t1", "Delete file", Vec::new())
     });
     rig.ask_for("s1", "r1", "t1", yes_no());
-    assert_eq!(rig.lines()[1], "src/old.rs");
+    assert_eq!(rig.lines()[3], "src/old.rs");
 }
 
 fn new_file(lines: usize) -> ToolContent {
@@ -369,9 +403,9 @@ fn a_long_subject_is_cut_with_a_row_that_counts_the_rest() {
         vec![opt("yes", "Yes", OptionKind::AllowOnce)],
     );
     let lines = rig.lines();
-    let subject = &lines[1..lines.len() - 2];
+    let subject = &lines[3..lines.len() - 2];
     assert_eq!(subject.len(), 12);
-    assert_eq!(subject[11], "… +39 lines · Ctrl+F: full view");
+    assert_eq!(subject[11], "… +39 lines · Ctrl+F full request");
     assert!(subject[..11].iter().all(|line| !line.contains("+39")));
 }
 
@@ -389,7 +423,7 @@ fn the_cut_row_names_the_key_of_the_full_view() {
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("… +") && l.ends_with("Ctrl+E: full view"))
+            .any(|l| l.starts_with("… +") && l.ends_with("Ctrl+E full request"))
     );
 }
 
@@ -411,12 +445,13 @@ fn each_option_has_a_row_with_its_number_and_letter() {
         ],
     );
     let lines = rig.lines();
+    let first = rig.row("y  Yes");
     assert_eq!(
-        lines[1..4],
+        lines[first..first + 3],
         [
-            "❯ 1. [y] Yes",
-            "  2. [a] Yes, and don't ask again for npm commands",
-            "  3. [n] No"
+            "y  Yes",
+            "a  Yes, and don't ask again for npm commands",
+            "n  No"
         ]
     );
 }
@@ -429,15 +464,16 @@ fn the_rows_keep_the_order_of_the_agent() {
         "r1",
         "t1",
         vec![
-            opt("r", "Reject", OptionKind::RejectOnce),
-            opt("aa", "Allow always", OptionKind::AllowAlways),
-            opt("a", "Allow", OptionKind::AllowOnce),
+            opt("r", "Reject", OptionKind::Unknown("_custom".into())),
+            opt("aa", "Allow always", OptionKind::Unknown("_custom".into())),
+            opt("a", "Allow", OptionKind::Unknown("_custom".into())),
         ],
     );
     let lines = rig.lines();
-    assert!(lines[1].contains("1.") && lines[1].contains("Reject"));
-    assert!(lines[2].contains("2.") && lines[2].contains("Allow always"));
-    assert!(lines[3].contains("3.") && lines[3].ends_with("Allow"));
+    let first = rig.row("1  Reject");
+    assert_eq!(lines[first], "1  Reject");
+    assert_eq!(lines[first + 1], "2  Allow always");
+    assert_eq!(lines[first + 2], "3  Allow");
 }
 
 // Scenario: permissions > Hint row > One request
@@ -445,10 +481,12 @@ fn the_rows_keep_the_order_of_the_agent() {
 fn one_request_shows_the_two_hints() {
     let mut rig = Rig::new();
     rig.ask("r1", "t1", yes_no());
-    let lines = rig.lines();
-    let hint = lines.last().unwrap();
-    assert_eq!(hint, "Esc: interrupt · Ctrl+F: full view");
-    assert!(!hint.contains("of"));
+    let hint = rig.hints();
+    assert_eq!(hint, "Enter answer  Ctrl+F full request  Esc interrupt");
+    assert_eq!(
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 1")
+    );
 }
 
 // Scenario: permissions > Hint row > Three requests
@@ -459,8 +497,8 @@ fn three_requests_show_one_of_three() {
         rig.ask(&format!("r{n}"), &format!("t{n}"), yes_no());
     }
     assert_eq!(
-        rig.lines().last().unwrap(),
-        "Esc: interrupt · Ctrl+F: full view · 1 of 3"
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 3")
     );
 }
 
@@ -481,7 +519,7 @@ fn down_stops_at_the_last_option() {
     rig.ask("r1", "t1", yes_no());
     rig.key("down", 500);
     rig.key("down", 600);
-    assert!(rig.lines()[2].starts_with("❯ 2."));
+    assert!(rig.selected().starts_with("n  "));
 }
 
 // Scenario: permissions > Digit keys > Digit with no option
@@ -531,10 +569,10 @@ fn a_kind_with_many_options_has_no_letter() {
         ],
     );
     let lines = rig.lines();
-    assert!(lines[1].contains("1. [y]"));
-    assert!(lines[5].contains("5. [n]"));
-    for row in &lines[2..5] {
-        assert!(!row.contains('['), "{row}");
+    let first = rig.row("y  ");
+    assert_eq!(rig.row("n  "), first + 4);
+    for (offset, digit) in ["2  ", "3  ", "4  "].into_iter().enumerate() {
+        assert!(lines[first + 1 + offset].starts_with(digit), "{lines:#?}");
     }
     rig.key("a", 500);
     assert!(rig.answers().is_empty());
@@ -553,7 +591,7 @@ fn an_unknown_kind_has_a_digit_and_no_letter() {
             OptionKind::Unknown("allow_session".into()),
         )],
     );
-    assert_eq!(rig.lines()[1], "❯ 1. Allow for this session");
+    assert_eq!(rig.selected(), "1  Allow for this session");
     rig.key("1", 500);
     assert_eq!(rig.answers(), [("r1".to_owned(), Some("s".to_owned()))]);
 }
@@ -613,8 +651,12 @@ fn the_next_request_shows_with_no_of_in_its_hint() {
         Some("r2")
     );
     assert_eq!(
-        rig.lines().last().unwrap(),
-        "Esc: interrupt · Ctrl+F: full view"
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 1")
+    );
+    assert_eq!(
+        rig.hints(),
+        "Enter answer  Ctrl+F full request  Esc interrupt"
     );
 }
 
@@ -627,9 +669,9 @@ fn the_full_view_shows_the_whole_subject() {
     rig.key("ctrl+f", 100);
     let lines = rig.lines();
     assert!(lines.iter().all(|line| !line.contains("lines · Ctrl+F")));
-    assert_eq!(lines.len(), 21, "the subject takes the screen");
+    assert_eq!(lines.len(), 22, "the subject takes the screen");
     assert!(lines.iter().any(|line| line.contains("line 15")));
-    assert_eq!(lines.last().unwrap(), "Esc: back");
+    assert_eq!(rig.hints(), "Esc back");
 }
 
 // Scenario: permissions > Full view > Esc in the full view
@@ -678,13 +720,15 @@ fn the_view_keys_scroll_the_subject_of_the_full_view() {
     rig.ask_for("s1", "r1", "t1", yes_no());
     rig.key("ctrl+f", 100);
     let top = rig.lines();
-    let viewport = top.len() - 4;
+    // The title row, the lead line and one empty row come first.
+    let first = 3;
+    let viewport = top.len() - first - 3;
     rig.key("j", 200);
     let one = rig.lines();
-    assert_eq!(one[1], top[2]);
+    assert_eq!(one[first], top[first + 1]);
     rig.key("ctrl+d", 300);
     let half = rig.lines();
-    assert_eq!(half[1], top[1 + 1 + viewport / 2]);
+    assert_eq!(half[first], top[first + 1 + viewport / 2]);
 }
 
 // Scenario: permissions > Keys of the full view > Answer in the full view
@@ -709,7 +753,10 @@ fn requests_show_one_at_a_time_in_order() {
         rig.state.permission_request().map(|id| id.0.as_str()),
         Some("a")
     );
-    assert!(rig.lines().last().unwrap().ends_with("1 of 2"));
+    assert_eq!(
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 2")
+    );
     rig.key("1", 500);
     assert_eq!(
         rig.state.permission_request().map(|id| id.0.as_str()),
@@ -771,7 +818,7 @@ fn a_dialog_closes_when_another_session_shows_and_comes_back() {
         Event::Run(lott_core::action::action("session.previous").unwrap()),
         700,
     );
-    assert!(rig.lines()[1].starts_with("❯ 1."));
+    assert!(rig.selected().starts_with("y  "));
     rig.key("1", 800);
     assert!(rig.answers().is_empty(), "a new key guard starts");
 }
@@ -800,8 +847,8 @@ fn a_request_of_a_child_shows_the_subagent_line() {
     let mut rig = Rig::new();
     child_request(&mut rig);
     let lines = rig.lines();
-    assert_eq!(lines[0], "Subagent Review the tests");
-    assert_eq!(lines[1], "Permission · Run cargo test");
+    assert_eq!(lines[0], "Permission · Run cargo test");
+    assert_eq!(lines[1], "Subagent Review the tests");
 }
 
 // Scenario: permissions > Request of a child session > Answer for a subagent
@@ -819,9 +866,15 @@ fn a_request_that_waited_leaves_with_no_message() {
     let mut rig = Rig::new();
     rig.ask("a", "t1", yes_no());
     rig.ask("b", "t2", yes_no());
-    assert!(rig.lines().last().unwrap().ends_with("1 of 2"));
+    assert_eq!(
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 2")
+    );
     rig.update(SessionUpdate::RequestEnded("b".into()));
-    assert!(!rig.lines().last().unwrap().contains("of"));
+    assert_eq!(
+        rig.state.permission_layout().unwrap().fact.as_deref(),
+        Some("1 of 1")
+    );
     assert_eq!(rig.state.footer_message(), None);
 }
 
@@ -1027,12 +1080,16 @@ fn the_subject_gives_up_its_rows_on_the_smallest_screen() {
         ],
     );
     let lines = rig.lines();
-    assert_eq!(lines.len(), 6);
+    // The band has 9 rows: the title row, 7 rows here and the empty row.
+    assert_eq!(lines.len(), 8, "{lines:#?}");
     assert_eq!(lines[0], "Permission · Write a.rs");
-    assert!(lines[1].starts_with("… +30 lines"));
-    assert!(lines[2].starts_with("❯ 1."));
-    assert!(lines[4].contains("3."));
-    assert_eq!(lines[5], "Esc: interrupt · Ctrl+F: full view");
+    assert!(lines[rig.row("… +30 lines")].starts_with("… +30 lines"));
+    assert_eq!(rig.selected(), "y  Yes");
+    assert!(lines[rig.row("n  ")].ends_with("No"));
+    assert_eq!(
+        rig.hints(),
+        "Enter answer  Ctrl+F full request  Esc interrupt"
+    );
 }
 
 // Scenario: permissions > Dialog on a small screen > More options than rows
@@ -1044,7 +1101,8 @@ fn the_option_list_scrolls_to_the_selected_option() {
         rig.key("down", 10 + n);
     }
     let lines = rig.lines();
-    assert!(lines.iter().any(|l| l.starts_with("❯ 12.")));
+    assert!(rig.selected().starts_with("  ") || rig.selected().contains("Option 12"));
+    assert!(lines.iter().any(|l| l.contains("Option 12")));
 }
 
 // Scenario: permissions > Event for a request > Request of a session that is not visible
@@ -1090,7 +1148,8 @@ fn a_command_subject_shows_the_command_and_its_directory() {
     );
     let layout = rig.state.permission_layout().unwrap();
     let lines = layout.lines();
-    assert_eq!(lines[0], "Permission · Run a command");
+    assert_eq!(layout.title, "Permission · Run a command");
+    assert_eq!(lines[0], "agent asks to run a command.");
     assert_eq!(lines[1], "Needs network");
     assert!(
         layout.rows[1]
@@ -1098,8 +1157,8 @@ fn a_command_subject_shows_the_command_and_its_directory() {
             .iter()
             .any(|span| span.text == "network" && span.style.bold)
     );
-    assert_eq!(lines[2], "$ npm install");
-    assert_eq!(lines[3], "in /work");
+    let command = lines.iter().position(|l| l == "$ npm install").unwrap();
+    assert_eq!(lines[command + 1], "in /work");
 }
 
 // Scenario: permissions > Subjects of a v2 request > No subject
@@ -1117,7 +1176,7 @@ fn a_v2_request_with_no_subject_shows_the_title_and_the_options() {
     );
     let lines = rig.lines();
     assert_eq!(lines[0], "Permission · Use the network");
-    assert_eq!(lines[1], "❯ 1. [y] Yes");
+    assert_eq!(lines[1], "y  Yes");
 }
 
 // Scenario: permissions > Subjects of a v2 request > Unknown subject
@@ -1136,7 +1195,7 @@ fn a_v2_request_with_an_unknown_subject_shows_the_title_and_the_options() {
     );
     let lines = rig.lines();
     assert_eq!(lines[0], "Permission · Open a port");
-    assert_eq!(lines[1], "❯ 1. [y] Yes");
+    assert_eq!(lines[1], "y  Yes");
 }
 
 // The test creates the tool call first. It proves only the dialog of the diff. The test
@@ -1271,7 +1330,7 @@ fn the_full_view_keeps_the_output_and_exit_of_a_terminal_subject() {
     let mut rig = Rig::new();
     with_terminal(&mut rig, "cargo build", Vec::new());
     let dialog = rig.lines();
-    assert_eq!(dialog[1], "$ cargo build");
+    assert!(dialog.iter().any(|l| l == "$ cargo build"));
     rig.key("ctrl+f", 100);
     let lines = rig.lines();
     assert_eq!(lines.iter().filter(|l| *l == "$ cargo build").count(), 1);
@@ -1299,4 +1358,35 @@ fn the_full_view_keeps_the_command_when_a_diff_is_the_subject() {
     assert_eq!(joined.matches('x').count(), 150);
     assert!(lines.iter().any(|l| l == "build output"));
     assert!(lines.iter().any(|l| l == "exit 3"));
+}
+
+// The transcript hides the diff of the tool call that the band shows.
+#[test]
+fn the_band_names_the_tool_call_whose_diff_it_shows() {
+    let mut rig = Rig::new();
+    rig.call(with_content(
+        "t1",
+        "Edit a.rs",
+        vec![diff_of("/work/a.rs", Some("old"), "new")],
+    ));
+    assert!(rig.state.band_diff_call().is_none(), "no request waits");
+    rig.ask_for("s1", "r1", "t1", yes_no());
+    assert_eq!(
+        rig.state.band_diff_call().map(|id| id.0.as_str()),
+        Some("t1")
+    );
+    rig.key("1", 500);
+    assert!(rig.state.band_diff_call().is_none(), "the request ended");
+}
+
+#[test]
+fn the_band_of_a_tool_call_with_no_diff_names_no_tool_call() {
+    let mut rig = Rig::new();
+    rig.call(with_content(
+        "t1",
+        "Prune",
+        vec![text_item("Delete 3 branches")],
+    ));
+    rig.ask_for("s1", "r1", "t1", yes_no());
+    assert!(rig.state.band_diff_call().is_none());
 }

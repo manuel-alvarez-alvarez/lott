@@ -383,7 +383,7 @@ fn quit(terminal: &mut Terminal) {
     let start = Instant::now();
     let mut asked = false;
     while terminal.is_running() && start.elapsed() < Duration::from_secs(10) {
-        if terminal.screen().contents().contains("Quit? Sessions that") {
+        if terminal.screen().contents().contains("Sessions that") {
             terminal.press(b"y");
             break;
         }
@@ -1749,7 +1749,7 @@ fn the_click_table_has_its_effects(version: Version) {
     // The click waits for the key guard of the dialog.
     std::thread::sleep(Duration::from_millis(600));
     // The second option is not the selected one: the click selects it too.
-    let row = row_of(&terminal, "2. ");
+    let row = row_of(&terminal, "n  Deny");
     click(&mut terminal, 6, row);
     terminal.wait_until("the agent got the answer", |_| {
         std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"deny\""))
@@ -1889,12 +1889,16 @@ fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Ver
     terminal.resize(100, 10);
     terminal.wait_until("the long option is cut", |t| {
         let all = rows(t);
-        all.iter().any(|row| row.contains("2. ")) && !all.iter().any(|row| row.contains("3. "))
+        all.iter().any(|row| row.contains("a  wrapping"))
+            && !all.iter().any(|row| row.contains("n  Deny"))
     });
     std::thread::sleep(Duration::from_millis(600));
     // The last visible row of the long option is a wrapped row without its number.
     let all = rows(&terminal);
-    let first = all.iter().position(|row| row.contains("2. ")).unwrap();
+    let first = all
+        .iter()
+        .position(|row| row.contains("a  wrapping"))
+        .unwrap();
     let last = all
         .iter()
         .rposition(|row| row.contains("wrapping"))
@@ -1915,7 +1919,7 @@ fn a_click_during_the_key_guard_sends_no_answer(version: Version) {
     }));
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "Permission · Run test");
-    let row = row_of(&terminal, "1. ");
+    let row = row_of(&terminal, "y  Allow");
     click(&mut terminal, 4, row);
     // The dialog is still there, and the agent got no answer.
     std::thread::sleep(Duration::from_millis(200));

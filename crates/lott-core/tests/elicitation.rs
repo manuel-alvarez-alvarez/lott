@@ -217,8 +217,27 @@ impl Rig {
     fn lines(&self) -> Vec<String> {
         self.state
             .permission_layout()
-            .map(|layout| layout.lines())
+            .map(|layout| {
+                let mut lines = vec![layout.title.clone()];
+                lines.extend(layout.lines());
+                lines
+            })
             .unwrap_or_default()
+    }
+
+    /// The hints of the footer, as the footer shows them.
+    fn hints(&self) -> String {
+        self.state
+            .permission_layout()
+            .map(|layout| lott_core::join_hints(&layout.hints))
+            .unwrap_or_default()
+    }
+
+    /// The position fact of the title row.
+    fn fact(&self) -> Option<String> {
+        self.state
+            .permission_layout()
+            .and_then(|layout| layout.fact)
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -301,7 +320,7 @@ fn a_question_waits_for_the_permission_request_that_came_first() {
     rig.form("Which database?", schema(vec![]));
 
     assert_eq!(rig.state.focus(), Focus::Dialog(Dialog::Permission));
-    assert!(rig.shows("1 of 2"));
+    assert_eq!(rig.fact().as_deref(), Some("1 of 2"));
     rig.key("enter", 500);
 
     assert_eq!(rig.state.focus(), Focus::Dialog(Dialog::Question));
@@ -354,8 +373,8 @@ fn a_question_of_a_child_session_starts_with_the_subagent_line() {
     rig.ask_in("c1", "q1", Rig::form_of("Which database?", schema(vec![])));
 
     let lines = rig.lines();
-    assert_eq!(lines[0], "Subagent Review the tests");
-    assert_eq!(lines[1], "Question from Fake Agent");
+    assert_eq!(lines[0], "Question from Fake Agent");
+    assert_eq!(lines[1], "Subagent Review the tests");
 }
 
 #[test]
@@ -370,7 +389,7 @@ fn a_question_of_a_child_shows_in_the_dialog_of_the_root_session_over_a_child_vi
 
     rig.ask_in("c1", "q1", Rig::form_of("Which one?", schema(vec![])));
 
-    assert_eq!(rig.lines()[0], "Subagent Explore");
+    assert_eq!(rig.lines()[1], "Subagent Explore");
     assert_eq!(rig.state.focus(), Focus::Dialog(Dialog::Question));
     rig.key("enter", 500);
     assert_eq!(rig.answers(), accepted(vec![]));
@@ -715,8 +734,8 @@ fn a_tall_url_question_scrolls_and_keeps_its_buttons() {
     let lines = rig.lines();
     assert!(lines.len() <= 8, "{lines:#?}");
     assert_eq!(lines[0], "Question from Fake Agent");
-    assert!(lines.iter().any(|l| l.contains("[ Open ]")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.contains("Ctrl+D")));
+    assert!(lines.iter().any(|l| l.contains("Open")), "{lines:#?}");
+    assert!(rig.hints().contains("Ctrl+D"));
     assert!(lines.iter().any(|l| l.contains("line 1")));
 
     // Page down to the end. Each page keeps its rows in the dialog, and the
@@ -726,7 +745,7 @@ fn a_tall_url_question_scrolls_and_keeps_its_buttons() {
         rig.key("ctrl+d", 500);
         let lines = rig.lines();
         assert!(lines.len() <= 8, "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("[ Open ]")));
+        assert!(lines.iter().any(|l| l.contains("Open")));
         for line in lines {
             let line = line.trim_end().to_owned();
             if !line.is_empty() && url.contains(&line) && !parts.contains(&line) {
@@ -1533,7 +1552,7 @@ fn a_tall_message_and_description_do_not_push_the_controls_off_the_screen() {
             .iter()
             .any(|l| l.contains("Submit") && l.contains("Decline"))
     );
-    assert!(lines.iter().any(|l| l.contains("Ctrl+D")));
+    assert!(rig.hints().contains("Ctrl+D"));
     assert_eq!(rig.focus(), "second");
 }
 
@@ -1582,8 +1601,8 @@ fn a_long_agent_name_and_child_title_keep_the_controls_on_the_screen() {
 
     let lines = rig.lines();
     assert!(lines.len() <= 8, "{lines:#?}");
-    assert!(lines[0].starts_with("Subagent TTT") && lines[0].ends_with('…'));
-    assert!(lines[1].starts_with("Question from AAA") && lines[1].ends_with('…'));
+    assert!(lines[1].starts_with("Subagent TTT") && lines[1].ends_with('…'));
+    assert!(lines[0].starts_with("Question from AAA") && lines[0].ends_with('…'));
     assert!(lines.iter().any(|l| l.contains("first")));
     assert!(
         lines
@@ -1716,7 +1735,11 @@ fn the_heading_still_scrolls_when_the_page_keys_are_bound() {
     rig.form(&long, schema(vec![text("first")]));
     let mut seen = std::collections::BTreeSet::new();
     // The hint names the keys that do scroll.
-    assert!(rig.shows("Ctrl+U/Ctrl+D: scroll"), "{:#?}", rig.lines());
+    assert!(
+        rig.hints().contains("Ctrl+U Ctrl+D scroll"),
+        "{}",
+        rig.hints()
+    );
 
     for _ in 0..40 {
         for line in rig.lines() {
@@ -1767,7 +1790,11 @@ fn the_heading_scrolls_when_the_viewer_keys_are_cleared() {
         .collect::<Vec<_>>()
         .join("\n");
     rig.form(&long, schema(vec![text("first")]));
-    assert!(rig.shows("Ctrl+U/Ctrl+D: scroll"), "{:#?}", rig.lines());
+    assert!(
+        rig.hints().contains("Ctrl+U Ctrl+D scroll"),
+        "{}",
+        rig.hints()
+    );
 
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..40 {
@@ -1835,7 +1862,7 @@ fn a_long_url_wraps_and_is_not_cut() {
     let first = position(&lines, "https://");
     let last = position(&lines, "Host:");
     let rows = &lines[first..last];
-    assert_eq!(rows.len(), 4, "{lines:#?}");
+    assert_eq!(rows.len(), 5, "{lines:#?}");
     let joined: String = rows.iter().map(|l| l.trim_end().to_owned()).collect();
     assert_eq!(joined, url);
 }
@@ -1845,7 +1872,7 @@ fn host_lines(url: &str) -> Vec<String> {
     rig.url(url);
     rig.lines()
         .into_iter()
-        .filter(|l| l.starts_with("Host:") || l.starts_with("Warning:"))
+        .filter(|l| l.starts_with("Host:") || l.starts_with("! "))
         .collect()
 }
 
@@ -1856,7 +1883,7 @@ fn a_host_with_a_character_that_is_not_ascii_shows_its_punycode_and_a_warning() 
         host_lines("https://exämple.com/login"),
         [
             "Host: exämple.com (xn--exmple-cua.com)",
-            "Warning: the host name has characters that are not ASCII"
+            "! The host name has characters that are not ASCII"
         ]
     );
 }
@@ -1868,7 +1895,7 @@ fn a_host_in_punycode_shows_the_warning() {
         host_lines("https://xn--exmple-cua.com/login"),
         [
             "Host: xn--exmple-cua.com",
-            "Warning: the host name has characters that are not ASCII"
+            "! The host name has characters that are not ASCII"
         ]
     );
 }
@@ -1893,7 +1920,7 @@ fn a_web_address_has_open_copy_and_decline() {
     let mut rig = Rig::new();
     rig.url("HTTPS://auth.example.com/x");
 
-    assert!(rig.shows("[ Open ]  [ Copy URL ]  [ Decline ]"));
+    assert!(rig.shows("Open  Copy URL  Decline"));
     assert_eq!(rig.focus(), "Open");
 }
 
@@ -1903,7 +1930,7 @@ fn another_scheme_has_no_open_button() {
     let mut rig = Rig::new();
     rig.url("file:///etc/passwd");
 
-    assert!(rig.shows("[ Copy URL ]  [ Decline ]"));
+    assert!(rig.shows("Copy URL  Decline"));
     assert!(!rig.shows("Open"));
     assert_eq!(rig.focus(), "Copy URL");
 }

@@ -110,6 +110,7 @@ fn install_event(event: InstallEvent) -> Event {
 }
 
 // Scenario: agent-catalog > Content of the consent dialog > Package agent
+// Scenario: agent-catalog > Content of the consent dialog > Hints of the consent dialog
 #[test]
 fn consent_dialog_shows_the_lines_and_the_hints() {
     let (state, _) = named(package());
@@ -122,11 +123,12 @@ fn consent_dialog_shows_the_lines_and_the_hints() {
         "Package: @augmentcode/auggie@0.37.0",
         "no checksum",
         "Licence: proprietary",
-        "Enter: start",
-        "Esc: back",
+        "Enter start",
+        "Esc back",
     ] {
         assert!(text.contains(line), "missing {line:?}:\n{text}");
     }
+    assert!(!text.contains("Enter: start"), "{text}");
 }
 
 // Scenario: agent-catalog > Content of the consent dialog > Long address on a narrow screen
@@ -139,7 +141,7 @@ fn a_long_address_wraps_on_a_narrow_screen_and_is_not_cut() {
     // Join the rows of the dialog: the address must appear whole.
     let joined: String = text
         .lines()
-        .map(|line| line.trim_matches(|c: char| c == '│' || c == ' '))
+        .map(|line| line.trim_matches(|c: char| c == '▌' || c == ' '))
         .collect();
     assert!(joined.contains(&address), "the address is cut:\n{text}");
     let rows = text.lines().filter(|l| l.contains("aaaa")).count();

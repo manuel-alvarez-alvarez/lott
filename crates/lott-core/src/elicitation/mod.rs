@@ -268,16 +268,6 @@ impl State {
         taken
     }
 
-    /// The first key of the scroll action in the direction, for the hint.
-    pub(crate) fn scroll_key(&self, down: bool) -> Option<Key> {
-        let id = if down {
-            "form.scroll_down"
-        } else {
-            "form.scroll_up"
-        };
-        self.keymap.keys(Context::Form, id).first().copied()
-    }
-
     /// Scroll the heading of a question by a page less one row.
     fn question_scroll(&mut self, id: &RequestId, down: bool) {
         let Some(layout) = self.permission_layout() else {

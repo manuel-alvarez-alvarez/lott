@@ -125,7 +125,7 @@ fn quit(terminal: &mut Terminal) {
         if terminal
             .screen()
             .contents()
-            .contains("Quit? Sessions that still work")
+            .contains("Sessions that still work")
         {
             terminal.press(b"y");
             break;

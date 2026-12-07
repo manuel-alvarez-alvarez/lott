@@ -98,9 +98,9 @@ fn the_dialog_replaces_the_composer_rows() {
     assert!(text.contains("Permission · Edit a.rs"), "{text}");
     assert!(text.contains("- old"), "{text}");
     assert!(text.contains("+ new"), "{text}");
-    assert!(text.contains("❯ 1. [y] Yes"), "{text}");
+    assert!(text.contains("y  Yes"), "{text}");
     assert!(
-        text.contains("Esc: interrupt · Ctrl+F: full view"),
+        text.contains("Enter answer  Ctrl+F full request  Esc interrupt"),
         "{text}"
     );
     assert!(!text.contains("Ask "), "the composer is not drawn: {text}");
@@ -114,11 +114,10 @@ fn the_full_view_takes_the_screen_above_the_footer() {
         base + Duration::from_millis(10),
     );
     let rows = screen_rows(&state, 60, 16);
-    assert!(rows[0].starts_with('┌'), "{rows:?}");
-    assert!(rows[1].contains("Permission · Edit a.rs"), "{rows:?}");
-    assert!(rows[13].contains("Esc: back"), "{rows:?}");
-    assert!(rows[14].starts_with('└'), "{rows:?}");
-    assert!(!rows[15].is_empty(), "the footer stays: {rows:?}");
+    // The band takes each row above the footer, and the footer shows the way back.
+    assert!(rows[0].contains("Permission · Edit a.rs"), "{rows:?}");
+    assert!(rows[13].contains("n  No"), "{rows:?}");
+    assert_eq!(rows[15], "Esc back", "{rows:?}");
 }
 
 #[test]
@@ -133,5 +132,5 @@ fn an_overlay_sets_the_dialog_aside_and_the_composer_rows_say_so() {
         text.contains("A request waits. Close this view to answer."),
         "{text}"
     );
-    assert!(!text.contains("❯ 1."), "{text}");
+    assert!(!text.contains("y  Yes"), "{text}");
 }

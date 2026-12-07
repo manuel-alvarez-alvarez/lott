@@ -458,7 +458,7 @@ fn send_now_with_refused_steering_returns_prompt_to_queue(version: Version) {
     wait_for_text(&terminal, "Queue paused");
     // Quit confirms because a queued prompt remains; confirm with `y`.
     terminal.press(QUIT);
-    wait_for_text(&terminal, "Quit? Sessions that still work: 1");
+    wait_for_text(&terminal, "Sessions that still work: 1");
     terminal.press(b"y");
     terminal.wait_for_exit();
 }
@@ -518,7 +518,7 @@ fn send_now_without_steering_interrupts_and_sends_prompt(version: Version) {
     });
     // `Ctrl+C` interrupts a busy session, so `/quit` asks to quit.
     terminal.press(b"/quit\r");
-    wait_for_text(&terminal, "Quit? Sessions that still work: 1");
+    wait_for_text(&terminal, "Sessions that still work: 1");
     terminal.press(b"y");
     terminal.wait_for_exit();
 }

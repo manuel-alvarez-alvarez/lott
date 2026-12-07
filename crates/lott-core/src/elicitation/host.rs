@@ -48,7 +48,7 @@ pub(super) fn host_lines(url: &str) -> Vec<String> {
             .split('.')
             .any(|label| label.to_ascii_lowercase().starts_with("xn--"))
     {
-        lines.push("Warning: the host name has characters that are not ASCII".to_owned());
+        lines.push("! The host name has characters that are not ASCII".to_owned());
     }
     lines
 }

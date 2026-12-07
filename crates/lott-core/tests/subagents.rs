@@ -1191,8 +1191,8 @@ fn a_permission_request_of_a_child_opens_the_dialog_of_the_root_session() {
 
     let lines = state.permission_layout().expect("the dialog shows").lines();
     assert_eq!(lines[0], "Subagent Explore");
-    assert!(lines.iter().any(|line| line.contains("1. [y] Allow")));
-    assert!(lines.iter().any(|line| line.contains("2. [n] Deny")));
+    assert!(lines.iter().any(|line| line.contains("y  Allow")));
+    assert!(lines.iter().any(|line| line.contains("n  Deny")));
     assert_eq!(
         state.focus(),
         lott_core::shell::Focus::Dialog(lott_core::shell::Dialog::Permission)

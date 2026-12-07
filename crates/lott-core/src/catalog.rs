@@ -462,3 +462,38 @@ pub fn wrapped_rows(text: &str, width: usize) -> usize {
     }
     rows
 }
+
+/// The rows of `text` after a wrap at the spaces. A word wider than `width`
+/// breaks over more than one row. The count of rows is [`wrapped_rows`].
+pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    for word in text.split(' ') {
+        let length = crate::safety::display_width(word);
+        if used > 0 && used + 1 + length <= width {
+            row.push(' ');
+            row.push_str(word);
+            used += 1 + length;
+            continue;
+        }
+        if used > 0 {
+            rows.push(std::mem::take(&mut row));
+        }
+        // A word that is wider than the row breaks into pieces of `width`.
+        let mut rest = word;
+        while crate::safety::display_width(rest) > width {
+            let piece = crate::safety::truncate_to_width(rest, width);
+            let cut = piece
+                .len()
+                .max(rest.chars().next().map_or(1, char::len_utf8));
+            rows.push(rest[..cut].to_owned());
+            rest = &rest[cut..];
+        }
+        row = rest.to_owned();
+        used = crate::safety::display_width(rest);
+    }
+    rows.push(row);
+    rows
+}

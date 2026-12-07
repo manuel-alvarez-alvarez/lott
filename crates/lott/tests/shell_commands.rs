@@ -148,7 +148,7 @@ fn quit_with_a_command_leaves_no_process(version: Version) {
         terminal
             .screen()
             .contents()
-            .contains("Quit? Sessions that still work: 1")
+            .contains("Sessions that still work: 1")
     });
     terminal.press(b"y");
     terminal.wait_for_exit();

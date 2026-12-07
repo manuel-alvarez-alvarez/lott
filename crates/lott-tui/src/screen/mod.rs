@@ -106,6 +106,15 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
+    // The band of a dialog takes the rows that it needs from the transcript.
+    let dialog = build_dialog(state, regions);
+    let band = dialog.as_ref().map(|draw| band_area(draw, regions));
+    let mut transcript_area = regions.transcript;
+    if let Some(band) = band {
+        let end = band.y.saturating_sub(1).max(transcript_area.y);
+        transcript_area.height = transcript_area.height.min(end - transcript_area.y);
+    }
+    state.set_band_transcript(band.map(|_| transcript_area.height));
 
     match state.on_screen() {
         // The replay of a loading session shows at its response.
@@ -113,12 +122,12 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
             frame.render_widget(Paragraph::new("Loading session"), regions.transcript);
         }
         Some(session) if !session.is_starting() => {
-            draw_transcript(state, regions.transcript, frame, now);
+            draw_transcript(state, transcript_area, frame, now);
         }
         _ => {
             frame.render_widget(
                 Paragraph::new(start_view(state)).wrap(Wrap { trim: false }),
-                regions.transcript,
+                transcript_area,
             );
         }
     }
@@ -140,77 +149,23 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
         .collect();
     frame.render_widget(Text::from(rows), regions.live);
 
-    let permission = state.permission_layout();
-    let dialog_shown = state.views().overlay().is_none()
-        && (state.views().dialog().is_some() || permission.is_some());
     if state.permission_aside() {
-        let block = bordered(state).border_style(pal.text(Role::Border));
-        let inner = block.inner(regions.composer);
-        frame.render_widget(block, regions.composer);
-        frame.render_widget(
-            Paragraph::new(lott_core::permission::ASIDE_TEXT).wrap(Wrap { trim: false }),
-            inner,
-        );
-    } else if let Some(row) = state.child_view_row() {
-        if !dialog_shown {
-            draw_child_row(state, &row, regions.composer, frame);
+        draw_composer_note(state, lott_core::permission::ASIDE_TEXT, regions, frame);
+    } else if let Some(draw) = dialog.as_ref() {
+        if !draw.covers && !regions.is_smallest() {
+            draw_composer_note(state, draw.composer_note, regions, frame);
         }
-    } else if !dialog_shown {
+    } else if let Some(row) = state.child_view_row() {
+        draw_child_row(state, &row, regions.composer, frame);
+    } else {
         draw_composer(state, regions.composer, frame);
     }
 
     if let Some(overlay) = state.views().overlay() {
         draw_overlay(state, overlay, regions, wall, frame);
     }
-    if let Some(layout) = permission.filter(|_| state.views().dialog().is_none()) {
-        draw_permission(state, layout, regions, frame);
-    } else if let Focus::Dialog(dialog) = state.focus() {
-        // A dialog waits under an open overlay, unless the user opened it there.
-        if dialog == Dialog::LoginCommand {
-            draw_login_confirm(state, regions, frame);
-        } else {
-            let inner_width = usize::from(regions.composer.width.saturating_sub(2)).max(1);
-            let (title, lines) = dialog_content(state, dialog);
-            let rows: usize = lines
-                .iter()
-                .map(|line| lott_core::catalog::wrapped_rows(&line.to_string(), inner_width))
-                .sum();
-            let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
-            let area = regions.dialog(height);
-            // A dialog that is taller than the screen scrolls.
-            let visible = usize::from(area.height.saturating_sub(2));
-            let scroll = if dialog == Dialog::Consent {
-                state.consent_scroll().min(rows.saturating_sub(visible))
-            } else {
-                0
-            };
-            let mut block = bordered(state)
-                .border_style(pal.text(Role::BorderFocus))
-                .title(Line::styled(title, pal.text(Role::Accent)));
-            if rows > visible {
-                block = block.title_bottom("Up/Down: scroll");
-            }
-            crate::hits::set_dialog(crate::hits::DialogHit {
-                area,
-                options: Vec::new(),
-            });
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
-                    .block(block),
-                area,
-            );
-            if dialog == Dialog::Rename
-                && let Some(draft) = state.rename_input()
-            {
-                let before = draft.text().get(..draft.cursor()).unwrap_or_default();
-                let room = usize::from(area.width.saturating_sub(3));
-                let col = u16::try_from(display_width(before).min(room)).unwrap_or(0);
-                frame.set_cursor_position(Position::new(area.x + 1 + col, area.y + 1));
-            }
-        }
+    if let (Some(draw), Some(area)) = (dialog.as_ref(), band) {
+        draw_band(draw, area, frame);
     }
     if let Some(list) = state.slash_list() {
         draw_slash_list(state, &list, regions.composer, frame);
@@ -218,11 +173,14 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
         draw_mention_list(state, &list, regions.composer, frame);
     }
     // A full screen view covers the footer.
-    let covered = regions.is_smallest()
-        && (state.views().overlay().is_some()
-            || dialog_shown
-            || state.focus() == Focus::Dialog(Dialog::LoginCommand));
-    if !covered {
+    let covered = regions.is_smallest() && state.views().overlay().is_some() && dialog.is_none();
+    let message = state.quit_hint() || state.footer_message().is_some();
+    if let Some(draw) = dialog.as_ref().filter(|_| !message) {
+        frame.render_widget(
+            hints_line(state, &draw.hints, regions.footer.width),
+            regions.footer,
+        );
+    } else if !covered {
         frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
     }
 }

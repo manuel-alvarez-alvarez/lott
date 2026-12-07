@@ -425,15 +425,13 @@ impl State {
         let Some(lines) = self.consent_lines() else {
             return;
         };
-        let width = usize::from(self.screen.columns).saturating_sub(2);
+        let width = self.band_width();
         let rows: usize = lines
             .iter()
             .map(|line| catalog::wrapped_rows(line, width))
-            .sum::<usize>()
-            + 1;
-        // The dialog has the rows of the screen, less the footer, the top row
-        // and the two borders.
-        let visible = usize::from(self.screen.rows).saturating_sub(4);
+            .sum();
+        // The band keeps its title row and its empty last row.
+        let visible = self.band_room(false).saturating_sub(2);
         let max = rows.saturating_sub(visible);
         let scroll = self.registry_flow.consent_scroll;
         self.registry_flow.consent_scroll = if delta < 0 {

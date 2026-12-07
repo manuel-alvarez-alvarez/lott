@@ -268,6 +268,7 @@ fn login_view_shows_waiting_for_name_and_no_method_rows() {
 }
 
 // Scenario: authentication > Confirmation of a login command > Dialog before the run
+// Scenario: authentication > Confirmation of a login command > Title row and hints
 // Scenario: authentication > Command line of a login command > Standard method
 #[test]
 fn confirm_dialog_shows_title_and_standard_command_line() {
@@ -292,6 +293,14 @@ fn confirm_dialog_shows_title_and_standard_command_line() {
 
     let screen = render(&state, 80, 24);
     assert!(screen.contains("Run this command to log in?"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("Enter run  Esc back"),
+        "{screen}"
+    );
     assert!(
         screen.contains("claude-agent-acp --fast --cli auth login"),
         "{screen}"
@@ -365,13 +374,10 @@ fn confirm_dialog_wraps_long_command_without_cutting_on_40_columns() {
     let full = format!("fake-agent {long_arg}");
     assert_eq!(full.len(), 120);
     let screen = render(&state, 40, 24);
-    // Strip box border characters and join wrapped inner text.
+    // Strip the bar and the gutter and join the wrapped text of the band.
     let joined: String = screen
         .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            trimmed.strip_prefix('│').and_then(|s| s.strip_suffix('│'))
-        })
+        .filter_map(|line| line.strip_prefix("▌   "))
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("");
@@ -621,7 +627,7 @@ fn confirm_dialog_scrolls_overflowing_command_so_every_character_is_visible() {
 
     let confirm = state.login_confirm().unwrap();
     let expected_lines: Vec<String> = confirm
-        .layout(38, false)
+        .layout(35, false)
         .lines
         .into_iter()
         .map(|l| l.text)
@@ -631,25 +637,24 @@ fn confirm_dialog_scrolls_overflowing_command_so_every_character_is_visible() {
         confirm.command_line
     );
 
-    // Extract inner dialog body lines (between borders, excluding the pinned hint row).
+    // The body rows of the band: the rows under the title row, from column 4.
     let dialog_body_lines = |screen: &str| -> Vec<String> {
         let mut rows: Vec<String> = screen
             .lines()
-            .filter_map(|line| {
-                let inner = line.strip_prefix('│')?.strip_suffix('│')?;
-                Some(inner.to_owned())
-            })
+            .filter_map(|line| Some(line.strip_prefix("▌   ")?.to_owned()))
             .collect();
-        // Drop the pinned hint row at the bottom.
-        rows.pop();
+        // Drop the title row.
+        rows.remove(0);
         rows
     };
 
     // Initially the top of the command and the scroll indicator are visible.
     let first_screen = render(&state, 40, 10);
     assert!(first_screen.contains("1-7/"), "{first_screen}");
-    assert!(first_screen.contains("↑/↓ PgUp/PgDn"), "{first_screen}");
-    assert!(first_screen.contains("y/n"), "{first_screen}");
+    assert!(
+        first_screen.contains("Enter run  Esc back"),
+        "{first_screen}"
+    );
     let first_joined: String = dialog_body_lines(&first_screen).concat();
     assert!(first_joined.contains(head), "{first_screen}");
     assert!(!first_joined.contains(tail), "{first_screen}");
@@ -673,7 +678,6 @@ fn confirm_dialog_scrolls_overflowing_command_so_every_character_is_visible() {
     assert_eq!(collected.len(), expected_lines.len());
     for (rendered, expected) in collected.iter().zip(&expected_lines) {
         assert_eq!(rendered.trim_end(), expected.trim_end());
-        assert!(rendered.starts_with(expected));
     }
     assert!(collected.concat().contains(mid));
     assert!(

@@ -109,7 +109,7 @@ fn a_tall_message_leaves_the_controls_on_the_screen() {
 
     assert!(screen.contains("Question from Fake Agent"), "{screen}");
     assert!(screen.contains("second"), "{screen}");
-    assert!(screen.contains("[ Submit ]  [ Decline ]"), "{screen}");
+    assert!(screen.contains("Submit  Decline"), "{screen}");
 }
 
 // Scenario: accessibility > Real cursor in a text input > Caret in a form field

@@ -94,6 +94,14 @@ impl State {
         self.confirmation.as_ref().map(|c| c.text.as_str())
     }
 
+    /// The title of the open confirmation of `sessions`.
+    pub fn confirmation_title(&self) -> Option<&'static str> {
+        self.confirmation.as_ref().map(|c| match c.action {
+            ConfirmAction::Close(_) => "Close session",
+            ConfirmAction::Delete(_) => "Delete session",
+        })
+    }
+
     /// The draft of the open rename input.
     pub fn rename_input(&self) -> Option<&Draft> {
         self.rename.as_ref().map(|input| &input.draft)

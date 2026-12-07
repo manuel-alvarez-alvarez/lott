@@ -1165,8 +1165,8 @@ fn login_confirm_scrolls_long_command_and_guards_offscreen_env_toggle() {
         Abilities::default(),
     );
     let t0 = Instant::now();
-    // Smallest screen: the dialog takes the full screen. inner_width = 38,
-    // inner_height = 8, body_height = 7.
+    // Smallest screen: the band takes each row above the footer. width = 35,
+    // body_height = 7: the title row and the empty row are not in it.
     state.update_at(
         Event::Resize {
             columns: 40,
@@ -1179,7 +1179,7 @@ fn login_confirm_scrolls_long_command_and_guards_offscreen_env_toggle() {
 
     let confirm = state.login_confirm().expect("confirm dialog open");
     assert_eq!(confirm.scroll, 0);
-    let layout = confirm.layout(38, false);
+    let layout = confirm.layout(35, false);
     assert!(layout.lines.len() > 10, "expected overflowing layout");
 
     // Pressing Space while env entries are scrolled off-screen MUST NOT toggle them.
