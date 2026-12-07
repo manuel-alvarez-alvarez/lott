@@ -1139,8 +1139,9 @@ fn a_v2_request_with_an_unknown_subject_shows_the_title_and_the_options() {
     assert_eq!(lines[1], "❯ 1. [y] Yes");
 }
 
-// Deferred to the v2 adapter (task 14): permissions > Subjects of a v2 request > Tool call subject
-// The test creates the tool call first. It proves only the dialog of the diff.
+// The test creates the tool call first. It proves only the dialog of the diff. The test
+// `a_tool_call_subject_with_a_diff_shows_the_diff_in_the_dialog` of `lott-acp` proves the
+// scenario `permissions > Subjects of a v2 request > Tool call subject` on the whole v2 path.
 #[test]
 fn a_tool_call_subject_is_shown_as_a_v1_tool_call() {
     let mut rig = Rig::new();

@@ -179,6 +179,7 @@ fn main() -> ExitCode {
         the_background_row_has_the_word_of_each_row,
         an_empty_background_list_shows_no_row,
         a_state_with_no_background_shows_no_row,
+        a_tool_call_subject_with_a_diff_shows_the_diff_in_the_dialog,
         an_extension_request_gets_method_not_found,
     ];
     libtest_mimic::run(&Arguments::from_args(), tests).exit_code()
@@ -3180,4 +3181,37 @@ fn a_state_with_no_background_shows_no_row() {
     let mut run = Loop::session();
     run.report(json!({ "state": "running" }));
     assert_eq!(run.state.background_row(), None);
+}
+
+// Scenario: permissions > Subjects of a v2 request > Tool call subject
+fn a_tool_call_subject_with_a_diff_shows_the_diff_in_the_dialog() {
+    let mut run = Loop::session();
+    let patch_text = "--- /work/a.rs\n+++ /work/a.rs\n@@ -1 +1 @@\n-old line\n+new line\n";
+    let diff = diff_item(
+        json!({ "operation": "modify", "path": "/work/a.rs" }),
+        Some(json!({ "format": "git_patch", "text": patch_text })),
+    );
+    let subject = json!({ "type": "tool_call", "toolCall": {
+        "toolCallId": "t3", "title": "Edit a.rs", "content": [diff],
+    } });
+    let params = permission_params("s1", json!({ "title": "Allow edit?", "subject": subject }));
+    run.line(&request(7, "session/request_permission", params));
+
+    assert!(
+        matches!(
+            run.s1().timeline.get(&ItemKey::ToolCall("t3".into())),
+            Some(Item::ToolCall(_))
+        ),
+        "the timeline has the tool call t3"
+    );
+    let lines = run
+        .state
+        .permission_layout()
+        .expect("the dialog shows")
+        .lines();
+    assert!(
+        lines.iter().any(|line| line.contains("-old line"))
+            && lines.iter().any(|line| line.contains("+new line")),
+        "the dialog shows the diff: {lines:#?}"
+    );
 }
