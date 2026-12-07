@@ -27,4 +27,4 @@
 | Page | Purpose |
 | --- | --- |
 | [tui-survey.md](research/tui-survey.md) | Records what other terminal UIs do and what ACP gives a client. |
-| [ui-identity.md](research/ui-identity.md) | Shows three directions for the look of `lott` and records the selected one. |
+| [ui-identity.md](research/ui-identity.md) | Shows three sleek directions for the look of `lott` (Thread, Focus and their hybrid Duet), with Nerd Font icons and truecolor previews, and records the selected one. |
