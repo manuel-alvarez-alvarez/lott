@@ -750,9 +750,11 @@ fn the_status_has_no_capability_without_agent_capabilities() {
     let harness = Harness::with_result(json!({ "protocolVersion": 1 }));
     let lines = harness.state.status_lines();
     let at = lines.iter().position(|l| l == "Capabilities").unwrap();
-    assert_eq!(lines.len() - at - 1, 13, "{lines:?}");
+    // The messages end the view, after the capabilities.
+    let end = lines.iter().position(|l| l == "Messages").unwrap();
+    assert_eq!(end - at - 1, 13, "{lines:?}");
     assert!(
-        lines[at + 1..].iter().all(|l| l.ends_with(": no")),
+        lines[at + 1..end].iter().all(|l| l.ends_with(": no")),
         "{lines:?}"
     );
 }

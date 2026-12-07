@@ -102,7 +102,6 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
         );
         return;
     }
-    let pal = Palette::of(state);
     let live = live_area(state, now, frame.area().width);
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;

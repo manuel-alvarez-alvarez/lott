@@ -1763,7 +1763,14 @@ fn the_click_table_has_its_effects(version: Version) {
     terminal.press(b"\x10");
     // The filter keeps the row on the first page of the palette.
     terminal.press(b"status");
-    wait_for_text(&terminal, "Open the status view");
+    // The partial filters "st" and "sta" show the row lower on the screen.
+    // Wait until the full filter moves it to the top.
+    terminal.wait_until("the filter moved the row to the top", |t| {
+        rows(t)
+            .iter()
+            .position(|r| r.contains("Open the status view"))
+            .is_some_and(|at| at < 6)
+    });
     let row = row_of(&terminal, "Open the status view");
     click(&mut terminal, 6, row);
     wait_for_text(&terminal, "Status");
