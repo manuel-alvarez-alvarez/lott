@@ -421,15 +421,6 @@ impl State {
         live_rows(session, self.plan_options(width))
     }
 
-    fn on_screen_mut(&mut self) -> Option<&mut Session> {
-        if let Some(id) = self.child_view.clone()
-            && self.sessions.get(&id).is_some()
-        {
-            return self.sessions.get_mut(&id);
-        }
-        self.sessions.visible_mut()
-    }
-
     /// `plan.toggle`.
     pub(crate) fn toggle_plan(&mut self) {
         let Some(session) = self.on_screen() else {

@@ -95,3 +95,8 @@ harness = false
 
 [lints]
 workspace = true
+
+# This test has its own `main`, because its binary is also the fake agent.
+[[test]]
+name = "subagents"
+harness = false

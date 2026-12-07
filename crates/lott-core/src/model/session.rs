@@ -36,6 +36,11 @@ pub struct Session {
     pub description: Option<String>,
     /// The agent lets `lott` stop this child session.
     pub can_cancel: bool,
+    /// `lott` sent `session/cancel` for this child session, and no new state
+    /// has come.
+    pub stopping: bool,
+    /// What the Subagent item of each child of this session shows.
+    pub child_summaries: HashMap<SessionId, ChildSummary>,
     pub last_activity: Option<SystemTime>,
     /// The state that the agent reported last.
     pub reported: ReportedState,
@@ -113,6 +118,18 @@ pub struct Session {
     pub lost: bool,
     /// The comments and the last selection of the diff review.
     pub(crate) review: crate::review::ReviewMemory,
+}
+
+/// What the Subagent item of a child session shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildSummary {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub mark: SessionMark,
+    /// `lott` sent `session/cancel` and waits for the new state.
+    pub stopping: bool,
+    /// The last line of the newest agent message of the child.
+    pub preview: Option<String>,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -263,6 +280,8 @@ impl Session {
             title: None,
             description: None,
             can_cancel: false,
+            stopping: false,
+            child_summaries: HashMap::new(),
             last_activity: None,
             reported,
             last_turn: None,
@@ -399,6 +418,29 @@ impl Session {
         if !self.queue.is_empty() {
             self.queue_paused = true;
         }
+    }
+
+    /// The agent process of a child session is gone: the child cannot be
+    /// stopped, a state other than `idle` is unknown, and nothing waits.
+    pub(crate) fn disconnect_child(&mut self) {
+        self.can_cancel = false;
+        self.stopping = false;
+        if self.reported != ReportedState::Idle {
+            self.reported = ReportedState::Unknown;
+        }
+        self.turn_started = None;
+        self.turn_clock = None;
+        self.turn_usage = None;
+        self.requests.clear();
+        self.stop_open_tool_calls(false);
+        self.end_running_terminals();
+    }
+
+    /// The parent opens again: the child has no state and no cancel permission.
+    pub(crate) fn forget_activity(&mut self) {
+        self.can_cancel = false;
+        self.stopping = false;
+        self.reported = ReportedState::Unknown;
     }
 
     /// Interrupt the turn: each tool call of the turn that is not final gets
@@ -1017,9 +1059,15 @@ impl Session {
             self.interrupting = false;
             let usage = self.turn_usage.take();
             let elapsed = self.turn_clock.take().map(|clock| clock.elapsed(now));
-            // A replay and a child session write no note.
+            // A replay writes no note. A child session writes the note of the
+            // stop reason only.
             if time.is_some() && self.parent.is_none() {
                 self.write_turn_end(stop_reason.as_ref(), usage, elapsed.unwrap_or_default());
+            } else if time.is_some()
+                && let Some((kind, text)) = crate::turn::stop_note(stop_reason.as_ref())
+            {
+                let place = self.timeline.push(Item::Note(Note { kind, text }));
+                self.newest_item = Some(place);
             }
             self.last_turn = Some(TurnEnd { stop_reason, usage });
         }

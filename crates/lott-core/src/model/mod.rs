@@ -30,12 +30,13 @@ pub use content::{
 };
 pub use field::Field;
 pub use session::{
-    Activity, AdvertisedCommand, BackgroundWork, ChildState, Choice, CompactionUpdate,
-    ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind, FormField, FormSchema,
-    FormValue, OptionKind, PendingRequest, PermissionOption, Plan, PlanEntry, Priority, Question,
-    QuestionMode, ReportedState, RequestKind, SelectGroup, SelectValue, Session, SessionMark,
-    SessionMessageUpdate, SessionUpdate, Setup, StateReport, StopReason, SubagentUpdate, Terminal,
-    TerminalExit, TerminalSize, TerminalUpdate, TokenUse, ToolCallUpdate, TurnEnd, TurnError,
+    Activity, AdvertisedCommand, BackgroundWork, ChildState, ChildSummary, Choice,
+    CompactionUpdate, ConfigOption, ConfigValue, ContextUse, Cost, EntryStatus, FieldKind,
+    FormField, FormSchema, FormValue, OptionKind, PendingRequest, PermissionOption, Plan,
+    PlanEntry, Priority, Question, QuestionMode, ReportedState, RequestKind, SelectGroup,
+    SelectValue, Session, SessionMark, SessionMessageUpdate, SessionUpdate, Setup, StateReport,
+    StopReason, SubagentUpdate, Terminal, TerminalExit, TerminalSize, TerminalUpdate, TokenUse,
+    ToolCallUpdate, TurnEnd, TurnError,
 };
 pub(crate) use session::{DeferredTurnEnd, SendingPrompt, complete_question};
 pub use shell::{
@@ -170,7 +171,18 @@ impl Sessions {
         for session in self.sessions.values_mut() {
             if session.parent.is_none() {
                 session.disconnect();
+            } else {
+                session.disconnect_child();
             }
+        }
+        let children: Vec<SessionId> = self
+            .sessions
+            .values()
+            .filter(|session| session.parent.is_some())
+            .map(|session| session.id.clone())
+            .collect();
+        for child in children {
+            self.refresh_child(&child);
         }
         for session in self.starting.values_mut() {
             session.disconnect();
@@ -208,6 +220,11 @@ impl Sessions {
             Some(session) => self.mark_of_session(session),
             None => SessionMark::Idle,
         }
+    }
+
+    /// The mark of a child session, as the child state table gives it.
+    pub fn mark_of_child(&self, child: &Session) -> SessionMark {
+        self.mark_of_session(child)
     }
 
     fn mark_of_session(&self, session: &Session) -> SessionMark {
@@ -449,6 +466,114 @@ impl Sessions {
         })
     }
 
+    /// Each child session below `id`, at each depth, in the order of the
+    /// announcements: a child comes before its own children. The depth of a
+    /// child of `id` is 1.
+    pub fn descendants(&self, id: &SessionId) -> Vec<(usize, &Session)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::from([id.clone()]);
+        self.collect_descendants(id, 1, &mut seen, &mut out);
+        out
+    }
+
+    fn collect_descendants<'a>(
+        &'a self,
+        id: &SessionId,
+        depth: usize,
+        seen: &mut HashSet<SessionId>,
+        out: &mut Vec<(usize, &'a Session)>,
+    ) {
+        for child in self.children(id) {
+            if seen.insert(child.id.clone()) {
+                out.push((depth, child));
+                self.collect_descendants(&child.id, depth + 1, seen, out);
+            }
+        }
+    }
+
+    /// The live session at the top of the chain of parents of `id`.
+    pub fn root_of(&self, id: &SessionId) -> SessionId {
+        let mut current = id.clone();
+        let mut steps = 0;
+        while let Some(parent) = self.sessions.get(&current).and_then(|s| s.parent.clone()) {
+            current = parent;
+            steps += 1;
+            if steps > self.sessions.len() {
+                break;
+            }
+        }
+        current
+    }
+
+    /// Write what the Subagent item of the child `id` shows into its parent,
+    /// and change the item when that differs from before.
+    pub(crate) fn refresh_child(&mut self, id: &SessionId) {
+        let Some(child) = self.sessions.get(id) else {
+            return;
+        };
+        let Some(parent) = child.parent.clone() else {
+            return;
+        };
+        let summary = ChildSummary {
+            title: child.title.clone(),
+            description: child.description.clone(),
+            mark: self.mark_of_session(child),
+            stopping: child.stopping,
+            preview: crate::transcript::last_agent_line(child),
+        };
+        let Some(parent) = self.sessions.get_mut(&parent) else {
+            return;
+        };
+        if parent.child_summaries.get(id) == Some(&summary) {
+            return;
+        }
+        parent.child_summaries.insert(id.clone(), summary);
+        if let Some(place) = parent.timeline.place_of(&ItemKey::Subagent(id.clone())) {
+            parent.timeline.at_mut(place);
+        }
+    }
+
+    /// The label of a session message in the timeline of `timeline`: the
+    /// names of the sender and the recipient that are not that session.
+    pub fn message_label(&self, timeline: &SessionId, message: &SessionMessage) -> String {
+        let name = |id: &SessionId| match self.sessions.get(id).and_then(|s| s.title.as_deref()) {
+            Some(title) if !title.is_empty() => title.to_owned(),
+            _ => id.0.chars().take(8).collect(),
+        };
+        let other = |id: &Option<SessionId>| id.as_ref().filter(|id| *id != timeline).map(name);
+        match (other(&message.sender), other(&message.recipient)) {
+            (Some(from), Some(to)) => format!("From {from} · To {to}"),
+            (Some(from), None) => format!("From {from}"),
+            (None, Some(to)) => format!("To {to}"),
+            (None, None) => "Session message".to_owned(),
+        }
+    }
+
+    /// Remove each child session below `id`.
+    fn drop_children(&mut self, id: &SessionId) {
+        let children: Vec<SessionId> = self.children(id).map(|child| child.id.clone()).collect();
+        for child in children {
+            self.drop_children(&child);
+            self.sessions.remove(&child);
+        }
+    }
+
+    /// The session `id` opens again with `session/load` or `session/resume`.
+    /// Each child below it has no state and no cancel permission.
+    fn forget_child_activity(&mut self, id: &SessionId) {
+        let ids: Vec<SessionId> = self
+            .descendants(id)
+            .into_iter()
+            .map(|(_, child)| child.id.clone())
+            .collect();
+        for child in ids {
+            if let Some(session) = self.sessions.get_mut(&child) {
+                session.forget_activity();
+            }
+            self.refresh_child(&child);
+        }
+    }
+
     /// The working directory of a session. A child session with no directory
     /// of its own has the directory of its parent.
     pub fn working_directory(&self, id: &SessionId) -> Option<&Path> {
@@ -549,6 +674,7 @@ impl Sessions {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     session.setup = Setup::Loading;
                 }
+                self.forget_child_activity(&id);
             }
             SessionEvent::Loaded { id } => {
                 if let Some(session) = self.sessions.get_mut(&id) {
@@ -581,6 +707,8 @@ impl Sessions {
             transcript_defaults.thoughts,
             transcript_defaults.detail,
         );
+        // The replay makes the child sessions again.
+        self.drop_children(&id);
         let ready = Place::Ready(id.clone());
         let known = self.live.contains(&ready);
         match local.and_then(|local| self.starting.remove(&local).map(|s| (local, s))) {
@@ -733,7 +861,10 @@ impl Sessions {
         }
         match update {
             SessionUpdate::Subagent(update) => self.subagent(id, *update, time, now),
-            update => session.apply(update, time, now),
+            update => {
+                session.apply(update, time, now);
+                self.refresh_child(&id);
+            }
         }
     }
 
@@ -747,6 +878,7 @@ impl Sessions {
         now: Instant,
     ) {
         let child = update.session;
+        let child_id = child.clone();
         if child == parent {
             return;
         }
@@ -764,16 +896,24 @@ impl Sessions {
             .or_insert_with(|| Session::child(child, parent));
         update.title.apply(&mut session.title);
         update.description.apply(&mut session.description);
-        update.can_cancel.apply_or(&mut session.can_cancel, false);
-        match update.state {
-            Field::Keep => {}
-            Field::Clear => session.state(ReportedState::Unknown, None, time, now),
-            Field::Value(state) => session.state(state.state, state.stop_reason, time, now),
+        // A replay gives no state and no cancel permission.
+        let replay = time.is_none();
+        if !replay {
+            update.can_cancel.apply_or(&mut session.can_cancel, false);
+            if !matches!(update.state, Field::Keep) {
+                session.stopping = false;
+            }
+            match update.state {
+                Field::Keep => {}
+                Field::Clear => session.state(ReportedState::Unknown, None, time, now),
+                Field::Value(state) => session.state(state.state, state.stop_reason, time, now),
+            }
         }
         update.cwd.apply(&mut session.cwd);
         update
             .additional_directories
             .apply(&mut session.additional_directories);
+        self.refresh_child(&child_id);
     }
 }
 

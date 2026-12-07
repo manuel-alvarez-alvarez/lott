@@ -1,0 +1,287 @@
+//! The view rules of the `subagents` capability, on a backend in memory: the
+//! row of a child view, the subagents row, the subagent list and the use data
+//! of a child session.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use lott_core::model::{
+    ChildState, ContextUse, Cost, Field, ReportedState, SessionEvent, SessionUpdate, SubagentUpdate,
+};
+use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+
+fn rows(state: &State, columns: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, height)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    buffer
+        .content
+        .chunks(usize::from(columns))
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn state_with(items: &[&str]) -> State {
+    let mut settings = Settings::default();
+    settings.footer.items = items.iter().map(|item| (*item).to_owned()).collect();
+    settings.ui.animations = false;
+    let mut state = State::new(settings, Vec::new());
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work/app"),
+        additional_directories: Vec::new(),
+    })));
+    state
+}
+
+fn update(state: &mut State, id: &str, update: SessionUpdate) {
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: id.into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update,
+    })));
+}
+
+fn child(state: &mut State, id: &str, title: &str, reported: ReportedState) {
+    update(
+        state,
+        "s1",
+        SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: id.into(),
+            title: Field::Value(title.into()),
+            state: Field::Value(ChildState {
+                state: reported,
+                stop_reason: None,
+            }),
+            ..SubagentUpdate::default()
+        })),
+    );
+}
+
+fn press(state: &mut State, name: &str) {
+    state.update(Event::Key(Key::parse(name).expect("valid key name")));
+}
+
+fn type_text(state: &mut State, text: &str) {
+    for c in text.chars() {
+        state.update(Event::Key(Key::plain(KeyCode::Char(c))));
+    }
+}
+
+fn open_list_and_enter(state: &mut State) {
+    state.update(Event::Run(
+        lott_core::action::action("subagent.view").unwrap(),
+    ));
+    press(state, "enter");
+}
+
+// Scenario: subagents > Subagents row > Children that work and wait
+#[test]
+fn the_live_area_shows_the_subagents_row() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "A", ReportedState::Running);
+    child(&mut state, "c2", "B", ReportedState::Running);
+    child(&mut state, "c3", "C", ReportedState::RequiresAction);
+    child(&mut state, "c4", "D", ReportedState::Idle);
+
+    let screen = rows(&state, 60, 14);
+
+    assert!(
+        screen
+            .iter()
+            .any(|row| row == "Subagents: 2 working, 1 waiting"),
+        "{screen:#?}"
+    );
+}
+
+// Scenario: subagents > Subagents row > All children are idle
+#[test]
+fn the_live_area_shows_no_row_when_each_child_is_idle() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "A", ReportedState::Idle);
+
+    let screen = rows(&state, 60, 14);
+
+    assert!(screen.iter().all(|row| !row.contains("Subagents")));
+}
+
+// Scenario: subagents > Child view > Row of the child view
+#[test]
+fn the_row_of_a_child_view_shows_in_place_of_the_composer() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    state.update(Event::Key(Key::plain(KeyCode::Char('x'))));
+    assert_eq!(state.draft(), "x");
+    press(&mut state, "backspace");
+    open_list_and_enter(&mut state);
+
+    let screen = rows(&state, 60, 12);
+
+    assert!(
+        screen
+            .iter()
+            .any(|row| row == "Subagent Explore · read only · Esc: back"),
+        "{screen:#?}"
+    );
+    assert!(
+        screen
+            .iter()
+            .all(|row| !row.contains('┌') && !row.contains('─')),
+        "no composer box: {screen:#?}"
+    );
+}
+
+// Scenario: subagents > Child view > Text in a child view
+#[test]
+fn text_in_a_child_view_changes_no_screen_row() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    open_list_and_enter(&mut state);
+    let before = rows(&state, 60, 12);
+
+    type_text(&mut state, "/he");
+
+    assert_eq!(rows(&state, 60, 12), before);
+}
+
+// Scenario: subagents > Child session with an unknown state > Agent loses sight of a child
+#[test]
+fn the_child_view_shows_state_unknown_in_its_status_row() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "Explore", ReportedState::Unknown);
+    open_list_and_enter(&mut state);
+
+    let screen = rows(&state, 60, 12);
+
+    assert!(
+        screen.iter().any(|row| row == "State unknown"),
+        "{screen:#?}"
+    );
+}
+
+// Scenario: subagents > Subagent list > List with a child of a child
+#[test]
+fn the_list_overlay_draws_one_row_for_each_child() {
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "Explore", ReportedState::Running);
+    update(
+        &mut state,
+        "c1",
+        SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c2".into(),
+            title: Field::Value("Grep".into()),
+            ..SubagentUpdate::default()
+        })),
+    );
+    child(&mut state, "c3", "Test", ReportedState::Idle);
+    state.update(Event::Run(
+        lott_core::action::action("subagent.view").unwrap(),
+    ));
+
+    let screen = rows(&state, 60, 12);
+
+    let at = |name: &str| screen.iter().position(|row| row.contains(name)).unwrap();
+    assert!(at("Explore") < at("Grep") && at("Grep") < at("Test"));
+    let col = |name: &str| {
+        let row = &screen[at(name)];
+        row[..row.find(name).unwrap()].chars().count()
+    };
+    assert_eq!(col("Grep"), col("Explore") + 2);
+}
+
+fn usage(state: &mut State, id: &str, used: u64, size: u64, cost: Option<f64>) {
+    update(
+        state,
+        id,
+        SessionUpdate::Usage {
+            context: Field::Value(ContextUse { used, size }),
+            cost: cost.map_or(Field::Keep, |amount| {
+                Field::Value(Cost {
+                    amount,
+                    currency: "USD".into(),
+                })
+            }),
+        },
+    );
+}
+
+fn footer(state: &State) -> String {
+    rows(state, 100, 12).pop().unwrap()
+}
+
+// Scenario: subagents > Use data of a child session > Cost of a child
+#[test]
+fn the_footer_of_a_child_view_shows_the_cost_of_the_child_only() {
+    let mut state = state_with(&["cost"]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    usage(&mut state, "s1", 1000, 10_000, Some(1.0));
+    usage(&mut state, "c1", 1000, 10_000, Some(0.25));
+    assert!(footer(&state).ends_with("$1.00"), "{:?}", footer(&state));
+
+    open_list_and_enter(&mut state);
+
+    assert!(footer(&state).ends_with("$0.25"), "{:?}", footer(&state));
+}
+
+// Scenario: subagents > Use data of a child session > Child with no cost
+#[test]
+fn a_child_with_no_cost_shows_the_context_and_no_cost() {
+    let mut state = state_with(&["context", "cost"]);
+    child(&mut state, "c1", "Explore", ReportedState::Idle);
+    usage(&mut state, "s1", 1000, 10_000, Some(1.0));
+    usage(&mut state, "c1", 1000, 10_000, None);
+
+    open_list_and_enter(&mut state);
+
+    let row = footer(&state);
+    assert!(row.trim_end().ends_with("ctx 10%"), "{row:?}");
+    assert!(!row.contains('$'), "{row:?}");
+}
+
+// Scenario: subagents > Requests of a child session > Permission request of a child
+#[test]
+fn the_dialog_of_a_child_request_has_the_subagent_line_first() {
+    use lott_core::model::{OptionKind, PendingRequest, PermissionOption, RequestKind};
+    let mut state = state_with(&["agent"]);
+    child(&mut state, "c1", "Explore", ReportedState::Running);
+    update(
+        &mut state,
+        "c1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "r1".into(),
+            kind: RequestKind::Permission {
+                tool_call: None,
+                options: vec![PermissionOption {
+                    id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: OptionKind::AllowOnce,
+                }],
+            },
+        }),
+    );
+
+    let screen = rows(&state, 60, 14);
+
+    let heading = screen
+        .iter()
+        .position(|row| row.contains("Subagent Explore"));
+    let title = screen.iter().position(|row| row.contains("Permission"));
+    assert!(
+        heading.is_some() && title.is_some() && title < heading,
+        "{screen:#?}"
+    );
+    assert!(screen.iter().any(|row| row.contains("1. Allow")));
+}

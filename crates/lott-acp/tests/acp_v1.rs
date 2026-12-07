@@ -157,6 +157,8 @@ fn main() -> ExitCode {
         an_update_after_the_interrupt_applies,
         a_cancelled_response_ends_the_turn,
         an_interrupt_of_the_parent_keeps_the_child_request,
+        a_child_request_gets_the_choice_of_the_user,
+        stopping_a_child_cancels_it_and_its_requests,
         a_cancelled_child_gets_its_requests_cancelled,
         the_turn_end_cancels_a_waiting_request,
         a_close_cancels_a_waiting_question_first,
@@ -2723,13 +2725,54 @@ fn child_with_request() -> Harness {
 }
 
 // Scenario: acp-v1 > Requests of a child session after an interrupt > Child request stays after the interrupt of the parent
+// Scenario: subagents > Interrupt of a parent > Request of a child at the interrupt of the parent
 fn an_interrupt_of_the_parent_keeps_the_child_request() {
     let harness = child_with_request();
     assert!(harness.responses(9).is_empty());
     assert_eq!(harness.get("c1").requests.len(), 1);
+    let cancels = harness.sent("session/cancel");
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"]["sessionId"], "s1");
+}
+
+// Scenario: subagents > Requests of a child session > Answer for a child
+fn a_child_request_gets_the_choice_of_the_user() {
+    let mut harness = Harness::session(json!({}));
+    announce_child(&mut harness, "c1", json!({}));
+    ask_permission(&mut harness, 9, "c1");
+    harness.command(ModelCommand::AnswerPermission {
+        request: request_id(9),
+        option: Some("yes".into()),
+    });
+    assert_eq!(
+        harness.response(9)["result"],
+        json!({ "outcome": { "outcome": "selected", "optionId": "yes" } })
+    );
+    assert!(harness.get("c1").requests.is_empty());
+}
+
+// Scenario: subagents > Stop a child session > Stop a child from the list
+fn stopping_a_child_cancels_it_and_its_requests() {
+    let mut harness = Harness::session(json!({}));
+    harness.prompt(1);
+    announce_child(
+        &mut harness,
+        "c1",
+        json!({ "state": { "state": "running" }, "capabilities": { "cancel": {} } }),
+    );
+    ask_permission(&mut harness, 9, "c1");
+    harness.command(ModelCommand::Interrupt("c1".into()));
+    let cancels = harness.sent("session/cancel");
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"]["sessionId"], "c1");
+    assert_eq!(
+        harness.response(9)["result"],
+        json!({ "outcome": { "outcome": "cancelled" } })
+    );
 }
 
 // Scenario: acp-v1 > Requests of a child session after an interrupt > Child reports the cancel
+// Scenario: subagents > Interrupt of a parent > Child reports the cancel
 fn a_cancelled_child_gets_its_requests_cancelled() {
     let mut harness = child_with_request();
     announce_child(

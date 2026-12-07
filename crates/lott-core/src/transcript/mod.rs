@@ -117,7 +117,7 @@ fn spacing_kind(item: &Item, row_count: usize) -> SpacingKind {
         return SpacingKind::Hidden;
     }
     match item {
-        Item::ToolCall(_) => SpacingKind::ToolCall,
+        Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall,
         Item::Note(_) => SpacingKind::Note,
         _ => SpacingKind::Other,
     }
@@ -475,6 +475,7 @@ pub(crate) fn render_session_frame(
     session: &Session,
     settings: &Settings,
     child_title: &dyn Fn(&SessionId) -> Option<String>,
+    message_label: &dyn Fn(&crate::model::SessionMessage) -> String,
     width: u16,
     height: u16,
     spinner_step: usize,
@@ -506,6 +507,8 @@ pub(crate) fn render_session_frame(
         session_cwd: session.cwd.as_deref(),
         terminals: &session.terminals,
         child_title,
+        children: &session.child_summaries,
+        message_label,
         thoughts: session.transcript.thoughts,
         detail: session.transcript.detail,
         role: GroupRole::Single,
@@ -793,6 +796,32 @@ fn newest_user_message_at_or_before(
     None
 }
 
+/// The last line of the newest agent message of `session`.
+pub fn last_agent_line(session: &Session) -> Option<String> {
+    let message = session
+        .timeline
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Message(message) if message.kind == MessageKind::Agent => Some(message),
+            _ => None,
+        })?;
+    let text: String = message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            crate::model::ContentBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
 /// The context of a layout that counts rows only. The row count of an item
 /// does not depend on the title of a child session.
 fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> {
@@ -800,6 +829,8 @@ fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> 
         session_cwd: session.cwd.as_deref(),
         terminals: &session.terminals,
         child_title: &|_| None,
+        children: &session.child_summaries,
+        message_label: &|_| "Session message".to_owned(),
         thoughts: session.transcript.thoughts,
         detail: session.transcript.detail,
         role: GroupRole::Single,

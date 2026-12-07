@@ -43,11 +43,16 @@ pub fn regions(state: &State, area: Rect) -> Regions {
 
 /// The regions for the rows of `live` that fit.
 fn layout(state: &State, live: &LiveArea, area: Rect) -> Regions {
-    let composer_rows = text_rows(state, area);
-    let probe = Regions::new(area, composer_rows, 0);
+    // The row of a child view replaces the whole composer box.
+    let region = if state.child_view_row().is_some() {
+        1
+    } else {
+        text_rows(state, area).saturating_add(2)
+    };
+    let probe = Regions::with_composer(area, region, 0);
     let room = Regions::live_room(probe.transcript.height);
     let rows = u16::try_from(live.fit(room).len()).unwrap_or(u16::MAX);
-    Regions::new(area, composer_rows, rows)
+    Regions::with_composer(area, region, rows)
 }
 
 /// Draw `state` on the full frame.
@@ -66,7 +71,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     let regions = layout(state, &live, frame.area());
     let room = regions.live.height;
 
-    match state.visible() {
+    match state.on_screen() {
         // The replay of a loading session shows at its response.
         Some(session) if session.is_loading() => {
             frame.render_widget(Paragraph::new("Loading session"), regions.transcript);
@@ -100,7 +105,11 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     frame.render_widget(Text::from(rows), regions.live);
 
     let dialog_shown = state.views().overlay().is_none() && state.views().dialog().is_some();
-    if !dialog_shown {
+    if let Some(row) = state.child_view_row() {
+        if !dialog_shown {
+            draw_child_row(state, &row, regions.composer, frame);
+        }
+    } else if !dialog_shown {
         draw_composer(state, regions.composer, frame);
     }
 
@@ -116,6 +125,8 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             draw_review(state, area, frame);
         } else if overlay == Overlay::SessionList {
             draw_session_list(state, area, wall, frame);
+        } else if overlay == Overlay::SubagentList {
+            draw_subagent_list(state, area, frame);
         } else {
             let title = if overlay == Overlay::ValuePicker {
                 state
@@ -206,6 +217,44 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
         draw_mention_list(state, &list, regions.composer, frame);
     }
     frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
+}
+
+/// Draw the row that replaces the composer in a child view.
+fn draw_child_row(state: &State, row: &str, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let cut = truncate_to_width_ellipsis(row, usize::from(area.width), display_options(state));
+    // The row sits at the bottom of the region of the composer.
+    let rect = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+    frame.render_widget(Line::from(cut).dim(), rect);
+}
+
+/// Draw the subagent list: the title row, then one row for each child.
+fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let Some(list) = state.subagent_list() else {
+        return;
+    };
+    let width = usize::from(area.width);
+    frame.render_widget(
+        Line::from("Subagents").bold(),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height < 2 {
+        return;
+    }
+    let ascii = state.settings().ui.ascii;
+    let options = display_options(state);
+    let lines: Vec<Line<'static>> = list
+        .rows
+        .iter()
+        .map(|row| Line::from(truncate_to_width_ellipsis(&row.text(ascii), width, options)))
+        .collect();
+    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    draw_rows(lines, list.selected, body, frame);
 }
 
 /// Draw the composer box, its placeholder or wrapped visible rows, and place
@@ -850,7 +899,7 @@ fn status_text(state: &State, now: Instant) -> Option<String> {
     if !row.spinner {
         return Some(row.text);
     }
-    let session = state.visible()?;
+    let session = state.on_screen()?;
     let elapsed = session.elapsed(now).unwrap_or_default();
     let step = usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
     Some(format!(
@@ -871,6 +920,7 @@ fn live_area(state: &State, now: Instant, width: u16) -> LiveArea {
     let plan = plan_styled.iter().map(|row| row.plain_text()).collect();
     let queue = state.queue_rows();
     LiveArea {
+        subagents: state.subagents_row(),
         status,
         plan,
         plan_styled,
@@ -994,6 +1044,7 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
 fn overlay_title(state: &State, overlay: Overlay) -> String {
     match overlay {
         Overlay::SessionList => "Sessions".to_owned(),
+        Overlay::SubagentList => "Subagents".to_owned(),
         Overlay::TranscriptViewer => "Transcript".to_owned(),
         Overlay::HistorySearch => "History".to_owned(),
         Overlay::ProtocolLog => "Protocol log".to_owned(),
@@ -1243,6 +1294,22 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
                 Line::from("y: restart  n: keep the agent").dim(),
             ],
         ),
+        Dialog::SubagentRequest => {
+            let mut lines = Vec::new();
+            if let Some(view) = state.subagent_request() {
+                lines.push(Line::from(view.heading.clone()).bold());
+                for (index, option) in view.options.iter().enumerate() {
+                    let line = Line::from(format!("{}. {option}", index + 1));
+                    lines.push(if index == view.selected {
+                        line.reversed()
+                    } else {
+                        line
+                    });
+                }
+                lines.push(Line::from("Up/Down: choose  Enter: answer  Esc: cancel").dim());
+            }
+            ("Permission", lines)
+        }
         Dialog::LoginCommand => ("Run this command to log in?", Vec::new()),
         Dialog::Logout => (
             "Log out",

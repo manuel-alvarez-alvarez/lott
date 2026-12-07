@@ -26,6 +26,7 @@ pub mod settings;
 pub mod shell;
 mod start;
 mod status;
+mod subagents;
 pub mod transcript;
 pub mod turn;
 mod vim_keys;
@@ -79,6 +80,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+pub use subagents::{SubagentListView, SubagentRequestView, SubagentRow};
 pub use vim_keys::Register;
 
 /// A signal that asks `lott` to end.
@@ -276,6 +278,8 @@ pub struct State {
     value_picker: ValuePickerState,
     /// The child session shown in a child view, when one is open.
     child_view: Option<SessionId>,
+    subagent_list: subagents::SubagentListState,
+    request_state: subagents::RequestState,
     mention: MentionState,
     /// Pending requests to build the file index or read one directory at the limit.
     index_requests: Vec<IndexRequest>,
@@ -612,7 +616,7 @@ impl State {
                 self.cancel_install();
             }
             Event::Key(key) if self.review_input_open() => self.review_input_key(key, now),
-            Event::Key(key) if self.vim_key(key, now) => {}
+            Event::Key(key) if !self.in_child_view() && self.vim_key(key, now) => {}
             Event::Key(key) => match self.keymap.dispatch(self.input_context(), key) {
                 Dispatch::Action(action) if self.mention_open() => {
                     self.run_mention_key(key, action, now);
@@ -621,6 +625,7 @@ impl State {
                 Dispatch::Text(text) => {
                     self.quit_armed = None;
                     match self.focus() {
+                        Focus::Composer if self.in_child_view() => {}
                         Focus::Composer if text == '!' && self.starts_shell_mode() => {
                             self.start_shell_mode();
                         }
@@ -819,6 +824,8 @@ impl State {
             Event::Install { run, event } => self.install_event(run, event, now),
             Event::LoginCommand(outcome) => self.login_command_done(outcome),
         }
+        self.sync_child_view();
+        self.sync_request_dialog();
         self.sync_slash();
         self.sync_mention();
         self.sync_login_hold();
@@ -1395,6 +1402,9 @@ impl State {
     /// The reason that `action` is not available now.
     fn unavailable(&self, action: &Action) -> Option<&'static str> {
         let disconnected = !matches!(self.connection, Connection::Connected { .. });
+        if self.in_child_view() && subagents::CHILD_ACTIONS.contains(&action.id) {
+            return Some(subagents::NOT_POSSIBLE);
+        }
         match action.id {
             "agent.login" if !matches!(self.connection, Connection::Connected { .. }) => {
                 Some("The agent is not connected")
@@ -2340,12 +2350,14 @@ impl State {
             "session.previous" => self.switch_session_previous(),
             "session.next_waiting" => self.switch_session_next_waiting(),
             "session.list" => self.open_session_list(),
+            "subagent.view" => self.open_subagent_list(),
             "transcript.view" => {
-                if let Some(session) = self.sessions.visible_mut() {
+                if let Some(session) = self.on_screen_mut() {
                     transcript::viewer_open(session);
                 }
                 self.views.open_overlay(Overlay::TranscriptViewer);
             }
+            "transcript.copy_last" => self.copy_last_agent_message(),
             "plan.toggle" => self.toggle_plan(),
             "plan.view" => self.open_plan_view(),
             "diff.review" => self.open_review(),
@@ -2425,6 +2437,9 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::SessionList) => {
                 self.run_session_list(id);
             }
+            id if self.focus() == Focus::Overlay(Overlay::SubagentList) => {
+                self.run_subagent_list(id);
+            }
             id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
                 self.run_history_search(id);
             }
@@ -2461,7 +2476,13 @@ impl State {
             id if self.slash_open() && (id.starts_with("list.") || id == "popup.submit") => {
                 self.run_popup(id, now);
             }
+            "app.interrupt" if self.in_child_view() && self.focus() == Focus::Composer => {
+                self.close_child_view();
+            }
             "app.interrupt" => self.interrupt(),
+            id if self.focus() == Focus::Dialog(Dialog::SubagentRequest) => {
+                self.run_subagent_request(id);
+            }
             "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Consent) => {
                 self.consent_yes(now);
             }
@@ -2494,7 +2515,9 @@ impl State {
             "confirm.no" if matches!(self.focus(), Focus::Dialog(_)) => {
                 self.views.close_focus();
             }
-            id if self.focus() == Focus::Composer => self.run_composer(id, now),
+            id if self.focus() == Focus::Composer && !self.in_child_view() => {
+                self.run_composer(id, now);
+            }
             _ => {}
         }
     }
@@ -3030,6 +3053,9 @@ impl State {
 
     /// The rows of the queue in the live area of the visible session.
     pub fn queue_rows(&self) -> Vec<String> {
+        if self.in_child_view() {
+            return Vec::new();
+        }
         let Some(session) = self.visible() else {
             return Vec::new();
         };
@@ -3210,6 +3236,11 @@ impl State {
             self.interrupt_shell(id);
             return;
         }
+        self.interrupt_turn();
+    }
+
+    /// Interrupt the turn of the visible session.
+    pub(crate) fn interrupt_turn(&mut self) {
         let Some(session) = self.visible() else {
             return;
         };
@@ -3230,7 +3261,7 @@ impl State {
     /// The status row of the visible session at `now`: the text after the
     /// spinner, and whether the spinner shows. `None`: no row.
     pub fn status_row(&self, now: Instant) -> Option<StatusRow> {
-        let session = self.visible().filter(|session| !session.is_starting())?;
+        let session = self.on_screen().filter(|session| !session.is_starting())?;
         let elapsed = turn::format_elapsed(session.elapsed(now).unwrap_or_default());
         let (spinner, text) = if session.interrupting {
             (false, "Interrupting".to_owned())
@@ -3245,7 +3276,12 @@ impl State {
                         _ => String::new(),
                     };
                     let mut text = format!("Working{name} {elapsed}");
-                    if let Some(key) = self.keymap.keys(Context::Global, "app.interrupt").last() {
+                    if let Some(key) = self
+                        .keymap
+                        .keys(Context::Global, "app.interrupt")
+                        .last()
+                        .filter(|_| session.parent.is_none())
+                    {
                         let dot = if self.settings.ui.ascii { "-" } else { "·" };
                         text.push_str(&format!(" {dot} {} to interrupt", key.label()));
                     }
@@ -3962,6 +3998,16 @@ impl State {
             return Some(child);
         }
         self.sessions.visible()
+    }
+
+    /// The session on screen, to change.
+    fn on_screen_mut(&mut self) -> Option<&mut Session> {
+        if let Some(id) = self.child_view.clone()
+            && self.sessions.get(&id).is_some()
+        {
+            return self.sessions.get_mut(&id);
+        }
+        self.sessions.visible_mut()
     }
 
     /// Open or close a child view for `id` (used by `subagents` and tests).
@@ -5223,13 +5269,24 @@ impl State {
             .unwrap_or(u16::MAX)
             .saturating_add(2)
             .min(total.saturating_sub(footer + 1));
+        // The row of a child view replaces the composer box.
+        let composer_box = if self.in_child_view() {
+            1.min(total.saturating_sub(footer + 1))
+        } else {
+            composer_box
+        };
         let left = total.saturating_sub(footer + composer_box);
         let room = left.saturating_sub(1).min(8);
 
         let live_rows = if let Some(session) = self.visible() {
-            let status = usize::from(self.status_row(self.clock()).is_some());
+            let status = usize::from(self.status_row(self.clock()).is_some())
+                + usize::from(self.subagents_row().is_some());
             let mut plan: usize = self.plan_rows(self.screen.columns).len();
-            let mut queue = session.queue.len();
+            let mut queue = if self.in_child_view() {
+                0
+            } else {
+                session.queue.len()
+            };
             let room_usize = usize::from(room);
             if status + plan + queue > room_usize {
                 plan = plan.min(1);
@@ -5275,7 +5332,7 @@ impl State {
     fn toggle_thoughts(&mut self) {
         let viewport = usize::from(self.transcript_height());
         let opts = self.transcript_render_options(self.screen.columns);
-        let Some(session) = self.sessions.visible_mut() else {
+        let Some(session) = self.on_screen_mut() else {
             return;
         };
         let (next, msg) = match session.transcript.thoughts {
@@ -5292,7 +5349,7 @@ impl State {
     fn toggle_detail(&mut self) {
         let viewport = usize::from(self.transcript_height());
         let opts = self.transcript_render_options(self.screen.columns);
-        let Some(session) = self.sessions.visible_mut() else {
+        let Some(session) = self.on_screen_mut() else {
             return;
         };
         let (next, msg) = match session.transcript.detail {
@@ -5309,7 +5366,7 @@ impl State {
     fn scroll_transcript_up(&mut self) {
         let viewport = usize::from(self.transcript_height());
         let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.sessions.visible_mut() {
+        if let Some(session) = self.on_screen_mut() {
             transcript::scroll_up(session, viewport, opts);
         }
     }
@@ -5317,7 +5374,7 @@ impl State {
     fn scroll_transcript_down(&mut self) {
         let viewport = usize::from(self.transcript_height());
         let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.sessions.visible_mut() {
+        if let Some(session) = self.on_screen_mut() {
             transcript::scroll_down(session, viewport, opts);
         }
     }
@@ -5325,13 +5382,13 @@ impl State {
     fn scroll_transcript_top(&mut self) {
         let viewport = usize::from(self.transcript_height());
         let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.sessions.visible_mut() {
+        if let Some(session) = self.on_screen_mut() {
             transcript::scroll_top(session, viewport, opts);
         }
     }
 
     fn scroll_transcript_bottom(&mut self) {
-        if let Some(session) = self.sessions.visible_mut() {
+        if let Some(session) = self.on_screen_mut() {
             transcript::scroll_bottom(session);
         }
     }
@@ -5356,7 +5413,7 @@ impl State {
         height: u16,
         now: Instant,
     ) -> transcript::TranscriptFrame {
-        match self.visible().filter(|session| !session.is_starting()) {
+        match self.on_screen().filter(|session| !session.is_starting()) {
             Some(session) => {
                 let origin = self.spinner_origin.unwrap_or(now);
                 let elapsed = now.saturating_duration_since(origin);
@@ -5365,10 +5422,14 @@ impl State {
                 let child_title = |id: &model::SessionId| {
                     self.sessions.get(id).and_then(|child| child.title.clone())
                 };
+                let message_label = |message: &model::SessionMessage| {
+                    self.sessions.message_label(&session.id, message)
+                };
                 transcript::render_session_frame(
                     session,
                     &self.settings,
                     &child_title,
+                    &message_label,
                     width,
                     height,
                     step,
@@ -5436,15 +5497,20 @@ impl State {
 
     /// The item of the cursor of the viewer of the visible session.
     pub fn viewer_cursor(&self) -> Option<usize> {
-        transcript::viewer_cursor(self.visible()?)
+        transcript::viewer_cursor(self.on_screen()?)
     }
 
     /// A key of the transcript viewer.
     fn run_viewer(&mut self, id: &str) {
+        match id {
+            "view.open_subagent" => return self.viewer_open_subagent(),
+            "view.cancel_item" => return self.viewer_cancel_subagent(),
+            _ => {}
+        }
         let viewport = usize::from(self.transcript_height());
         let half = (viewport / 2).max(1);
         let opts = self.transcript_render_options(self.screen.columns);
-        let Some(session) = self.sessions.visible_mut() else {
+        let Some(session) = self.on_screen_mut() else {
             return;
         };
         match id {

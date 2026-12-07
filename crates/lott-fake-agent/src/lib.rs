@@ -329,6 +329,40 @@ impl Script {
         })
     }
 
+    /// Send a `subagent_update` of `session` for the child `child` with the
+    /// fields `fields`, as the capability `subagents` tells.
+    #[must_use]
+    pub fn subagent_update(self, session: &str, child: &str, fields: Value) -> Self {
+        self.then(Step::Write {
+            line: subagent_update_message(session, child, fields),
+        })
+    }
+
+    /// Send a `session_message` of `session` with the message ID `id` and
+    /// the fields `fields`.
+    #[must_use]
+    pub fn session_message(self, session: &str, id: &str, fields: Value) -> Self {
+        self.then(Step::Write {
+            line: session_message_message(session, id, fields),
+        })
+    }
+
+    /// Send an `agent_message_chunk` of `session`.
+    #[must_use]
+    pub fn agent_message(self, session: &str, text: &str) -> Self {
+        self.then(Step::Write {
+            line: agent_message_chunk(session, text),
+        })
+    }
+
+    /// Read one line from standard input and append it to `path`.
+    #[must_use]
+    pub fn read_to(self, path: &Path) -> Self {
+        self.then(Step::Read {
+            save: Some(path.to_path_buf()),
+        })
+    }
+
     /// Send the output of the display terminal `terminal` of the tool call
     /// `id`, as the v1 extension `terminal_output` tells.
     #[must_use]
@@ -513,6 +547,46 @@ pub fn tool_call_update_message(session: &str, id: &str, fields: Value) -> Strin
         }
     }
     session_update(session, update)
+}
+
+/// A `subagent_update` for `session`, as one line. `fields` are the fields
+/// of the update besides its type and the ID `child` of the child session.
+pub fn subagent_update_message(session: &str, child: &str, fields: Value) -> String {
+    session_update(
+        session,
+        with_fields(
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child,
+            }),
+            fields,
+        ),
+    )
+}
+
+/// A `session_message` for `session`, as one line. `fields` are the fields
+/// of the update besides its type and the message ID.
+pub fn session_message_message(session: &str, id: &str, fields: Value) -> String {
+    session_update(
+        session,
+        with_fields(
+            json!({
+                "sessionUpdate": "session_message",
+                "messageId": id,
+            }),
+            fields,
+        ),
+    )
+}
+
+/// `update` with each field of `fields` added.
+fn with_fields(mut update: Value, fields: Value) -> Value {
+    if let (Some(update), Some(fields)) = (update.as_object_mut(), fields.as_object()) {
+        for (key, value) in fields {
+            update.insert(key.clone(), value.clone());
+        }
+    }
+    update
 }
 
 /// A `config_option_update` notification for `session`, as one line.

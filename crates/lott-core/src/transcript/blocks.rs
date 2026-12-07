@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::model::{
-    Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message, MessageKind, Note,
-    NoteKind, Notice, ResourceBody, SessionId, Severity, ShellCommand, Terminal, TerminalId,
+    ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
+    MessageKind, Note, NoteKind, Notice, ResourceBody, SessionId, SessionMark, SessionMessage,
+    Severity, ShellCommand, Terminal, TerminalId,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
@@ -46,6 +47,11 @@ pub(crate) struct ItemContext<'a> {
     pub terminals: &'a HashMap<TerminalId, Terminal>,
     /// The title of a child session.
     pub child_title: &'a dyn Fn(&SessionId) -> Option<String>,
+    /// What the Subagent item of each child session of the session shows.
+    pub children: &'a HashMap<SessionId, ChildSummary>,
+    /// The label of a session message: the names of the sender and the
+    /// recipient that are not the session of the timeline.
+    pub message_label: &'a dyn Fn(&SessionMessage) -> String,
     pub thoughts: Thoughts,
     pub detail: Detail,
     /// The place of a tool call in a group of reads and searches.
@@ -86,8 +92,8 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
         }
         Item::ToolCall(call) => render_tool_call(call, ctx, ctx.detail, ctx.role, ctx.options),
         Item::ShellCommand(command) => render_shell_command(command, ctx.detail, ctx.options),
-        // Subagents (8.2) and session messages (8.2) gain their full views in later tasks.
-        Item::Subagent(_) | Item::SessionMessage(_) => Vec::new(),
+        Item::Subagent(child) => render_subagent(ctx.children.get(child), ctx.detail, ctx.options),
+        Item::SessionMessage(message) => render_session_message(message, ctx),
     };
     if ctx.dimmed {
         for row in &mut rows {
@@ -106,8 +112,9 @@ pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
         | Item::Notice(_)
         | Item::Compaction(_)
         | Item::ToolCall(_)
-        | Item::ShellCommand(_) => true,
-        Item::Subagent(_) | Item::SessionMessage(_) => false,
+        | Item::ShellCommand(_)
+        | Item::Subagent(_)
+        | Item::SessionMessage(_) => true,
     }
 }
 
@@ -633,6 +640,105 @@ fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> 
             }
         }
     }
+    rows
+}
+
+/// The row of a Subagent item: the state mark, the title and the description,
+/// and in full detail the last line of the newest agent message of the child.
+fn render_subagent(
+    summary: Option<&ChildSummary>,
+    detail: Detail,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    if options.width == 0 {
+        return Vec::new();
+    }
+    let display = options.display();
+    let one_line = |text: &str| clean_single_line_with(text, TextPlace::Plain, display);
+    let mark = summary.map_or(SessionMark::Unknown, |summary| summary.mark);
+    let mark_style = match mark {
+        SessionMark::Working => SpanStyle::role(SpanRole::Accent),
+        SessionMark::NeedsUser => SpanStyle::role(SpanRole::Warning),
+        SessionMark::Failed => SpanStyle::role(SpanRole::Error),
+        SessionMark::Idle | SessionMark::Unread | SessionMark::Unknown => SpanStyle::dim(),
+    };
+    let title = summary
+        .and_then(|summary| summary.title.as_deref())
+        .map(one_line)
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "Subagent".to_owned());
+    let mut spans = vec![
+        TranscriptSpan::new(format!("{} ", mark.symbol(options.ascii)), mark_style),
+        TranscriptSpan::new(title, SpanStyle::default().with_bold()),
+    ];
+    if summary.is_some_and(|summary| summary.stopping) {
+        spans.push(TranscriptSpan::new(" stopping", SpanStyle::dim()));
+    }
+    if let Some(description) = summary
+        .and_then(|summary| summary.description.as_deref())
+        .map(one_line)
+        .filter(|description| !description.is_empty())
+    {
+        spans.push(TranscriptSpan::plain(" · "));
+        spans.extend(super::markdown::parse_inline(
+            &description,
+            SpanStyle::default(),
+            display,
+        ));
+    }
+    let (mut rows, cursor) = wrap_words(&spans, options.width, RowBg::None, 0);
+    if detail == Detail::Full
+        && let Some(preview) = summary.and_then(|summary| summary.preview.as_deref())
+    {
+        let preview = one_line(preview);
+        if !preview.is_empty() {
+            let prefix = [TranscriptSpan::plain("  ")];
+            let text = [TranscriptSpan::new(preview, SpanStyle::dim())];
+            rows.extend(
+                wrap_words_prefixed(
+                    &text,
+                    options.width,
+                    &prefix,
+                    &prefix,
+                    RowBg::None,
+                    cursor + 1,
+                    true,
+                )
+                .0,
+            );
+        }
+    }
+    rows
+}
+
+/// A message between sessions: its label, then its content as Markdown.
+fn render_session_message(message: &SessionMessage, ctx: ItemContext<'_>) -> Vec<TranscriptRow> {
+    if ctx.options.width == 0 {
+        return Vec::new();
+    }
+    let label = clean_single_line_with(
+        &(ctx.message_label)(message),
+        TextPlace::Plain,
+        ctx.options.display(),
+    );
+    let mut rows = wrap_words(
+        &[TranscriptSpan::new(
+            label,
+            SpanStyle::role(SpanRole::Info).with_bold(),
+        )],
+        ctx.options.width,
+        RowBg::None,
+        0,
+    )
+    .0;
+    let (body, _) = render_rich_message_at(
+        &message.content,
+        SpanStyle::default(),
+        ctx.detail,
+        ctx.options,
+        0,
+    );
+    rows.extend(body);
     rows
 }
 

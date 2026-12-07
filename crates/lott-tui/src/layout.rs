@@ -112,12 +112,19 @@ impl Regions {
     /// The live area gets at most [`LIVE_ROWS`] rows, and leaves the
     /// transcript one row or more.
     pub fn new(area: Rect, text_rows: u16, live_rows: u16) -> Regions {
+        Regions::with_composer(
+            area,
+            text_rows.max(1).saturating_add(COMPOSER_BORDER),
+            live_rows,
+        )
+    }
+
+    /// The regions of `area` for a composer region of `composer_rows` rows in
+    /// all, and a live area that asks for `live_rows` rows.
+    pub fn with_composer(area: Rect, composer_rows: u16, live_rows: u16) -> Regions {
         let footer = 1.min(area.height);
         // The transcript keeps one row.
-        let composer = text_rows
-            .max(1)
-            .saturating_add(COMPOSER_BORDER)
-            .min(area.height.saturating_sub(footer + 1));
+        let composer = composer_rows.min(area.height.saturating_sub(footer + 1));
         let left = area.height - footer - composer;
         let live = live_rows.min(Regions::live_room(left));
         let transcript = left - live;

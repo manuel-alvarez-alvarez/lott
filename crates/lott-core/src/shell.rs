@@ -52,6 +52,8 @@ pub enum Overlay {
     Login,
     /// The diff review of `diff-review`.
     Review,
+    /// The subagent list of `subagents`.
+    SubagentList,
 }
 
 impl Overlay {
@@ -71,7 +73,8 @@ impl Overlay {
             | Overlay::ConfigList
             | Overlay::ValuePicker
             | Overlay::Queue
-            | Overlay::Login => Context::List,
+            | Overlay::Login
+            | Overlay::SubagentList => Context::List,
         }
     }
 }
@@ -95,6 +98,8 @@ pub enum Dialog {
     Confirm,
     /// The one-line input of `session.rename`. The state holds its text.
     Rename,
+    /// A permission request of a child session, in the dialog of its root.
+    SubagentRequest,
 }
 
 impl Dialog {
@@ -106,7 +111,8 @@ impl Dialog {
             | Dialog::Consent
             | Dialog::LoginCommand
             | Dialog::Logout
-            | Dialog::Confirm => Context::Confirm,
+            | Dialog::Confirm
+            | Dialog::SubagentRequest => Context::Confirm,
             // The input has the `edit` actions of the composer.
             Dialog::Rename => Context::Composer,
         }
