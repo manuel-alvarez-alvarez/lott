@@ -144,7 +144,7 @@ fn narrow_screen_keeps_each_picker_row_to_one_line_with_ellipsis() {
         .lines()
         .find(|line| line.contains("Amp"))
         .expect("ascii row")
-        .trim_end_matches([' ', '│']);
+        .trim_end_matches([' ', '|']);
     assert!(
         ascii_row.ends_with("..."),
         "expected ASCII ellipsis at end of {ascii_row:?}"

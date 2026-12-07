@@ -103,6 +103,8 @@ pub struct Regions {
     pub live: Rect,
     pub composer: Rect,
     pub footer: Rect,
+    /// The whole screen.
+    pub screen: Rect,
 }
 
 impl Regions {
@@ -139,6 +141,7 @@ impl Regions {
             live: take(live),
             composer: take(composer),
             footer: take(footer),
+            screen: area,
         }
     }
 
@@ -148,14 +151,32 @@ impl Regions {
         left.saturating_sub(1).min(LIVE_ROWS)
     }
 
+    /// Whether the screen is the smallest screen. An overlay and a dialog
+    /// then use the full screen.
+    pub fn is_smallest(&self) -> bool {
+        lott_core::is_smallest_screen(self.screen.width, self.screen.height)
+    }
+
     /// The area of an overlay: the transcript and the live area.
     pub fn overlay(&self) -> Rect {
+        if self.is_smallest() {
+            return self.screen;
+        }
         self.transcript.union(self.live)
     }
 
     /// The area of a dialog of `rows` rows. It replaces the composer and takes
     /// more rows from the transcript and the live area when it needs them.
     pub fn dialog(&self, rows: u16) -> Rect {
+        if self.is_smallest() {
+            return self.screen;
+        }
+        self.dialog_in_place(rows)
+    }
+
+    /// The area of a dialog of `rows` rows over the composer, also on the
+    /// smallest screen. A dialog that scrolls by its own height uses it.
+    pub fn dialog_in_place(&self, rows: u16) -> Rect {
         let bottom = self.composer.bottom();
         // The transcript keeps one row.
         let top = self.transcript.y + 1.min(self.transcript.height);

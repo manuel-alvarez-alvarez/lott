@@ -646,7 +646,7 @@ fn confirm_dialog_scrolls_overflowing_command_so_every_character_is_visible() {
 
     // Initially the top of the command and the scroll indicator are visible.
     let first_screen = render(&state, 40, 10);
-    assert!(first_screen.contains("1-5/"), "{first_screen}");
+    assert!(first_screen.contains("1-7/"), "{first_screen}");
     assert!(first_screen.contains("↑/↓ PgUp/PgDn"), "{first_screen}");
     assert!(first_screen.contains("y/n"), "{first_screen}");
     let first_joined: String = dialog_body_lines(&first_screen).concat();

@@ -209,22 +209,22 @@ fn the_footer_stays_under_the_transcript_viewer() {
     let mut state = State::default();
     state.update(Event::Run(action::action("transcript.view").unwrap()));
 
-    let terminal = screen_of(&state, 30, 10);
+    let terminal = screen_of(&state, 50, 10);
 
-    let regions = lott_tui::regions(&state, Rect::new(0, 0, 30, 10));
-    assert_eq!(regions.overlay(), Rect::new(0, 0, 30, 6));
-    assert_eq!(regions.footer, Rect::new(0, 9, 30, 1));
+    let regions = lott_tui::regions(&state, Rect::new(0, 0, 50, 10));
+    assert_eq!(regions.overlay(), Rect::new(0, 0, 50, 6));
+    assert_eq!(regions.footer, Rect::new(0, 9, 50, 1));
     assert_snapshot!(terminal.backend(), @r#"
-    "No items                      "
-    "                              "
-    "                              "
-    "                              "
-    "                              "
-    "Transcript · item 0 of 0      "
-    "┌────────────────────────────┐"
-    "│Connecting                  │"
-    "└────────────────────────────┘"
-    "                              "
+    "No items                                          "
+    "                                                  "
+    "                                                  "
+    "                                                  "
+    "                                                  "
+    "Transcript · item 0 of 0                          "
+    "┌────────────────────────────────────────────────┐"
+    "│Connecting                                      │"
+    "└────────────────────────────────────────────────┘"
+    "                                                  "
     "#);
 }
 
@@ -237,20 +237,20 @@ fn the_quit_confirmation_shows_the_count_of_the_sessions_that_work() {
     }
     state.update(Event::Run(action::action(action::QUIT).unwrap()));
 
-    let terminal = screen_of(&state, 40, 10);
+    let terminal = screen_of(&state, 41, 10);
 
     assert_eq!(state.exit(), None);
     assert_snapshot!(terminal.backend(), @r#"
-    "Type a prompt. ? for help.              "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "┌Quit──────────────────────────────────┐"
-    "│Quit? Sessions that still work: 1     │"
-    "│y: quit  n: stay                      │"
-    "└──────────────────────────────────────┘"
-    "                              2 sessions"
+    "Type a prompt. ? for help.               "
+    "                                         "
+    "                                         "
+    "                                         "
+    "                                         "
+    "┌Quit───────────────────────────────────┐"
+    "│Quit? Sessions that still work: 1      │"
+    "│y: quit  n: stay                       │"
+    "└───────────────────────────────────────┘"
+    "                               2 sessions"
     "#);
 }
 

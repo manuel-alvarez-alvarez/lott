@@ -352,7 +352,14 @@ impl State {
         header.extend(
             wrap_code_line(
                 &[
-                    span("Permission · ", SpanStyle::default().with_bold()),
+                    span(
+                        if display.ascii {
+                            "Permission - "
+                        } else {
+                            "Permission · "
+                        },
+                        SpanStyle::default().with_bold(),
+                    ),
                     span(&title, SpanStyle::default().with_bold()),
                 ],
                 width,

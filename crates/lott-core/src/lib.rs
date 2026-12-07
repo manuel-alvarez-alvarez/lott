@@ -309,6 +309,10 @@ pub struct State {
     footer_message: Option<String>,
     /// The time when the footer message appeared.
     footer_since: Option<Instant>,
+    /// The last footer messages with their wall time, the oldest first.
+    footer_log: VecDeque<(SystemTime, String)>,
+    /// The wall time that the loop gave. `None`: the time of the system.
+    wall: Option<SystemTime>,
     /// The draft that waits for the external editor.
     editor_request: Option<String>,
     /// The text in the external editor is the transcript: the editor changes nothing.
@@ -588,6 +592,20 @@ const COMMAND_RUNS: &str = "A command still runs";
 const NO_IMAGES_IN_SHELL: &str = "No images in shell mode";
 /// The placeholder of the composer in shell mode.
 const SHELL_PLACEHOLDER: &str = "Run a shell command";
+
+/// The number of footer messages that the status view keeps.
+const FOOTER_LOG_SIZE: usize = 20;
+
+/// The columns of the smallest screen that `lott` supports.
+pub const SMALLEST_COLUMNS: u16 = 40;
+/// The rows of the smallest screen that `lott` supports.
+pub const SMALLEST_ROWS: u16 = 10;
+
+/// Whether a screen of `columns` by `rows` is as small as the smallest
+/// screen or smaller. An overlay or a dialog then takes the full screen.
+pub fn is_smallest_screen(columns: u16, rows: u16) -> bool {
+    columns <= SMALLEST_COLUMNS && rows <= SMALLEST_ROWS
+}
 
 /// The time between two frames of the spinner.
 pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
@@ -2092,17 +2110,17 @@ impl State {
 
     fn attach_image_bytes(&mut self, bytes: Arc<[u8]>) {
         if !self.can_attach_image() {
-            self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+            self.show_message(attachments::AGENT_NO_IMAGES.to_owned());
             return;
         }
         let Some(mime) = attachments::detect_image_mime(&bytes) else {
-            self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+            self.show_message(attachments::UNSUPPORTED_IMAGE.to_owned());
             return;
         };
         let size = bytes.len() as u64;
         let limit = self.settings.attachments.image_max_bytes;
         if size > limit {
-            self.footer_message = Some(attachments::image_too_large_message(size, limit));
+            self.show_message(attachments::image_too_large_message(size, limit));
             return;
         }
         let number = self.composer().next_image_number();
@@ -2112,16 +2130,16 @@ impl State {
     fn apply_clipboard_image(&mut self, outcome: ClipboardImageOutcome) {
         match outcome {
             ClipboardImageOutcome::NoProgram => {
-                self.footer_message = Some(attachments::INSTALL_CLIPBOARD_PROGRAM.to_owned());
+                self.show_message(attachments::INSTALL_CLIPBOARD_PROGRAM.to_owned());
             }
             ClipboardImageOutcome::NoImage => {
-                self.footer_message = Some(attachments::NO_CLIPBOARD_IMAGE.to_owned());
+                self.show_message(attachments::NO_CLIPBOARD_IMAGE.to_owned());
             }
             ClipboardImageOutcome::UnsupportedFormat => {
                 if !self.can_attach_image() {
-                    self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+                    self.show_message(attachments::AGENT_NO_IMAGES.to_owned());
                 } else {
-                    self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+                    self.show_message(attachments::UNSUPPORTED_IMAGE.to_owned());
                 }
             }
             ClipboardImageOutcome::Image(bytes) => self.attach_image_bytes(bytes),
@@ -2137,20 +2155,20 @@ impl State {
                 data,
             } => {
                 if !self.can_attach_image() {
-                    self.footer_message = Some(attachments::AGENT_NO_IMAGES.to_owned());
+                    self.show_message(attachments::AGENT_NO_IMAGES.to_owned());
                     return;
                 }
                 let limit = self.settings.attachments.image_max_bytes;
                 if size > limit {
-                    self.footer_message = Some(attachments::image_too_large_message(size, limit));
+                    self.show_message(attachments::image_too_large_message(size, limit));
                     return;
                 }
                 let Some(bytes) = data else {
-                    self.footer_message = Some(attachments::image_too_large_message(size, limit));
+                    self.show_message(attachments::image_too_large_message(size, limit));
                     return;
                 };
                 let Some(detected) = attachments::detect_image_mime(&bytes) else {
-                    self.footer_message = Some(attachments::UNSUPPORTED_IMAGE.to_owned());
+                    self.show_message(attachments::UNSUPPORTED_IMAGE.to_owned());
                     return;
                 };
                 let number = self.composer().next_image_number();
@@ -2474,13 +2492,17 @@ impl State {
                             return;
                         };
                         if let Some(reason) = &entry.quarantine {
-                            self.footer_message =
-                                Some(format!("This agent is quarantined: {}", safe_text(reason)));
+                            self.show_message(format!(
+                                "This agent is quarantined: {}",
+                                safe_text(reason)
+                            ));
                         } else if let RegistryAvailability::Unavailable(reasons) =
                             &entry.availability
                         {
-                            self.footer_message =
-                                Some(format!("Not available here: {}", reasons.join("; ")));
+                            self.show_message(format!(
+                                "Not available here: {}",
+                                reasons.join("; ")
+                            ));
                         } else {
                             let entry = entry.clone();
                             self.begin_consent(entry, start::Origin::Picker, self.clock());
@@ -3543,7 +3565,7 @@ impl State {
 
     fn start_shell_mode(&mut self) {
         if self.visible().is_none() {
-            self.footer_message = Some(NO_SESSION.to_owned());
+            self.show_message(NO_SESSION.to_owned());
             return;
         }
         self.composer_mut().set_shell_mode(true);
@@ -3580,11 +3602,11 @@ impl State {
             return;
         }
         let Some(session) = self.visible() else {
-            self.footer_message = Some(NO_SESSION.to_owned());
+            self.show_message(NO_SESSION.to_owned());
             return;
         };
         if session.running_shell().is_some() {
-            self.footer_message = Some(COMMAND_RUNS.to_owned());
+            self.show_message(COMMAND_RUNS.to_owned());
             return;
         }
         self.add_history_of_kind(composer::KIND_SHELL, &command);
@@ -4098,19 +4120,71 @@ impl State {
         self.exit
     }
 
+    /// Give the wall time of the next events. The time stamps of the footer
+    /// messages use it. Without it, they use the time of the system.
+    pub fn set_wall_time(&mut self, wall: SystemTime) {
+        self.wall = Some(wall);
+    }
+
+    /// Show `message` in the footer and keep it, with its wall time, in the
+    /// list of the last [`FOOTER_LOG_SIZE`] messages. Each occurrence gets
+    /// its own entry.
+    fn show_message(&mut self, message: String) {
+        let wall = self.wall.unwrap_or_else(SystemTime::now);
+        self.footer_log.push_back((wall, message.clone()));
+        while self.footer_log.len() > FOOTER_LOG_SIZE {
+            self.footer_log.pop_front();
+        }
+        self.footer_message = Some(message);
+    }
+
+    /// The last footer messages, the newest first, each with its time as
+    /// `HH:MM:SS` in UTC.
+    pub fn footer_messages(&self) -> Vec<String> {
+        self.footer_log
+            .iter()
+            .rev()
+            .map(|(wall, message)| {
+                let secs = wall
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    % 86_400;
+                format!(
+                    "{:02}:{:02}:{:02} {message}",
+                    secs / 3600,
+                    secs / 60 % 60,
+                    secs % 60
+                )
+            })
+            .collect()
+    }
+
     /// The time at which a timed part of the state ends. The loop sends
     /// [`Event::Tick`] at that time.
     pub fn deadline(&self) -> Option<Instant> {
         let quit = self.quit_armed.map(|armed| armed + SECOND_CTRL_C);
         // The spinner and the elapsed time of the status row change on time.
+        // Without animations, the elapsed time is the one cause of a change.
+        let frame = if self.settings.ui.animations {
+            Some(SPINNER_FRAME)
+        } else {
+            self.on_screen()
+                .and_then(|session| session.elapsed(self.clock()))
+                .map(|elapsed| {
+                    Duration::from_secs(1)
+                        .saturating_sub(Duration::from_millis(u64::from(elapsed.subsec_millis())))
+                })
+        };
         let status = self
             .status_row(self.clock())
             .filter(|row| row.spinner)
-            .map(|_| self.clock() + SPINNER_FRAME);
+            .zip(frame)
+            .map(|(_, frame)| self.clock() + frame);
         // An active compaction item in the visible session animates its spinner.
         let compaction = self
             .visible()
-            .filter(|session| session.has_active_compaction())
+            .filter(|session| self.settings.ui.animations && session.has_active_compaction())
             .map(|_| self.clock() + SPINNER_FRAME);
         let message = self.footer_since.map(|since| since + FOOTER_MESSAGE_TIME);
         // The spinner of an in-progress tool call moves on time.
@@ -4127,7 +4201,7 @@ impl State {
         // The spinner of a `!` command changes on time.
         let command = self
             .visible()
-            .filter(|session| session.running_shell().is_some())
+            .filter(|session| self.settings.ui.animations && session.running_shell().is_some())
             .map(|_| self.clock() + SPINNER_FRAME);
         [quit, status, compaction, message, kill, command]
             .into_iter()
@@ -4187,7 +4261,7 @@ impl State {
         }
         self.composer().is_empty().then(|| match &self.connection {
             Connection::Connected { .. } if self.visible().is_some_and(|s| s.lost) => {
-                LOST_PLACEHOLDER.to_owned()
+                safety::ascii_form(LOST_PLACEHOLDER, self.settings.ui.ascii)
             }
             Connection::Connected { .. } => self
                 .suggestion()
@@ -5009,7 +5083,10 @@ impl State {
         if had_failed_action {
             let slash = commands::client_name(registered("agent.login"), self.agent_commands())
                 .unwrap_or_else(|| "/login".to_owned());
-            self.write_login_note(format!("Login needed · {slash}"));
+            self.write_login_note(safety::ascii_form(
+                &format!("Login needed · {slash}"),
+                self.settings.ui.ascii,
+            ));
         }
     }
 
@@ -5018,7 +5095,12 @@ impl State {
         // `Regions::dialog` leaves 1 row for the footer and 1 row for the
         // transcript, and the bordered dialog uses 2 rows. When inner height
         // is at least 2, 1 row holds the pinned hint line at the bottom.
-        let inner_height = usize::from(self.screen.rows.saturating_sub(4));
+        let inner_height = if is_smallest_screen(self.screen.columns, self.screen.rows) {
+            // The dialog takes the full screen: only the border takes rows.
+            usize::from(self.screen.rows.saturating_sub(2))
+        } else {
+            usize::from(self.screen.rows.saturating_sub(4))
+        };
         let body_height = if inner_height >= 2 {
             inner_height - 1
         } else {
@@ -5411,7 +5493,7 @@ impl State {
             .and_then(|id| self.sessions.working_directory(id))
             .unwrap_or(&self.directory);
         let additional = id.map_or(&[][..], |id| self.sessions.additional_directories(id));
-        status::lines(&status::StatusInput {
+        let mut lines = status::lines(&status::StatusInput {
             context: &self.status_context,
             handshake: self.handshake.as_ref(),
             abilities: &self.abilities,
@@ -5421,7 +5503,20 @@ impl State {
             additional_directories: additional,
             live_sessions: self.sessions.live().count(),
             ascii: self.settings.ui.ascii,
-        })
+        });
+        // The messages come before the capabilities, which end the view.
+        let mut messages = vec!["Messages".to_owned()];
+        let list = self.footer_messages();
+        if list.is_empty() {
+            messages.push("No messages".to_owned());
+        }
+        messages.extend(list);
+        let at = lines
+            .iter()
+            .position(|line| line == "Capabilities")
+            .unwrap_or(lines.len());
+        lines.splice(at..at, messages);
+        lines
     }
 
     /// The protocol log and its view state.
@@ -5437,8 +5532,8 @@ impl State {
     /// Show `message` in the footer for [`FOOTER_MESSAGE_TIME`]. A new
     /// message replaces the old one and starts the time again.
     fn say(&mut self, message: String) {
-        self.footer_message = Some(safe_text(&message));
         self.footer_since = Some(self.now.unwrap_or_else(Instant::now));
+        self.show_message(safe_text(&message));
     }
 
     /// Take the events that the user can ask to be told about.
@@ -5599,7 +5694,7 @@ impl State {
         };
         session.transcript.thoughts = next;
         transcript::reanchor_on_resize(session, viewport, opts);
-        self.footer_message = Some(msg.to_owned());
+        self.show_message(msg.to_owned());
     }
 
     fn toggle_detail(&mut self) {
@@ -5616,7 +5711,7 @@ impl State {
         session.transcript.item_detail.clear();
         session.transcript.ungrouped.clear();
         transcript::reanchor_on_resize(session, viewport, opts);
-        self.footer_message = Some(msg.to_owned());
+        self.show_message(msg.to_owned());
     }
 
     fn scroll_transcript_up(&mut self) {

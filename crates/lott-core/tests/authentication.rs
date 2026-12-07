@@ -1164,7 +1164,8 @@ fn login_confirm_scrolls_long_command_and_guards_offscreen_env_toggle() {
         Abilities::default(),
     );
     let t0 = Instant::now();
-    // Small terminal: inner_width = 38, inner_height = 6, body_height = 5.
+    // Smallest screen: the dialog takes the full screen. inner_width = 38,
+    // inner_height = 8, body_height = 7.
     state.update_at(
         Event::Resize {
             columns: 40,
@@ -1193,14 +1194,14 @@ fn login_confirm_scrolls_long_command_and_guards_offscreen_env_toggle() {
     assert_eq!(confirm.scroll, 1);
     assert_eq!(confirm.selected, 0);
 
-    // PageDown scrolls forward by half a page (body_height / 2 = 2).
+    // PageDown scrolls forward by half a page (body_height / 2 = 3).
     press(&mut state, KeyCode::PageDown, t1);
-    assert_eq!(state.login_confirm().unwrap().scroll, 3);
+    assert_eq!(state.login_confirm().unwrap().scroll, 4);
 
     // Scroll all the way to the bottom so env rows become visible, then toggle risky LD_PRELOAD.
     state.update_at(Event::Key(Key::new(Modifiers::CTRL, KeyCode::End)), t1);
     let confirm = state.login_confirm().unwrap();
-    assert_eq!(confirm.scroll, layout.lines.len() - 5);
+    assert_eq!(confirm.scroll, layout.lines.len() - 7);
     assert_eq!(confirm.selected, 1);
     press(&mut state, KeyCode::Char(' '), t1);
     assert!(state.login_confirm().unwrap().env[1].enabled);

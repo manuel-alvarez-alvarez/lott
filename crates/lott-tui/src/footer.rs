@@ -54,7 +54,13 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
     let mut items = items(state, options);
     let (left, left_is_message) = match state.footer_message() {
         _ if state.quit_hint() => (hint_parts(state), false),
-        Some(message) => (vec![message.to_owned()], true),
+        Some(message) => (
+            vec![lott_core::safety::ascii_form(
+                message,
+                state.settings().ui.ascii,
+            )],
+            true,
+        ),
         None => (hint_parts(state), false),
     };
     let mut left = left;
@@ -91,7 +97,13 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
         left.clear();
     }
 
-    let left_text = left.join(SEPARATOR);
+    // The ASCII separator has the same width.
+    let separator = if state.settings().ui.ascii {
+        " - "
+    } else {
+        SEPARATOR
+    };
+    let left_text = left.join(separator);
     let right_width = joined_width(items.iter().map(|item| item.text.as_str()));
     let pad = width.saturating_sub(display_width(&left_text) + right_width);
     let pal = Palette::of(state);
@@ -107,7 +119,7 @@ pub fn line(state: &State, width: u16) -> Line<'static> {
     ];
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw(SEPARATOR));
+            spans.push(Span::raw(separator));
         }
         let mut style = match (item.level, item.role) {
             (Level::Warning, _) => pal.text(Role::Warning),

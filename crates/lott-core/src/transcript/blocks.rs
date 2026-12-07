@@ -569,6 +569,12 @@ fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
     }
     let display = options.display();
     let clean = clean_single_line_with(&note.text, TextPlace::Plain, display);
+    // The summary of a turn is the text of `lott`.
+    let clean = if note.kind == NoteKind::Summary {
+        crate::safety::ascii_form(&clean, options.ascii)
+    } else {
+        clean
+    };
     let (mark, mark_style, text_style) = match note.kind {
         NoteKind::Information | NoteKind::Summary => (
             if options.ascii { "- " } else { "· " },
@@ -683,7 +689,11 @@ fn render_subagent(
         .map(one_line)
         .filter(|description| !description.is_empty())
     {
-        spans.push(TranscriptSpan::plain(" · "));
+        spans.push(TranscriptSpan::plain(if display.ascii {
+            " - "
+        } else {
+            " · "
+        }));
         spans.extend(super::markdown::parse_inline(
             &description,
             SpanStyle::default(),

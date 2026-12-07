@@ -129,14 +129,17 @@ fn facts(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<String> {
     facts
 }
 
-fn facts_text(facts: &[String]) -> String {
-    facts.iter().map(|fact| format!(" · {fact}")).collect()
+fn facts_text(facts: &[String], ascii: bool) -> String {
+    let dot = if ascii { "-" } else { "·" };
+    facts.iter().map(|fact| format!(" {dot} {fact}")).collect()
 }
 
 /// Render the row of a group: `✓ Explored · 3 reads · 1 search`.
 fn render_group(reads: usize, searches: usize, options: RenderOptions) -> Vec<TranscriptRow> {
     let (symbol, role) = mark(ToolStatus::Completed, options.ascii, None);
-    let count = |n: usize, word: &str| format!(" · {n} {word}{}", if n == 1 { "" } else { "s" });
+    let dot = if options.ascii { "-" } else { "·" };
+    let count =
+        |n: usize, word: &str| format!(" {dot} {n} {word}{}", if n == 1 { "" } else { "s" });
     let mut text = String::from("Explored");
     if reads > 0 {
         text.push_str(&count(reads, "read"));
@@ -196,7 +199,7 @@ fn compact_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> Tra
         TextPlace::for_tool_call_title(&call.kind),
         display,
     );
-    let facts = facts_text(facts);
+    let facts = facts_text(facts, options.ascii);
     let taken = 2 + display_width(&facts);
     let title =
         truncate_to_width_ellipsis(&title, options.width.saturating_sub(taken).max(1), display);
@@ -246,8 +249,8 @@ fn full_row(call: &ToolCall, facts: &[String], options: RenderOptions) -> Vec<Tr
     for line in lines {
         push_line(line, None, &mut first);
     }
-    let fact_span =
-        (!facts.is_empty()).then(|| TranscriptSpan::new(facts_text(facts), SpanStyle::dim()));
+    let fact_span = (!facts.is_empty())
+        .then(|| TranscriptSpan::new(facts_text(facts, options.ascii), SpanStyle::dim()));
     push_line(last, fact_span, &mut first);
     rows
 }

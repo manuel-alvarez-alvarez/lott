@@ -13,7 +13,7 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear};
+use ratatui::widgets::Clear;
 
 use crate::palette::Palette;
 
@@ -204,7 +204,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         let top = area.y + body - height;
         let rect = Rect::new(area.x, top, area.width, height);
         frame.render_widget(Clear, rect);
-        let block = Block::bordered()
+        let block = crate::screen::bordered(state)
             .border_style(theme.text(Role::BorderFocus))
             .title(Line::styled("Code blocks", theme.text(Role::Accent)));
         let inner = block.inner(rect);
@@ -369,9 +369,13 @@ fn spinner_frame(state: &State, now: Instant) -> &'static str {
     } else {
         &SPINNER
     };
-    let step = usize::try_from(
-        now.saturating_duration_since(epoch).as_millis() / lott_core::SPINNER_FRAME.as_millis(),
-    )
-    .unwrap_or(0);
+    let step = if state.settings().ui.animations {
+        usize::try_from(
+            now.saturating_duration_since(epoch).as_millis() / lott_core::SPINNER_FRAME.as_millis(),
+        )
+        .unwrap_or(0)
+    } else {
+        0
+    };
     frames[step % frames.len()]
 }

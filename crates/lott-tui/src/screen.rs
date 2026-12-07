@@ -5,6 +5,7 @@ use lott_core::auth;
 use lott_core::composer;
 use lott_core::config_ui::parse_inline_markdown;
 use lott_core::diagnostics::LogSection;
+use lott_core::safety::ascii_form;
 use lott_core::safety::{
     DisplayOptions, display_width, truncate_start_ellipsis, truncate_to_width,
     truncate_to_width_ellipsis,
@@ -110,7 +111,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     let dialog_shown = state.views().overlay().is_none()
         && (state.views().dialog().is_some() || permission.is_some());
     if state.permission_aside() {
-        let block = Block::bordered().border_style(pal.text(Role::Border));
+        let block = bordered(state).border_style(pal.text(Role::Border));
         let inner = block.inner(regions.composer);
         frame.render_widget(block, regions.composer);
         frame.render_widget(
@@ -149,7 +150,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             } else {
                 overlay_title(state, overlay)
             };
-            let block = Block::bordered()
+            let block = bordered(state)
                 .border_style(pal.text(Role::BorderFocus))
                 .title(Line::styled(title, pal.text(Role::Accent)));
             let inner = block.inner(area);
@@ -206,7 +207,7 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
             } else {
                 0
             };
-            let mut block = Block::bordered()
+            let mut block = bordered(state)
                 .border_style(pal.text(Role::BorderFocus))
                 .title(Line::styled(title, pal.text(Role::Accent)));
             if rows > visible {
@@ -239,7 +240,14 @@ pub fn view_at_time(state: &State, frame: &mut Frame, now: Instant, wall: System
     } else if let Some(list) = state.mention_list() {
         draw_mention_list(state, &list, regions.composer, frame);
     }
-    frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
+    // A full screen view covers the footer.
+    let covered = regions.is_smallest()
+        && (state.views().overlay().is_some()
+            || dialog_shown
+            || state.focus() == Focus::Dialog(Dialog::LoginCommand));
+    if !covered {
+        frame.render_widget(footer::line(state, regions.footer.width), regions.footer);
+    }
 }
 
 /// Draw the theme picker: one row for each theme. The selected row shows the
@@ -307,7 +315,9 @@ fn draw_permission(
     frame: &mut Frame,
 ) {
     let pal = Palette::of(state);
-    let area = if layout.full {
+    let area = if regions.is_smallest() {
+        regions.screen
+    } else if layout.full {
         let screen = frame.area();
         Rect::new(
             screen.x,
@@ -320,7 +330,7 @@ fn draw_permission(
         regions.dialog(rows.saturating_add(2))
     };
     frame.render_widget(Clear, area);
-    let block = Block::bordered().border_style(pal.text(Role::BorderFocus));
+    let block = bordered(state).border_style(pal.text(Role::BorderFocus));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // The options of the dialog are the targets of a click.
@@ -345,7 +355,7 @@ fn draw_permission(
 /// the terminal cursor at the caret when the composer has the focus.
 /// The area of the text of the draft inside the composer box at `area`.
 pub(crate) fn composer_text_area(state: &State, area: Rect) -> Rect {
-    let inner = Block::bordered().inner(area);
+    let inner = bordered(state).inner(area);
     let chips = state.shell_chips().len();
     let chip_height =
         u16::try_from(chips.min(usize::from(inner.height).saturating_sub(1))).unwrap_or(0);
@@ -359,7 +369,7 @@ pub(crate) fn composer_text_area(state: &State, area: Rect) -> Rect {
 
 fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
     let pal = Palette::of(state);
-    let mut block = Block::bordered();
+    let mut block = bordered(state);
     let labels = state.border_labels();
     for label in &labels {
         block = block.title(format!(" {label} "));
@@ -408,6 +418,7 @@ fn draw_composer(state: &State, area: Rect, frame: &mut Frame) {
 
     if draft.is_empty() {
         if let Some(placeholder) = state.placeholder() {
+            let placeholder = ascii_form(&placeholder, state.settings().ui.ascii);
             let first_line = placeholder.lines().next().unwrap_or_default();
             let cut = truncate_to_width_ellipsis(first_line, text_width, options);
             let line = Line::from(cut).style(pal.dim());
@@ -520,6 +531,7 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
     let room = usize::from(area.height).saturating_sub(lines.len());
     let rows = search.rows();
     let top = (search.selected + 1).saturating_sub(room);
+    let first_row = lines.len();
     lines.extend(
         rows.iter()
             .enumerate()
@@ -527,14 +539,21 @@ fn draw_history_search(state: &State, search: &HistorySearchView, area: Rect, fr
             .take(room)
             .map(|(index, row)| {
                 let line = Line::from(truncate_to_width_ellipsis(row, width, options));
-                if index == search.selected {
+                let line = if index == search.selected {
                     line.style(pal.selected())
                 } else {
                     line
-                }
+                };
+                mark_row(&pal, line, index == search.selected)
             }),
     );
     frame.render_widget(Text::from(lines), area);
+    if rows.is_empty() {
+        set_filter_cursor(frame, area, &search.query);
+    } else if search.selected >= top && search.selected - top < room {
+        let y = area.y + u16::try_from(first_row + search.selected - top).unwrap_or(0);
+        frame.set_cursor_position(Position::new(area.x, y));
+    }
 }
 
 /// Draw `lines`, with the selected one reversed, so that the selection shows.
@@ -546,6 +565,7 @@ fn draw_rows(
     frame: &mut Frame,
 ) {
     let room = usize::from(area.height);
+    let total = lines.len();
     let top = (selected + 1).saturating_sub(room);
     crate::hits::set_list(crate::hits::ListHit {
         area,
@@ -559,14 +579,31 @@ fn draw_rows(
         .skip(top)
         .take(room)
         .map(|(index, line)| {
-            if index == selected {
+            let line = if index == selected {
                 line.style(pal.selected())
             } else {
                 line
-            }
+            };
+            mark_row(pal, line, index == selected)
         })
         .collect();
     frame.render_widget(Text::from(shown), area);
+    // The cursor of the terminal is on the first cell of the selected row.
+    if selected >= top && selected - top < room && selected < total {
+        let y = area.y + u16::try_from(selected - top).unwrap_or(0);
+        frame.set_cursor_position(Position::new(area.x, y));
+    }
+}
+
+/// Without colour, the selected row starts with `>`. The other rows start
+/// with a space, so that the text stays in its column.
+fn mark_row(pal: &Palette, line: Line<'static>, selected: bool) -> Line<'static> {
+    if pal.colours() {
+        return line;
+    }
+    let mut spans = vec![Span::raw(if selected { "> " } else { "  " })];
+    spans.extend(line.spans.iter().cloned());
+    Line::from(spans).style(line.style)
 }
 
 /// Draw the filter and the rows of the command palette.
@@ -598,6 +635,10 @@ fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Fr
         })
         .collect();
     let rows = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    if palette.rows.is_empty() {
+        // No row has the focus: the cursor is at the end of the filter text.
+        set_filter_cursor(frame, area, &palette.filter);
+    }
     draw_rows(&pal, lines, palette.selected, rows, frame);
 }
 
@@ -784,6 +825,8 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if picker.rows.is_empty() {
         frame.render_widget(Line::from("No match").style(pal.dim()), body);
+        // No row has the focus: the cursor is at the end of the filter text.
+        set_filter_cursor(frame, area, &picker.filter);
         return;
     }
     let check = if options.ascii { "+ " } else { "✓ " };
@@ -810,7 +853,10 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
                     spans.push(Span::raw("  "));
                 }
                 if let Some(level) = thought_level {
-                    spans.push(Span::raw(format!("{name} · {level}")));
+                    spans.push(Span::raw(ascii_form(
+                        &format!("{name} · {level}"),
+                        state.settings().ui.ascii,
+                    )));
                 } else {
                     spans.push(Span::raw(name.clone()));
                 }
@@ -822,11 +868,12 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
                     }
                 }
                 let line = Line::from(truncate_spans_ellipsis(spans, width, options));
-                if *is_selected {
+                let line = if *is_selected {
                     line.style(pal.selected())
                 } else {
                     line
-                }
+                };
+                mark_row(&pal, line, *is_selected)
             }
         })
         .collect();
@@ -841,6 +888,23 @@ fn draw_value_picker(state: &State, picker: &ValuePickerView, area: Rect, frame:
     }
     let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
     frame.render_widget(Text::from(shown), body);
+    if let Some(row) = picker
+        .selected_row
+        .filter(|row| *row >= top && row - top < room)
+    {
+        let y = body.y + u16::try_from(row - top).unwrap_or(0);
+        frame.set_cursor_position(Position::new(body.x, y));
+    }
+}
+
+/// Put the cursor of the terminal after the filter text on the first row of
+/// `area`, which shows `> <filter>`.
+fn set_filter_cursor(frame: &mut Frame, area: Rect, filter: &str) {
+    let end = u16::try_from(display_width(&format!("> {filter}"))).unwrap_or(u16::MAX);
+    frame.set_cursor_position(Position::new(
+        area.x + end.min(area.width.saturating_sub(1)),
+        area.y,
+    ));
 }
 
 fn inline_markdown_spans(pal: &Palette, text: &str, options: DisplayOptions) -> Vec<Span<'static>> {
@@ -1002,17 +1066,24 @@ fn draw_mention_list(state: &State, list: &MentionList, composer: Rect, frame: &
         for (index, entry) in list.rows.iter().enumerate().skip(top).take(room) {
             let text = truncate_start_ellipsis(&entry.path, width, options);
             let line = Line::from(text);
-            if index == list.selected {
-                lines.push(line.style(pal.selected()));
+            let line = if index == list.selected {
+                line.style(pal.selected())
             } else {
-                lines.push(line);
-            }
+                line
+            };
+            lines.push(mark_row(&pal, line, index == list.selected));
         }
     }
     if list.at_limit {
         lines.push(
-            Line::from(truncate_to_width(attachments::TOO_MANY_FILES_BANNER, width))
-                .style(pal.dim()),
+            Line::from(truncate_to_width(
+                &ascii_form(
+                    attachments::TOO_MANY_FILES_BANNER,
+                    state.settings().ui.ascii,
+                ),
+                width,
+            ))
+            .style(pal.dim()),
         );
     }
 
@@ -1049,7 +1120,11 @@ fn status_text(state: &State, now: Instant) -> Option<String> {
     }
     let session = state.on_screen()?;
     let elapsed = session.elapsed(now).unwrap_or_default();
-    let step = usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0);
+    let step = if state.settings().ui.animations {
+        usize::try_from(elapsed.as_millis() / SPINNER_FRAME.as_millis()).unwrap_or(0)
+    } else {
+        0
+    };
     Some(format!(
         "{} {}",
         spinner_frame(step, state.settings().ui.ascii),
@@ -1126,13 +1201,23 @@ fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
     }
     for file in &view.files {
         let line = Line::from(file.text.clone());
-        lines.push(if file.selected {
+        let line = if file.selected {
             line.style(pal.selected())
         } else {
             line
-        });
+        };
+        // The text of the file already starts with the mark.
+        lines.push(line);
     }
     let files = view.files.len();
+    if view.input_cursor.is_none()
+        && let Some(index) = view.files.iter().position(|file| file.selected)
+    {
+        let y = area.y + u16::try_from(2 + index).unwrap_or(u16::MAX);
+        if y < area.bottom() {
+            frame.set_cursor_position(Position::new(area.x, y));
+        }
+    }
     lines.extend(styled_lines(state, view.rows));
     frame.render_widget(Text::from(lines), area);
     if let Some((row, column)) = view.input_cursor {
@@ -1274,7 +1359,7 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
         } else {
             Line::from(name)
         };
-        all_lines.push(name_line);
+        all_lines.push(mark_row(&pal, name_line, index == login.selected));
         if let Some(desc) = &row.description {
             for desc_line in auth::format_description_lines(desc, width, options) {
                 all_lines.push(Line::from(desc_line).style(pal.dim()));
@@ -1294,6 +1379,12 @@ fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
         u16::try_from(body_height).unwrap_or(0),
     );
     frame.render_widget(Text::from(visible), body_area);
+    if !login.rows.is_empty() && selected_range.0 >= top && selected_range.0 - top < body_height {
+        let row_y = y + u16::try_from(selected_range.0 - top).unwrap_or(0);
+        frame.set_cursor_position(Position::new(area.x, row_y));
+    } else if login.rows.is_empty() {
+        set_filter_cursor(frame, area, &login.filter);
+    }
 }
 
 /// Draw the protocol log overlay across the full overlay width (so narrow 40-col
@@ -1332,20 +1423,31 @@ fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
                 Rect::new(body_area.x, body_area.y, body_area.width, 1),
             );
         } else {
+            let visible_selected = visible.iter().position(|row| row.selected);
             let lines: Vec<Line> = visible
                 .into_iter()
                 .map(|row| {
+                    let selected = row.selected;
                     let line = Line::from(row.text);
-                    if row.selected {
+                    let line = if selected {
                         line.style(pal.selected())
                     } else if row.is_detail {
                         line.style(pal.dim())
                     } else {
                         line
-                    }
+                    };
+                    mark_row(&pal, line, selected)
                 })
                 .collect();
             frame.render_widget(Text::from(lines), body_area);
+            if let Some(index) = visible_selected
+                && !searching
+            {
+                frame.set_cursor_position(Position::new(
+                    body_area.x,
+                    body_area.y + u16::try_from(index).unwrap_or(0),
+                ));
+            }
         }
     }
 
@@ -1380,7 +1482,8 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
             "Confirm",
             vec![
                 Line::from(state.confirmation_text().unwrap_or_default().to_owned()),
-                Line::from("y: yes · n: no").style(pal.dim()),
+                Line::from(ascii_form("y: yes · n: no", state.settings().ui.ascii))
+                    .style(pal.dim()),
             ],
         ),
         Dialog::Rename => (
@@ -1416,7 +1519,8 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<Line<'sta
             "Log out",
             vec![
                 Line::from(format!("Log out of {}?", state.agent_name())),
-                Line::from("y: yes · n: no").style(pal.dim()),
+                Line::from(ascii_form("y: yes · n: no", state.settings().ui.ascii))
+                    .style(pal.dim()),
             ],
         ),
     }
@@ -1438,7 +1542,7 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
         .saturating_add(2);
     let area = regions.dialog(requested);
     frame.render_widget(Clear, area);
-    let block = Block::bordered()
+    let block = bordered(state)
         .border_style(pal.text(Role::BorderFocus))
         .title(Line::styled(
             "Run this command to log in?",
@@ -1460,6 +1564,12 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
     let max_scroll = total.saturating_sub(body_height);
     let scroll_top = confirm.scroll.min(max_scroll);
 
+    let selected_at = layout
+        .lines
+        .iter()
+        .skip(scroll_top)
+        .take(body_height)
+        .position(|row| matches!(row.kind, LoginConfirmLineKind::Env { selected: true, .. }));
     let visible: Vec<Line<'static>> = layout
         .lines
         .into_iter()
@@ -1473,13 +1583,14 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
                 LoginConfirmLineKind::Env {
                     risky, selected, ..
                 } => {
-                    if selected {
+                    let line = if selected {
                         line.style(pal.selected())
                     } else if risky {
                         line.style(pal.text(Role::Warning))
                     } else {
                         line
-                    }
+                    };
+                    mark_row(&pal, line, selected)
                 }
             }
         })
@@ -1491,6 +1602,12 @@ fn draw_login_confirm(state: &State, regions: Regions, frame: &mut Frame) {
         u16::try_from(body_height).unwrap_or(0),
     );
     frame.render_widget(Text::from(visible), body_area);
+    if let Some(index) = selected_at {
+        frame.set_cursor_position(Position::new(
+            body_area.x,
+            body_area.y + u16::try_from(index).unwrap_or(0),
+        ));
+    }
 
     if has_hint {
         let sep = if ascii { " - " } else { " · " };
@@ -1593,4 +1710,25 @@ fn failed<'a>(pal: &Palette, failure: &'a AgentFailure, hints: &[String]) -> Tex
         );
     }
     Text::from(lines)
+}
+
+/// The border characters of `ui.ascii`.
+const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::border::Set {
+    top_left: "+",
+    top_right: "+",
+    bottom_left: "+",
+    bottom_right: "+",
+    vertical_left: "|",
+    vertical_right: "|",
+    horizontal_top: "-",
+    horizontal_bottom: "-",
+};
+
+/// A block with a border. With `ui.ascii`, the border has ASCII characters.
+pub(crate) fn bordered(state: &State) -> Block<'static> {
+    if state.settings().ui.ascii {
+        Block::bordered().border_set(ASCII_BORDER)
+    } else {
+        Block::bordered()
+    }
 }

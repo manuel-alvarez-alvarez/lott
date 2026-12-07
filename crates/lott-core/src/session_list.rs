@@ -255,7 +255,8 @@ pub(crate) fn build_view(
     } else {
         "Sessions known to lott"
     };
-    let header = format!("{prefix} · {}", list.scope.label());
+    let header =
+        crate::safety::ascii_form(&format!("{prefix} · {}", list.scope.label()), options.ascii);
     let needle = list.filter.to_lowercase();
     let show_dir = list.scope == SessionScope::AllDirectories;
 

@@ -51,7 +51,7 @@ impl SubagentRow {
             text.push_str(" stopping");
         }
         if let Some(description) = &self.description {
-            text.push_str(" · ");
+            text.push_str(if ascii { " - " } else { " · " });
             text.push_str(description);
         }
         text

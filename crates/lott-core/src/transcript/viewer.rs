@@ -367,7 +367,10 @@ pub(crate) fn frame(
         .unwrap_or_default();
     let mut out = ViewerFrame {
         text_width: options.width,
-        status: status_line(session, search, &matches),
+        status: crate::safety::ascii_form(
+            &status_line(session, search, &matches),
+            settings.ui.ascii,
+        ),
         input: viewer.input.clone(),
         list: viewer.list.as_ref().map(|list| ViewerList {
             rows: list

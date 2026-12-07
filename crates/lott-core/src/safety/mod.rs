@@ -23,6 +23,18 @@ pub use width::{
     truncate_to_width, truncate_to_width_ellipsis, wrap_to_width,
 };
 
+/// The ASCII form of the symbols that `lott` draws: `·` and `—` are `-`, `…`
+/// is `...`, and `→` is `->`. It is for text that `lott` writes, not for agent
+/// text.
+pub fn ascii_form(text: &str, ascii: bool) -> String {
+    if !ascii {
+        return text.to_owned();
+    }
+    text.replace(['·', '—'], "-")
+        .replace('…', "...")
+        .replace('→', "->")
+}
+
 /// The maximum number of characters shown for one line of agent text.
 pub const MAX_DISPLAY_LINE_CHARS: usize = 10_000;
 
