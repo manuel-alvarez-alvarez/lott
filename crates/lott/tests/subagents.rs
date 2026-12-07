@@ -151,10 +151,10 @@ fn ctrl_x_in_the_list_sends_cancel_for_the_child_only(version: Version) {
     wait_for_text(&terminal, "Subagents: 1 working");
 
     terminal.press(b"/subagents\r");
-    wait_for_text(&terminal, "Explore · Reads the parser");
+    wait_for_text(&terminal, "Explore  Reads the parser");
     terminal.press(b"\x18");
 
-    wait_for_text(&terminal, "Explore stopping");
+    wait_for_text(&terminal, "stopping");
     terminal.wait_until("the agent read the cancel", |_| cancel.exists());
     let sent = std::fs::read_to_string(&cancel).unwrap();
     assert!(sent.contains("session/cancel"), "{sent}");
@@ -183,7 +183,7 @@ fn the_child_view_opens_from_the_list_and_escape_goes_back(version: Version) {
     wait_for_text(&terminal, "Parent says hi");
 
     terminal.press(b"/subagents\r");
-    wait_for_text(&terminal, "Explore · Reads the parser");
+    wait_for_text(&terminal, "Explore  Reads the parser");
     terminal.press(b"\r");
 
     wait_for_text(&terminal, "Subagent Explore · read only · Esc: back");
@@ -219,7 +219,7 @@ fn a_session_message_shows_in_the_timeline_of_the_child(version: Version) {
     wait_for_text(&terminal, "Subagents: 1 working");
 
     terminal.press(b"/subagents\r");
-    wait_for_text(&terminal, "Explore · Reads the parser");
+    wait_for_text(&terminal, "Explore  Reads the parser");
     terminal.press(b"\r");
 
     wait_for_text(&terminal, "Find the parser");

@@ -79,7 +79,8 @@ fn the_palette_shows_the_key_and_the_reason() {
     state.update(key("ctrl+p"));
     typed(&mut state, "fork");
     let text = screen(&state);
-    assert!(text.contains("session.fork"), "{text}");
+    assert!(text.contains("/fork"), "{text}");
+    assert!(!text.contains("session.fork"), "{text}");
     assert!(text.contains("The agent cannot fork a session"), "{text}");
     state.update(key("backspace"));
     state.update(key("backspace"));
@@ -94,8 +95,9 @@ fn the_help_shows_keys_and_descriptions() {
     let mut state = state();
     state.update(key("f1"));
     let text = screen(&state);
-    assert!(
-        text.contains("Ctrl+G  Edit the draft in the external editor"),
-        "{text}"
-    );
+    let row = text
+        .lines()
+        .find(|line| line.contains("Ctrl+G"))
+        .expect("the row of the editor");
+    assert!(row.contains("Edit the draft in"), "{row}");
 }

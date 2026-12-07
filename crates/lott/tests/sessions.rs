@@ -445,7 +445,7 @@ fn session_list_requests_cwd_toggles_scope_and_filters(version: Version) {
     assert!(first["params"]["cwd"].is_string(), "{first}");
     assert!(first["params"].get("cursor").is_none(), "{first}");
 
-    wait_for_text(&terminal, "Sessions · this directory");
+    wait_for_text(&terminal, "this directory ──");
     wait_for_text(&terminal, "Port race");
     wait_for_text(&terminal, "Fix docs");
 
@@ -463,13 +463,13 @@ fn session_list_requests_cwd_toggles_scope_and_filters(version: Version) {
     assert!(second["params"].get("cwd").is_none(), "{second}");
     assert!(second["params"].get("cursor").is_none(), "{second}");
 
-    wait_for_text(&terminal, "Sessions · all directories");
+    wait_for_text(&terminal, "all directories ──");
     wait_for_text(&terminal, "Other dir");
     wait_for_text(&terminal, "/work/other");
 
     // Esc closes the session list, then quit.
     terminal.press(b"\x1b");
-    wait_for_text_gone(&terminal, "Sessions · all directories");
+    wait_for_text_gone(&terminal, "all directories ──");
     quit(&mut terminal);
 }
 
@@ -518,7 +518,7 @@ fn session_list_error_stays_and_retries_on_enter(version: Version) {
     wait_for_text(&terminal, "Second page");
 
     terminal.press(b"\x1b");
-    wait_for_text_gone(&terminal, "Sessions · this directory");
+    wait_for_text_gone(&terminal, "this directory ──");
     quit(&mut terminal);
 }
 

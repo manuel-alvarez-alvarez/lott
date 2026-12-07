@@ -430,7 +430,7 @@ impl State {
 
     /// The rows of the overlay, as far as the state knows.
     fn review_rows(&self) -> usize {
-        usize::from(self.screen.rows.saturating_sub(4)).max(1)
+        usize::from(self.screen.rows.saturating_sub(1)).max(1)
     }
 
     fn review_width(&self) -> usize {
@@ -540,7 +540,11 @@ impl State {
                 };
                 let at_cursor = self.review.cursor.as_ref() == Some(&id);
                 let gutter = |first: bool| {
-                    let cursor = if first && at_cursor { ">" } else { " " };
+                    let cursor = match (first && at_cursor, self.review_ascii()) {
+                        (true, true) => "|",
+                        (true, false) => "▌",
+                        (false, _) => " ",
+                    };
                     let flag = if first && comment.is_some() {
                         mark
                     } else {

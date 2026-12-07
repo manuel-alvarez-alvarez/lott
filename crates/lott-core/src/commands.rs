@@ -39,7 +39,9 @@ pub struct SlashList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteRow {
     pub action: &'static Action,
-    /// The first key of the action in its home context.
+    /// The heading of the group of the action.
+    pub group: &'static str,
+    /// The last key of the action in its home context, as a hint spells it.
     pub key: Option<String>,
     /// The reason of an action that is not available.
     pub unavailable: Option<&'static str>,
@@ -57,6 +59,8 @@ pub struct PaletteView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelpRow {
     pub context: Context,
+    /// The heading of the group of the action.
+    pub group: &'static str,
     pub id: &'static str,
     pub description: &'static str,
     /// The keys in effect, the first key first.
@@ -71,6 +75,37 @@ pub struct HelpView {
     /// The line below the rows, such as the hint about the selection with the
     /// terminal.
     pub hint: Option<&'static str>,
+}
+
+/// The groups of the palette and the help: the heading and the areas of
+/// the action IDs, in the order that the sheets show them.
+pub const GROUPS: [(&str, &[&str]); 5] = [
+    ("Prompt", &["prompt", "edit", "queue", "mention", "popup"]),
+    (
+        "Transcript",
+        &["transcript", "view", "plan", "diff", "review"],
+    ),
+    ("Sessions", &["session", "sessions", "subagent"]),
+    (
+        "Dialogs and lists",
+        &["list", "confirm", "permission", "form"],
+    ),
+    ("App", &["app", "config", "theme", "agent"]),
+];
+
+/// The index in [`GROUPS`] of the group of the action `id`. An area that
+/// the table does not name goes with the last group.
+pub fn group_index(id: &str) -> usize {
+    let area = id.split('.').next().unwrap_or_default();
+    GROUPS
+        .iter()
+        .position(|(_, areas)| areas.contains(&area))
+        .unwrap_or(GROUPS.len() - 1)
+}
+
+/// The heading of the group of the action `id`.
+pub fn group_of(id: &str) -> &'static str {
+    GROUPS[group_index(id)].0
 }
 
 /// The line of the help that tells how to select text while `lott` has the mouse.
@@ -162,33 +197,41 @@ pub(crate) fn resolve<'a>(draft: &'a str, agent: &[AdvertisedCommand]) -> Slash<
     }
 }
 
-/// The rows of the palette for `filter`. A row matches when each word of the
-/// filter is in the description or in the ID, with no case.
+/// The rows of the palette for `filter`, in the order of the groups. A row
+/// matches when each word of the filter is in the description, in the slash
+/// name or in the ID, with no case.
 pub(crate) fn palette_rows(
     filter: &str,
     keymap: &Keymap,
     unavailable: impl Fn(&Action) -> Option<&'static str>,
 ) -> Vec<PaletteRow> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    action::actions()
+    let mut rows: Vec<PaletteRow> = action::actions()
         .iter()
         .filter(|a| a.command)
         .filter(|a| {
             let description = a.description.to_lowercase();
-            words
-                .iter()
-                .all(|word| description.contains(word) || a.id.contains(word))
+            let slash = a.slash.unwrap_or_default().to_lowercase();
+            words.iter().all(|word| {
+                description.contains(word) || slash.contains(word) || a.id.contains(word)
+            })
         })
         .map(|a| PaletteRow {
             action: a,
-            key: keymap.first_key(a.id).map(|key| key.hint_label()),
+            group: group_of(a.id),
+            key: keymap
+                .hint_key(a.home(), a.id, |_| false)
+                .map(|key| key.hint_label()),
             unavailable: unavailable(a),
         })
-        .collect()
+        .collect();
+    rows.sort_by_key(|row| group_index(row.action.id));
+    rows
 }
 
-/// The rows of the help: the actions of `context` that have a key, then the
-/// actions of the `global` context that have a key.
+/// The rows of the help, in the order of the groups. The groups that have
+/// an action of `context` come first. Inside a group, the actions of
+/// `context` come before the actions of the `global` context.
 pub(crate) fn help_rows(context: Context, keymap: &Keymap) -> Vec<HelpRow> {
     let contexts: &[Context] = if context == Context::Global {
         &[Context::Global]
@@ -208,11 +251,19 @@ pub(crate) fn help_rows(context: Context, keymap: &Keymap) -> Vec<HelpRow> {
             }
             rows.push(HelpRow {
                 context,
+                group: group_of(a.id),
                 id: a.id,
                 description: a.description,
                 keys,
             });
         }
     }
+    let has_first = |group: usize| {
+        rows.iter()
+            .any(|row| row.context == context && group_index(row.id) == group)
+    };
+    let mut order: Vec<usize> = (0..GROUPS.len()).collect();
+    order.sort_by_key(|group| !has_first(*group));
+    rows.sort_by_key(|row| order.iter().position(|group| *group == group_index(row.id)));
     rows
 }

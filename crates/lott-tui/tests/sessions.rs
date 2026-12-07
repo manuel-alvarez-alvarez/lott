@@ -213,8 +213,9 @@ fn session_list_renders_header_marks_titles_directories_and_times() {
     press(&mut state, "f2");
     state.take_commands();
     let screen = screen_sized_at(&state, 60, 12, now);
-    assert!(screen.contains("Sessions · this directory"), "{screen}");
-    assert!(screen.contains("! Port race"), "{screen}");
+    assert!(screen.contains("── Sessions "), "{screen}");
+    assert!(screen.contains(" this directory ──"), "{screen}");
+    assert!(screen.contains("!  Port race"), "{screen}");
     assert!(screen.contains("2m"), "{screen}");
     assert!(screen.contains("Loading"), "{screen}");
 
@@ -232,7 +233,7 @@ fn session_list_renders_header_marks_titles_directories_and_times() {
     }));
 
     let screen = screen_sized_at(&state, 60, 12, now);
-    assert!(screen.contains("Sessions · all directories"), "{screen}");
+    assert!(screen.contains(" all directories ──"), "{screen}");
     assert!(screen.contains("Lib fix"), "{screen}");
     assert!(screen.contains("~/src/lib"), "{screen}");
     assert!(screen.contains("3h"), "{screen}");
@@ -256,14 +257,13 @@ fn session_list_on_40_columns_truncates_title_and_keeps_mark_and_time() {
     let screen = screen_sized_at(&state, 40, 12, now);
     let lines: Vec<&str> = screen.lines().collect();
 
-    assert!(
-        lines[0].contains("Sessions known to lott · this directory"),
-        "{screen}"
-    );
+    assert!(lines[0].starts_with("── Sessions known to"), "{screen}");
+    assert!(lines[0].ends_with(" this directory ──"), "{screen}");
     let row = lines[1];
-    assert!(row.starts_with("○ a"), "{row:?}");
+    assert!(row.starts_with("▌○  a"), "{row:?}");
     assert!(row.contains("…"), "{row:?}");
-    assert!(row.ends_with("2m"), "{row:?}");
+    assert!(row.trim_end().ends_with("2m"), "{row:?}");
+    assert_eq!(row.chars().count(), 40, "{row:?}");
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn session_list_uses_ascii_marks_when_ui_ascii_is_on() {
 
     press(&mut state, "f2");
     let screen = screen_sized_at(&state, 60, 12, now);
-    assert!(screen.contains("* New session"), "{screen}");
+    assert!(screen.contains("*  New session"), "{screen}");
 }
 
 mod operations {

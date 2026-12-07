@@ -205,9 +205,10 @@ fn the_smallest_screen_keeps_the_composer_and_the_plan_stays_in_the_view() {
     state.update(Event::Run(action::action("plan.view").unwrap()));
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    let head = row_with(buffer, "Plan · 0/4 done").expect("the head row shows");
+    // The rows start in column 4, after the gutter. The head row is selected.
+    let head = row_with(buffer, "▌   Plan · 0/4 done").expect("the head row shows");
     for (offset, name) in ["a", "b", "c", "d"].iter().enumerate() {
         let row = head + 1 + u16::try_from(offset).unwrap();
-        assert_eq!(row_text(buffer, row), format!("□ {name}"));
+        assert_eq!(row_text(buffer, row), format!("    □ {name}"));
     }
 }

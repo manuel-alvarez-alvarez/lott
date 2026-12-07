@@ -326,18 +326,23 @@ fn the_queue_overlay_draws_its_rows_and_its_empty_message() {
     type_and_enter(&mut state, "/queue", base);
 
     let screen = render(&state, 50, 14, base);
-    for expected in [
-        "Queued 1: one",
-        "Queued 2: two",
-        "Queued 3: three",
-        "Queued 4: four",
-        "Queued 5: five",
+    for (place, text) in [
+        ("1", "one"),
+        ("2", "two"),
+        ("3", "three"),
+        ("4", "four"),
+        ("5", "five"),
     ] {
+        // The row has its place in the first column and its text after it.
         assert!(
-            screen.iter().any(|r| r.contains(expected)),
-            "missing {expected} in {screen:#?}"
+            screen.iter().any(|r| r
+                .trim_start_matches('▌')
+                .trim_start()
+                .starts_with(&format!("{place}  {text}"))),
+            "missing {place} {text} in {screen:#?}"
         );
     }
+    assert!(!screen.iter().any(|r| r.contains("Queued")), "{screen:#?}");
 }
 
 // Scenario: prompt-turn > Send-now hint > Send-now hint table

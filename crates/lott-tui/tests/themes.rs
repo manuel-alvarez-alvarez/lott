@@ -494,9 +494,12 @@ fn a_match_is_black_on_yellow_in_the_terminal_theme() {
     assert_eq!(current.fg, Color::Black);
 }
 
+/// The colour of the selection bar of the sheet: the role `accent`.
 fn border_colour(state: &State) -> Color {
     let terminal = draw(state);
-    terminal.backend().buffer()[(0, 0)].fg
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(buffer, "▌");
+    buffer[(x, y)].fg
 }
 
 // Scenario: themes > Theme picker > Live preview
@@ -504,17 +507,13 @@ fn border_colour(state: &State) -> Color {
 fn the_screen_shows_the_selected_theme_at_once() {
     let mut state = themed("terminal", Colors::TrueColor);
     send(&mut state, "/theme");
-    assert_eq!(
-        border_colour(&state),
-        Color::Cyan,
-        "border_focus of terminal"
-    );
+    assert_eq!(border_colour(&state), Color::Cyan, "accent of terminal");
     press(&mut state, "down");
     press(&mut state, "down");
     assert_eq!(
         border_colour(&state),
         Color::Rgb(0x00, 0x66, 0xb8),
-        "border_focus of light"
+        "accent of light"
     );
     let terminal = draw(&state);
     let buffer = terminal.backend().buffer();

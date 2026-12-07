@@ -498,7 +498,9 @@ fn the_history_search_overlay_shows_the_query_and_the_rows() {
         })
         .collect();
     let all = screen.join("\n");
-    assert!(all.contains("> port"), "{all}");
+    // The filter is in the composer row, after the user icon.
+    assert!(all.contains("port"), "{all}");
+    assert!(!all.contains("> port"), "{all}");
     assert!(all.contains("Fix the PORT race"), "{all}");
     assert!(!all.contains("add a test"), "{all}");
 }

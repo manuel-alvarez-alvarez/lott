@@ -172,8 +172,9 @@ fn model_picker_shows_values_in_order_with_check_and_selection_on_current() {
         .expect("Haiku row");
 
     assert!(opus_y < haiku_y, "Opus comes before Haiku");
-    assert!(rows[haiku_y].contains("✓ Haiku"), "{}", rows[haiku_y]);
-    assert!(has_modifier(&buffer, "✓ Haiku", Modifier::REVERSED));
+    assert!(rows[haiku_y].contains("✓  Haiku"), "{}", rows[haiku_y]);
+    assert!(rows[haiku_y].starts_with('▌'), "{}", rows[haiku_y]);
+    assert!(has_modifier(&buffer, "Haiku", Modifier::REVERSED));
 }
 
 // Scenario: session-config > Value pickers > Picker with groups
@@ -363,7 +364,10 @@ fn description_with_markdown_renders_on_one_line_with_bold() {
             "Model",
             Some("model"),
             "opus",
-            vec![val("opus", "Opus", Some("Uses **more**\ntokens"), None)],
+            vec![
+                val("opus", "Opus", None, None),
+                val("haiku", "Haiku", Some("Uses **more**\ntokens"), None),
+            ],
         )],
     );
 

@@ -1,520 +1,1049 @@
 use super::*;
+use lott_core::icons::Icon;
+use lott_core::model::NoteKind;
+
+/// One entry of a sheet: a heading or the row of a list.
+enum Entry {
+    Heading(String),
+    Row(GutterRow),
+}
+
+/// The heading row of a group: bold, with the role `accent`.
+fn heading_row(pal: &Palette, text: &str) -> GutterRow {
+    GutterRow {
+        text: vec![Span::styled(text.to_owned(), pal.text(Role::Accent).bold())],
+        ..GutterRow::default()
+    }
+}
+
+/// The first entry that shows, so that the selected entry shows. A heading
+/// above the selected entry shows with it.
+fn first_visible(entries: &[Entry], selected: usize, room: usize) -> usize {
+    let mut top = (selected + 1).saturating_sub(room);
+    if top > 0 && selected == top && matches!(entries.get(top - 1), Some(Entry::Heading(_))) {
+        top -= 1;
+    }
+    top
+}
+
+/// Draw `entries` from `top` on `area`, with the entry `selected` as the
+/// selected row. The cursor of the terminal goes to the selected row.
+/// Returns whether a row shows.
+fn paint_entries(
+    state: &State,
+    entries: &[Entry],
+    top: usize,
+    selected: Option<usize>,
+    area: Rect,
+    frame: &mut Frame,
+    pal: &Palette,
+) {
+    let room = usize::from(area.height);
+    for (line, entry) in entries.iter().skip(top).take(room).enumerate() {
+        let index = top + line;
+        let rect = Rect::new(
+            area.x,
+            area.y + u16::try_from(line).unwrap_or(0),
+            area.width,
+            1,
+        );
+        let row = match entry {
+            Entry::Heading(text) => heading_row(pal, text),
+            Entry::Row(row) => row.clone(),
+        };
+        let line = if Some(index) == selected && matches!(entry, Entry::Row(_)) {
+            selected_line(state, row, area.width)
+        } else {
+            gutter_line(state, row, area.width)
+        };
+        frame.render_widget(line, rect);
+        if Some(index) == selected {
+            frame.set_cursor_position(Position::new(rect.x, rect.y));
+        }
+    }
+}
+
+/// Draw a list whose entries are all rows or have headings. The entry
+/// `selected` is the selected row. Returns whether a row shows.
+fn draw_entries(
+    state: &State,
+    entries: Vec<Entry>,
+    selected: usize,
+    area: Rect,
+    frame: &mut Frame,
+) -> bool {
+    let pal = Palette::of(state);
+    if area.width == 0 || area.height == 0 {
+        return false;
+    }
+    let headings: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches!(entry, Entry::Heading(_)))
+        .map(|(index, _)| index)
+        .collect();
+    let rows = entries.len() - headings.len();
+    let top = first_visible(&entries, selected, usize::from(area.height));
+    crate::hits::set_list(crate::hits::ListHit {
+        area,
+        top,
+        selected: selected
+            - headings
+                .iter()
+                .filter(|heading| **heading < selected)
+                .count(),
+        len: rows,
+        headings,
+    });
+    paint_entries(state, &entries, top, Some(selected), area, frame, &pal);
+    rows > 0
+}
+
+/// The rows of `parts` in aligned columns, as the entries of a list.
+fn column_entries(state: &State, parts: &[Vec<String>], width: u16) -> Vec<Entry> {
+    list_columns(state, parts, width)
+        .into_iter()
+        .map(Entry::Row)
+        .collect()
+}
+
+/// The rows of `parts` in aligned columns, with a tail after the last
+/// column of the text of each row. A text that is too wide ends with `…`
+/// before the fact of the row.
+fn column_entries_with_tail(
+    state: &State,
+    parts: &[Vec<String>],
+    tails: Vec<Vec<Span<'static>>>,
+    width: u16,
+) -> Vec<Entry> {
+    let last = parts
+        .iter()
+        .map(Vec::len)
+        .max()
+        .map_or(0, |cells| cells.saturating_sub(2));
+    let widest = parts
+        .iter()
+        .filter_map(|row| row.get(last))
+        .map(|cell| display_width(cell))
+        .max()
+        .unwrap_or(0);
+    list_columns(state, parts, width)
+        .into_iter()
+        .zip(parts)
+        .zip(tails)
+        .map(|((mut row, cells), tail)| {
+            if !tail.is_empty() {
+                let cell = cells.get(last).map_or(0, |cell| display_width(cell));
+                let pad = widest.saturating_sub(cell) + FACT_GAP;
+                row.text.push(Span::raw(" ".repeat(pad)));
+                row.text.extend(tail);
+            }
+            Entry::Row(row)
+        })
+        .collect()
+}
+
+/// The text of `text` as plain text, with no Markdown mark.
+fn plain_markdown(state: &State, text: &str) -> String {
+    parse_inline_markdown(text, display_options(state))
+        .into_iter()
+        .map(|span| span.text)
+        .collect()
+}
+
+/// Give the first column of `row` the inline Markdown style of
+/// `description`, when the whole description shows.
+fn style_description(state: &State, row: &mut GutterRow, description: &str) {
+    let pal = Palette::of(state);
+    let plain = plain_markdown(state, description);
+    let Some(Span { content, .. }) = row.text.first().cloned() else {
+        return;
+    };
+    let Some(rest) = content.strip_prefix(plain.as_str()) else {
+        return;
+    };
+    let mut spans = inline_markdown_spans(&pal, description, display_options(state));
+    spans.push(Span::raw(rest.to_owned()));
+    row.text = spans;
+}
+
+/// A row with only text, from column 4.
+fn text_row(spans: Vec<Span<'static>>) -> Entry {
+    Entry::Row(GutterRow {
+        text: spans,
+        ..GutterRow::default()
+    })
+}
+
+/// The fact of a list: its count, or `<shown> of <total>` for a filtered list.
+fn count_fact(shown: usize, total: usize) -> String {
+    if shown == total {
+        total.to_string()
+    } else {
+        format!("{shown} of {total}")
+    }
+}
+
+/// What the title rule of `overlay` shows: its title and its fact.
+fn title_and_fact(state: &State, overlay: Overlay) -> (String, Option<String>) {
+    let count = |shown: usize| Some(shown.to_string());
+    match overlay {
+        Overlay::Palette => {
+            let total = lott_core::action::actions()
+                .iter()
+                .filter(|action| action.command)
+                .count();
+            let shown = state.palette().map_or(total, |palette| palette.rows.len());
+            ("Commands".to_owned(), Some(count_fact(shown, total)))
+        }
+        Overlay::Help => {
+            let id = "app.help";
+            let home = lott_core::action::action(id).map_or(Context::Global, |a| a.home());
+            let key = state
+                .keymap()
+                .hint_key(home, id, |_| false)
+                .map(|key| key.hint_label())
+                .filter(|key| key != "?");
+            let fact = match key {
+                Some(key) => format!("{key} or ?"),
+                None => "?".to_owned(),
+            };
+            ("Keys".to_owned(), Some(fact))
+        }
+        Overlay::SessionList => match state.session_list() {
+            Some(list) => {
+                let title = if list.header.starts_with("Sessions known to lott") {
+                    "Sessions known to lott"
+                } else {
+                    "Sessions"
+                };
+                (title.to_owned(), Some(list.scope.label().to_owned()))
+            }
+            None => ("Sessions".to_owned(), None),
+        },
+        Overlay::SubagentList => (
+            "Subagents".to_owned(),
+            state
+                .subagent_list()
+                .and_then(|list| count(list.rows.len())),
+        ),
+        Overlay::ThemePicker => (
+            "Theme".to_owned(),
+            state
+                .theme_picker()
+                .and_then(|picker| count(picker.names.len())),
+        ),
+        Overlay::AgentPicker => (
+            "Agents".to_owned(),
+            state
+                .agent_picker()
+                .and_then(|picker| count(picker.rows.len())),
+        ),
+        Overlay::ConfigList => (
+            "Options".to_owned(),
+            state.config_list().and_then(|list| count(list.rows.len())),
+        ),
+        Overlay::ValuePicker => match state.value_picker() {
+            Some(picker) => {
+                let values = picker
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row, ValuePickerRow::Value { .. }))
+                    .count();
+                (picker.title, Some(values.to_string()))
+            }
+            None => ("Options".to_owned(), None),
+        },
+        Overlay::Queue => (
+            "Queue".to_owned(),
+            state.queue_view().and_then(|queue| count(queue.rows.len())),
+        ),
+        Overlay::HistorySearch => (
+            "History".to_owned(),
+            state
+                .history_search()
+                .and_then(|search| count(search.rows().len())),
+        ),
+        Overlay::ProtocolLog => (
+            "Protocol log".to_owned(),
+            Some(state.protocol_log().section().title().to_owned()),
+        ),
+        Overlay::Status => ("Status".to_owned(), None),
+        Overlay::PlanView => ("Plan".to_owned(), None),
+        Overlay::Review => {
+            let title = lott_core::review::TITLE.to_owned();
+            let files = state.review_view(80, 24).header;
+            let fact = files
+                .rsplit_once(" (")
+                .map(|(_, fact)| fact.trim_end_matches(')').to_owned());
+            (title, fact)
+        }
+        Overlay::Login => (format!("Log in to {}", state.agent_name()), None),
+        Overlay::TranscriptViewer => ("Transcript".to_owned(), None),
+    }
+}
+
+/// The text of the filter of the sheet that is open, if it has a filter.
+fn sheet_filter(state: &State, overlay: Overlay) -> Option<String> {
+    match overlay {
+        Overlay::Palette => state.palette().map(|view| view.filter),
+        Overlay::SessionList => state.session_list().map(|view| view.filter),
+        Overlay::SubagentList => state.subagent_list().map(|view| view.filter),
+        Overlay::AgentPicker => state.agent_picker().map(|view| view.filter),
+        Overlay::ConfigList => state.config_list().map(|view| view.filter),
+        Overlay::ValuePicker => state.value_picker().map(|view| view.filter),
+        Overlay::Queue => state.queue_view().map(|view| view.filter),
+        Overlay::HistorySearch => state.history_search().map(|view| view.query),
+        Overlay::Login => state
+            .login_view()
+            .filter(|view| view.waiting.is_none() && view.has_methods)
+            .map(|view| view.filter),
+        _ => None,
+    }
+}
+
+/// Draw the open overlay as a sheet: the title rule on the first row, and
+/// the body under it.
+pub(super) fn draw_overlay(
+    state: &State,
+    overlay: Overlay,
+    regions: Regions,
+    wall: SystemTime,
+    frame: &mut Frame,
+) {
+    let mut area = regions.overlay();
+    let full = matches!(
+        overlay,
+        Overlay::Status | Overlay::ProtocolLog | Overlay::PlanView | Overlay::Review
+    );
+    if full && !regions.is_smallest() {
+        // A full sheet covers the composer too. The footer stays.
+        area = area.union(regions.composer);
+    }
+    frame.render_widget(Clear, area);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if overlay == Overlay::TranscriptViewer {
+        crate::transcript::draw_viewer(state, area, frame);
+        return;
+    }
+    let (title, fact) = title_and_fact(state, overlay);
+    frame.render_widget(
+        title_rule(state, &title, fact.as_deref(), area.width),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    let mut body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let filter = sheet_filter(state, overlay);
+    // On the smallest screen the composer is covered: the filter takes the
+    // last row of the sheet.
+    let filter_rect = filter.as_ref().map(|_| {
+        if regions.is_smallest() {
+            body.height = body.height.saturating_sub(1);
+            Rect::new(area.x, area.bottom() - 1, area.width, 1)
+        } else {
+            // The composer row has the gutter: the icon is in column 1.
+            let text = composer_text_area(state, regions.composer);
+            Rect::new(regions.composer.x, text.y, regions.composer.width, 1)
+        }
+    });
+    if body.height == 0 {
+        return;
+    }
+    let has_rows = if let Some(search) = state.history_search() {
+        draw_history_search(state, &search, body, frame)
+    } else {
+        match overlay {
+            Overlay::ProtocolLog => draw_protocol_log(state, body, frame),
+            Overlay::PlanView => draw_plan_view(state, body, frame),
+            Overlay::Review => draw_review(state, body, frame),
+            Overlay::SessionList => draw_session_list(state, body, wall, frame),
+            Overlay::SubagentList => draw_subagent_list(state, body, frame),
+            Overlay::Status => draw_status(state, body, frame),
+            Overlay::Palette => state
+                .palette()
+                .is_some_and(|palette| draw_palette(state, &palette, body, frame)),
+            Overlay::Help => state
+                .help()
+                .is_some_and(|help| draw_help(state, &help, body, frame)),
+            Overlay::AgentPicker => state
+                .agent_picker()
+                .is_some_and(|picker| draw_agent_picker(state, &picker, body, frame)),
+            Overlay::ConfigList => state
+                .config_list()
+                .is_some_and(|list| draw_config_list(state, &list, body, frame)),
+            Overlay::ThemePicker => state
+                .theme_picker()
+                .is_some_and(|picker| draw_theme_picker(state, &picker, body, frame)),
+            Overlay::ValuePicker => state
+                .value_picker()
+                .is_some_and(|picker| draw_value_picker(state, &picker, body, frame)),
+            Overlay::Queue => state
+                .queue_view()
+                .is_some_and(|queue| draw_queue(state, &queue, body, frame)),
+            Overlay::Login => state
+                .login_view()
+                .is_some_and(|login| draw_login(state, &login, body, frame)),
+            Overlay::TranscriptViewer | Overlay::HistorySearch => true,
+        }
+    };
+    if let (Some(filter), Some(rect)) = (filter, filter_rect) {
+        draw_filter(state, &filter, rect, has_rows, frame);
+    }
+}
+
+/// Draw the filter text on `rect`, after the user icon. With no text, the
+/// row keeps the draft that the composer drew, dim. With no row that
+/// matches, the cursor of the terminal is at the end of the text.
+fn draw_filter(state: &State, filter: &str, rect: Rect, has_rows: bool, frame: &mut Frame) {
+    let pal = Palette::of(state);
+    if rect.width == 0 {
+        return;
+    }
+    let end = if filter.is_empty() {
+        frame.buffer_mut().set_style(rect, pal.dim());
+        0
+    } else {
+        let icon = Icon::User.glyph(state.icon_form());
+        let row = GutterRow {
+            icon: Some(Span::styled(icon, pal.text(Role::Accent))),
+            text: vec![Span::raw(filter.to_owned())],
+            ..GutterRow::default()
+        };
+        frame.render_widget(Clear, rect);
+        frame.render_widget(gutter_line(state, row, rect.width), rect);
+        display_width(filter)
+    };
+    if !has_rows {
+        let x = usize::from(TEXT_COLUMN) + end;
+        let x = u16::try_from(x).unwrap_or(u16::MAX);
+        frame.set_cursor_position(Position::new(
+            rect.x + x.min(rect.width.saturating_sub(2)),
+            rect.y,
+        ));
+    }
+}
 
 /// Draw the theme picker: one row for each theme. The selected row shows the
 /// theme on the whole screen, so the rows stay plain.
-pub(super) fn draw_theme_picker(
+fn draw_theme_picker(
     state: &State,
     picker: &lott_core::look_ops::ThemePickerView,
     area: Rect,
     frame: &mut Frame,
-) {
-    let pal = Palette::of(state);
-    let lines: Vec<Line<'static>> = picker
-        .names
-        .iter()
-        .map(|name| Line::from(name.clone()))
-        .collect();
-    draw_rows(&pal, lines, picker.selected, area, frame);
+) -> bool {
+    let parts: Vec<Vec<String>> = picker.names.iter().map(|name| vec![name.clone()]).collect();
+    let entries = column_entries(state, &parts, area.width);
+    draw_entries(state, entries, picker.selected, area, frame)
 }
 
-/// Draw the subagent list: the title row, then one row for each child.
-pub(super) fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) {
-    let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
+/// Draw the subagent list: one row for each child.
+fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) -> bool {
     let Some(list) = state.subagent_list() else {
-        return;
+        return false;
     };
-    let width = usize::from(area.width);
-    let title = if list.filter.is_empty() {
-        "Subagents".to_owned()
-    } else {
-        format!("Subagents: {}", list.filter)
-    };
-    frame.render_widget(
-        Line::from(title).style(pal.text(Role::Accent)),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-    if area.height < 2 {
-        return;
-    }
     let ascii = state.settings().ui.ascii;
-    let options = display_options(state);
-    let lines: Vec<Line<'static>> = list
+    let pal = Palette::of(state);
+    let parts: Vec<Vec<String>> = list
         .rows
         .iter()
-        .map(|row| Line::from(truncate_to_width_ellipsis(&row.text(ascii), width, options)))
+        .map(|row| {
+            let title = format!(
+                "{}{}",
+                " ".repeat(2 * row.depth.saturating_sub(1)),
+                row.title
+            );
+            let status = if row.stopping { "stopping" } else { "" };
+            vec![title, status.to_owned()]
+        })
         .collect();
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-    draw_rows(&pal, lines, list.selected, body, frame);
+    let tails: Vec<Vec<Span<'static>>> = list
+        .rows
+        .iter()
+        .map(|row| {
+            row.description
+                .iter()
+                .map(|description| Span::styled(description.clone(), pal.dim()))
+                .collect()
+        })
+        .collect();
+    let mut entries = column_entries_with_tail(state, &parts, tails, area.width);
+    for (entry, row) in entries.iter_mut().zip(&list.rows) {
+        if let Entry::Row(gutter) = entry {
+            gutter.icon = Some(Span::raw(row.mark.symbol(ascii)));
+        }
+    }
+    draw_entries(state, entries, list.selected, area, frame)
 }
 
-/// Draw the query and the rows of the history search.
-pub(super) fn draw_history_search(
+/// Draw the rows of the history search.
+fn draw_history_search(
     state: &State,
     search: &HistorySearchView,
     area: Rect,
     frame: &mut Frame,
-) {
+) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let mut lines = vec![Line::from(truncate_to_width(
-        &format!("> {}", search.query),
-        width,
-    ))];
-    if let Some(message) = search.empty_message(state.has_prompt_history()) {
-        lines.push(Line::from(message).style(pal.dim()));
-    }
-    let room = usize::from(area.height).saturating_sub(lines.len());
     let rows = search.rows();
-    let top = (search.selected + 1).saturating_sub(room);
-    let first_row = lines.len();
-    lines.extend(
-        rows.iter()
-            .enumerate()
-            .skip(top)
-            .take(room)
-            .map(|(index, row)| {
-                let line = Line::from(truncate_to_width_ellipsis(row, width, options));
-                let line = if index == search.selected {
-                    line.style(pal.selected())
-                } else {
-                    line
-                };
-                mark_row(&pal, line, index == search.selected)
-            }),
-    );
-    frame.render_widget(Text::from(lines), area);
-    if rows.is_empty() {
-        set_filter_cursor(frame, area, &search.query);
-    } else if search.selected >= top && search.selected - top < room {
-        let y = area.y + u16::try_from(first_row + search.selected - top).unwrap_or(0);
-        frame.set_cursor_position(Position::new(area.x, y));
+    let mut area = area;
+    if let Some(message) = search.empty_message(state.has_prompt_history()) {
+        frame.render_widget(
+            gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::styled(message, pal.dim())],
+                    ..GutterRow::default()
+                },
+                area.width,
+            ),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        area = Rect::new(
+            area.x,
+            area.y + 1,
+            area.width,
+            area.height.saturating_sub(1),
+        );
     }
+    let parts: Vec<Vec<String>> = rows.iter().map(|row| vec![(*row).to_owned()]).collect();
+    let entries = column_entries(state, &parts, area.width);
+    draw_entries(state, entries, search.selected, area, frame)
 }
 
-/// Draw the filter and the rows of the command palette.
-pub(super) fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Frame) {
+/// Draw the rows of the command palette, under the headings of the groups.
+fn draw_palette(state: &State, palette: &PaletteView, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height < 2 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let query = truncate_to_width(&format!("> {}", palette.filter), width);
-    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
-    let lines = palette
+    let parts: Vec<Vec<String>> = palette
         .rows
         .iter()
         .map(|row| {
-            let tail = match (row.unavailable, &row.key) {
-                (Some(reason), _) => format!("  {reason}"),
-                (None, Some(key)) => format!("  {key}"),
-                (None, None) => String::new(),
-            };
-            let text = format!("{}  {}{tail}", row.action.description, row.action.id);
-            let line = Line::from(truncate_to_width_ellipsis(&text, width, options));
-            if row.unavailable.is_some() {
-                line.style(pal.dim())
-            } else {
-                line
-            }
+            // The reason of an action that is not available takes the place
+            // of its key after the columns are set.
+            let fact = row.key.clone().unwrap_or_default();
+            vec![
+                plain_markdown(state, row.action.description),
+                row.action.slash.unwrap_or_default().to_owned(),
+                fact,
+            ]
         })
         .collect();
-    let rows = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-    if palette.rows.is_empty() {
-        // No row has the focus: the cursor is at the end of the filter text.
-        set_filter_cursor(frame, area, &palette.filter);
+    let rows = list_columns(state, &parts, area.width);
+    let mut entries = Vec::new();
+    let mut selected = 0;
+    let mut group = "";
+    for (index, (mut gutter, row)) in rows.into_iter().zip(&palette.rows).enumerate() {
+        if row.group != group {
+            group = row.group;
+            entries.push(Entry::Heading(group.to_owned()));
+        }
+        if index == palette.selected {
+            selected = entries.len();
+        }
+        style_description(state, &mut gutter, row.action.description);
+        if let Some(reason) = row.unavailable {
+            gutter.text = gutter
+                .text
+                .into_iter()
+                .map(|span| Span::styled(span.content, pal.dim()))
+                .collect();
+            gutter.fact = Some(Span::styled(reason, pal.dim()));
+        }
+        entries.push(Entry::Row(gutter));
     }
-    draw_rows(&pal, lines, palette.selected, rows, frame);
+    draw_entries(state, entries, selected, area, frame)
 }
 
-/// Draw the keys and the description of each row of the help.
-pub(super) fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) {
+/// The width of the help in two columns.
+const HELP_TWO_COLUMNS: u16 = 80;
+
+/// Draw the keys and the description of each row of the help, under the
+/// headings of the groups. From 80 columns, the groups show in two columns.
+fn draw_help(state: &State, help: &HelpView, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
     if area.width == 0 || area.height == 0 {
-        return;
+        return false;
     }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let lines = help
-        .rows
-        .iter()
-        .map(|row| {
-            let text = format!("{}  {}", row.keys.join(", "), row.description);
-            Line::from(truncate_to_width_ellipsis(&text, width, options))
-        })
-        .collect();
-    let Some(hint) = help.hint.filter(|_| area.height > 1) else {
-        draw_rows(&pal, lines, help.selected, area, frame);
-        return;
+    let mut body = area;
+    if let Some(hint) = help.hint.filter(|_| area.height > 2) {
+        let width = usize::from(area.width).saturating_sub(usize::from(TEXT_COLUMN) + 1);
+        let line = gutter_line(
+            state,
+            GutterRow {
+                text: vec![Span::styled(
+                    truncate_to_width_ellipsis(hint, width, display_options(state)),
+                    pal.dim(),
+                )],
+                ..GutterRow::default()
+            },
+            area.width,
+        );
+        frame.render_widget(line, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+        body.height -= 1;
+    }
+    let two = area.width >= HELP_TWO_COLUMNS;
+    // The groups, each with the index of its first and its last row.
+    let mut groups: Vec<(&'static str, std::ops::Range<usize>)> = Vec::new();
+    for (index, row) in help.rows.iter().enumerate() {
+        match groups.last_mut() {
+            Some((name, range)) if *name == row.group => range.end = index + 1,
+            _ => groups.push((row.group, index..index + 1)),
+        }
+    }
+    // The first group of the second column: the groups split by rows.
+    let split = if two {
+        let total: usize = groups.iter().map(|(_, range)| range.len() + 1).sum();
+        let mut sum = 0;
+        groups
+            .iter()
+            .position(|(_, range)| {
+                let next = sum + range.len() + 1;
+                let over = next * 2 > total && sum > 0;
+                sum = next;
+                over
+            })
+            .unwrap_or(groups.len())
+    } else {
+        groups.len()
     };
-    let rows = Rect::new(area.x, area.y, area.width, area.height - 1);
-    draw_rows(&pal, lines, help.selected, rows, frame);
-    let line = Line::from(truncate_to_width_ellipsis(hint, width, options)).style(pal.dim());
-    frame.render_widget(
-        line,
-        Rect::new(area.x, area.y + area.height - 1, area.width, 1),
-    );
+    let column_width = if two { area.width / 2 } else { area.width };
+    let mut columns: Vec<(Vec<Entry>, Option<usize>)> = Vec::new();
+    for part in [&groups[..split], &groups[split..]] {
+        if part.is_empty() && !columns.is_empty() {
+            continue;
+        }
+        let mut entries = Vec::new();
+        let mut selected = None;
+        for (name, range) in part {
+            entries.push(Entry::Heading((*name).to_owned()));
+            let parts: Vec<Vec<String>> = help.rows[range.clone()]
+                .iter()
+                .map(|row| vec![row.keys.join(", "), row.description.to_owned()])
+                .collect();
+            let widest = parts
+                .iter()
+                .map(|row| display_width(&row[0]))
+                .max()
+                .unwrap_or(0);
+            // The keys of an action can be many: a third of the column at most.
+            let keys_width = widest.min(usize::from(column_width) / 3);
+            for (offset, row) in parts.iter().enumerate() {
+                if range.start + offset == help.selected {
+                    selected = Some(entries.len());
+                }
+                let cut = truncate_to_width_ellipsis(&row[0], keys_width, display_options(state));
+                let key = format!("{cut:keys_width$}");
+                entries.push(text_row(vec![
+                    Span::styled(key, pal.text(Role::Accent)),
+                    Span::raw("  "),
+                    Span::raw(row[1].clone()),
+                ]));
+            }
+        }
+        columns.push((entries, selected));
+    }
+    let room = usize::from(body.height);
+    let top = columns
+        .iter()
+        .filter_map(|(entries, selected)| {
+            selected.map(|selected| first_visible(entries, selected, room))
+        })
+        .max()
+        .unwrap_or(0);
+    // The wheel and the click find the list. In two columns, a click on a
+    // row has no row to select, so the list has no row for a click.
+    let (headings, len) = match columns.as_slice() {
+        [(entries, _)] => (
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| matches!(entry, Entry::Heading(_)))
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>(),
+            help.rows.len(),
+        ),
+        _ => (Vec::new(), 0),
+    };
+    crate::hits::set_list(crate::hits::ListHit {
+        area: body,
+        top,
+        selected: help.selected,
+        len,
+        headings,
+    });
+    for (index, (entries, selected)) in columns.iter().enumerate() {
+        let x = body.x + u16::try_from(index).unwrap_or(0) * column_width;
+        let width = if index + 1 == columns.len() && two {
+            body.right().saturating_sub(x)
+        } else {
+            column_width
+        };
+        let rect = Rect::new(x, body.y, width, body.height);
+        paint_entries(state, entries, top, *selected, rect, frame, &pal);
+    }
+    !help.rows.is_empty()
 }
 
-/// Draw the filter, status, rows and configuration notes of the agent picker.
-pub(super) fn draw_agent_picker(
+/// Draw the status, the rows and the notes of the agent picker.
+fn draw_agent_picker(
     state: &State,
     picker: &AgentPickerView,
     area: Rect,
     frame: &mut Frame,
-) {
+) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
     let options = display_options(state);
+    let width = usize::from(area.width);
+    let text_room = width.saturating_sub(usize::from(TEXT_COLUMN) + 1);
     let mut y = area.y;
-    let bottom = area.y + area.height;
-
-    let query = truncate_to_width(&format!("> {}", picker.filter), width);
-    frame.render_widget(Line::from(query), Rect::new(area.x, y, area.width, 1));
-    y += 1;
+    let bottom = area.bottom();
+    let dim_row = |text: &str| {
+        gutter_line(
+            state,
+            GutterRow {
+                text: vec![Span::styled(
+                    truncate_to_width_ellipsis(text, text_room, options),
+                    pal.dim(),
+                )],
+                ..GutterRow::default()
+            },
+            area.width,
+        )
+    };
 
     if y < bottom
         && let Some(status) = picker.status.line()
     {
-        let text = truncate_to_width_ellipsis(&status, width, options);
-        frame.render_widget(
-            Line::from(text).style(pal.dim()),
-            Rect::new(area.x, y, area.width, 1),
-        );
+        frame.render_widget(dim_row(&status), Rect::new(area.x, y, area.width, 1));
         y += 1;
     }
 
-    // Reserve rows at the bottom for configuration notes when there is room
-    // beyond at least one body row.
+    // The notes take rows at the bottom when there is room beyond at least
+    // one body row.
+    let note_rows: Vec<Line<'static>> = state
+        .notes()
+        .iter()
+        .flat_map(|note| {
+            let kind = match note.level {
+                lott_core::NoteLevel::Warning => NoteKind::Warning,
+            };
+            note_lines(state, kind, &note.text, area.width)
+        })
+        .collect();
     let available = bottom.saturating_sub(y);
-    let notes_count = if available > 1 && !state.notes().is_empty() {
-        u16::try_from(state.notes().len())
+    let notes_count = if available > 1 {
+        u16::try_from(note_rows.len())
             .unwrap_or(u16::MAX)
             .min(available - 1)
     } else {
         0
     };
     let body_height = available.saturating_sub(notes_count);
-
+    let mut has_rows = false;
     if body_height > 0 {
-        let body_area = Rect::new(area.x, y, area.width, body_height);
+        let body = Rect::new(area.x, y, area.width, body_height);
         if let Some(message) = picker.empty_message() {
             frame.render_widget(
                 Paragraph::new(Line::from(message).style(pal.dim())).wrap(Wrap { trim: false }),
-                body_area,
+                Rect::new(
+                    body.x + TEXT_COLUMN.min(body.width),
+                    body.y,
+                    body.width.saturating_sub(TEXT_COLUMN + 1),
+                    body.height,
+                ),
             );
         } else {
-            let lines = picker
-                .rows
-                .iter()
-                .map(|row| {
-                    let text = match &row.kind {
-                        AgentRowKind::Named { command } => {
-                            format!("{}  {}  {}", row.name, command, row.readiness)
-                        }
-                        AgentRowKind::Registry {
-                            version,
-                            description,
-                        } => {
-                            let base = format!("{}  {}  {}", row.name, version, row.readiness);
-                            match description {
-                                Some(desc) if !desc.is_empty() => format!("{base}  {desc}"),
-                                _ => base,
-                            }
-                        }
-                    };
-                    Line::from(truncate_to_width_ellipsis(&text, width, options))
-                })
-                .collect();
-            draw_rows(&pal, lines, picker.selected, body_area, frame);
+            let mut parts: Vec<Vec<String>> = Vec::new();
+            let mut tails: Vec<Vec<Span<'static>>> = Vec::new();
+            for row in &picker.rows {
+                match &row.kind {
+                    AgentRowKind::Named { command } => {
+                        parts.push(vec![
+                            row.name.clone(),
+                            command.to_string(),
+                            row.readiness.to_string(),
+                        ]);
+                        tails.push(Vec::new());
+                    }
+                    AgentRowKind::Registry {
+                        version,
+                        description,
+                    } => {
+                        parts.push(vec![
+                            row.name.clone(),
+                            version.to_string(),
+                            row.readiness.to_string(),
+                        ]);
+                        let tail = description
+                            .as_deref()
+                            .filter(|description| !description.is_empty())
+                            .map(|description| {
+                                vec![Span::styled(description.to_owned(), pal.dim())]
+                            })
+                            .unwrap_or_default();
+                        tails.push(tail);
+                    }
+                }
+            }
+            let entries = column_entries_with_tail(state, &parts, tails, area.width);
+            has_rows = draw_entries(state, entries, picker.selected, body, frame);
         }
     }
-
-    if notes_count > 0 {
-        let notes_y = y + body_height;
-        let lines: Vec<Line> = state
-            .notes()
-            .iter()
-            .take(usize::from(notes_count))
-            .map(|n| {
-                let text =
-                    truncate_to_width_ellipsis(&format!("Warning: {}", n.text), width, options);
-                Line::from(text).style(pal.text(Role::Warning))
-            })
-            .collect();
-        frame.render_widget(
-            Text::from(lines),
-            Rect::new(area.x, notes_y, area.width, notes_count),
-        );
+    for (index, line) in note_rows
+        .into_iter()
+        .take(usize::from(notes_count))
+        .enumerate()
+    {
+        let row_y = y + body_height + u16::try_from(index).unwrap_or(0);
+        frame.render_widget(line, Rect::new(area.x, row_y, area.width, 1));
     }
+    has_rows
 }
 
-/// Draw the filter and rows of the `session.config` overlay.
-pub(super) fn draw_config_list(
-    state: &State,
-    list: &ConfigListView,
-    area: Rect,
-    frame: &mut Frame,
-) {
+/// Draw the rows of the `session.config` overlay.
+fn draw_config_list(state: &State, list: &ConfigListView, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let query = truncate_to_width(&format!("> {}", list.filter), width);
-    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
-    if area.height < 2 {
-        return;
-    }
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if let Some(message) = list.empty_message() {
         frame.render_widget(
             Paragraph::new(Line::from(message).style(pal.dim())).wrap(Wrap { trim: false }),
-            body,
+            Rect::new(
+                area.x + TEXT_COLUMN.min(area.width),
+                area.y,
+                area.width.saturating_sub(TEXT_COLUMN + 1),
+                area.height,
+            ),
         );
-        return;
+        return false;
     }
-    let lines = list
+    let options = display_options(state);
+    let parts: Vec<Vec<String>> = list
+        .rows
+        .iter()
+        .map(|row| vec![row.name.clone(), row.value_name.clone(), String::new()])
+        .collect();
+    let tails: Vec<Vec<Span<'static>>> = list
         .rows
         .iter()
         .map(|row| {
-            let mut spans = vec![
-                Span::raw(row.name.clone()),
-                Span::raw("  "),
-                if row.pending {
-                    Span::styled(row.value_name.clone(), pal.dim())
-                } else {
-                    Span::raw(row.value_name.clone())
-                },
-            ];
-            if let Some(desc) = &row.description {
-                let md = inline_markdown_spans(&pal, desc, options);
-                if !md.is_empty() {
-                    spans.push(Span::raw("  "));
-                    spans.extend(md);
-                }
-            }
-            Line::from(truncate_spans_ellipsis(spans, width, options))
+            row.description
+                .as_deref()
+                .map(|desc| inline_markdown_spans(&pal, desc, options))
+                .unwrap_or_default()
         })
         .collect();
-    draw_rows(&pal, lines, list.selected, body, frame);
+    let mut entries = column_entries_with_tail(state, &parts, tails, area.width);
+    // A value that waits for the agent is dim.
+    for (entry, row) in entries.iter_mut().zip(&list.rows) {
+        if let Entry::Row(gutter) = entry
+            && row.pending
+            && let Some(first) = gutter.text.first_mut()
+            && let Some(at) = first.content.len().checked_sub(row.value_name.len())
+            && first.content.ends_with(&row.value_name)
+        {
+            let value = first.content[at..].to_owned();
+            first.content = first.content[..at].to_owned().into();
+            gutter.text.insert(1, Span::styled(value, pal.dim()));
+        }
+    }
+    draw_entries(state, entries, list.selected, area, frame)
 }
 
-/// Draw the filter, group headings and value rows of a value picker.
-pub(super) fn draw_value_picker(
+/// Draw the group headings and the value rows of a value picker.
+fn draw_value_picker(
     state: &State,
     picker: &ValuePickerView,
     area: Rect,
     frame: &mut Frame,
-) {
+) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let query = truncate_to_width(&format!("> {}", picker.filter), width);
-    frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
-    if area.height < 2 {
-        return;
-    }
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if picker.rows.is_empty() {
-        frame.render_widget(Line::from("No match").style(pal.dim()), body);
-        // No row has the focus: the cursor is at the end of the filter text.
-        set_filter_cursor(frame, area, &picker.filter);
-        return;
-    }
-    let check = if options.ascii { "+ " } else { "✓ " };
-    let lines: Vec<Line<'static>> = picker
-        .rows
-        .iter()
-        .map(|row| match row {
-            ValuePickerRow::Heading(heading) => {
-                Line::from(truncate_to_width_ellipsis(heading, width, options))
-                    .style(pal.text(Role::Accent))
-            }
-            ValuePickerRow::Value {
-                name,
-                thought_level,
-                description,
-                is_current,
-                is_selected,
-                ..
-            } => {
-                let mut spans = Vec::new();
-                if *is_current {
-                    spans.push(Span::raw(check));
-                } else {
-                    spans.push(Span::raw("  "));
-                }
-                if let Some(level) = thought_level {
-                    spans.push(Span::raw(ascii_form(
-                        &format!("{name} · {level}"),
-                        state.settings().ui.ascii,
-                    )));
-                } else {
-                    spans.push(Span::raw(name.clone()));
-                }
-                if let Some(desc) = description {
-                    let md = inline_markdown_spans(&pal, desc, options);
-                    if !md.is_empty() {
-                        spans.push(Span::raw("  "));
-                        spans.extend(md);
-                    }
-                }
-                let line = Line::from(truncate_spans_ellipsis(spans, width, options));
-                let line = if *is_selected {
-                    line.style(pal.selected())
-                } else {
-                    line
-                };
-                mark_row(&pal, line, *is_selected)
-            }
-        })
-        .collect();
-    let room = usize::from(body.height);
-    let selected_row = picker.selected_row.unwrap_or(0);
-    let mut top = (selected_row + 1).saturating_sub(room);
-    if top > 0
-        && selected_row == top
-        && matches!(picker.rows.get(top - 1), Some(ValuePickerRow::Heading(_)))
-    {
-        top -= 1;
-    }
-    let shown: Vec<Line> = lines.into_iter().skip(top).take(room).collect();
-    frame.render_widget(Text::from(shown), body);
-    if let Some(row) = picker
-        .selected_row
-        .filter(|row| *row >= top && row - top < room)
-    {
-        let y = body.y + u16::try_from(row - top).unwrap_or(0);
-        frame.set_cursor_position(Position::new(body.x, y));
-    }
-}
-
-/// Put the cursor of the terminal after the filter text on the first row of
-/// `area`, which shows `> <filter>`.
-pub(super) fn set_filter_cursor(frame: &mut Frame, area: Rect, filter: &str) {
-    let end = u16::try_from(display_width(&format!("> {filter}"))).unwrap_or(u16::MAX);
-    frame.set_cursor_position(Position::new(
-        area.x + end.min(area.width.saturating_sub(1)),
-        area.y,
-    ));
-}
-
-/// Draw the filter and the rows of the queue overlay.
-pub(super) fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) {
-    let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    if queue.empty {
-        let text = truncate_to_width("The queue is empty", width);
         frame.render_widget(
-            Line::from(text).style(pal.dim()),
+            gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::styled("No match", pal.dim())],
+                    ..GutterRow::default()
+                },
+                area.width,
+            ),
             Rect::new(area.x, area.y, area.width, 1),
         );
-        return;
+        return false;
     }
-    let body = if !queue.filter.is_empty() && area.height >= 2 {
-        let query = truncate_to_width(&format!("> {}", queue.filter), width);
-        frame.render_widget(Line::from(query), Rect::new(area.x, area.y, area.width, 1));
-        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
-    } else {
-        area
-    };
-    if queue.rows.is_empty() {
-        let text = truncate_to_width("No match", width);
-        frame.render_widget(
-            Line::from(text).style(pal.dim()),
-            Rect::new(body.x, body.y, body.width, 1),
-        );
-        return;
+    let options = display_options(state);
+    let check = Icon::Completed.glyph(state.icon_form());
+    // The value rows have their names in one column, then the description.
+    let mut parts: Vec<Vec<String>> = Vec::new();
+    let mut tails: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current: Vec<bool> = Vec::new();
+    for row in &picker.rows {
+        if let ValuePickerRow::Value {
+            name,
+            thought_level,
+            description,
+            is_current,
+            ..
+        } = row
+        {
+            let name = match thought_level {
+                Some(level) => ascii_form(&format!("{name} · {level}"), options.ascii),
+                None => name.clone(),
+            };
+            parts.push(vec![name, String::new()]);
+            tails.push(
+                description
+                    .as_deref()
+                    .map(|desc| inline_markdown_spans(&pal, desc, options))
+                    .unwrap_or_default(),
+            );
+            current.push(*is_current);
+        }
     }
-    let lines = queue
+    let mut values = column_entries_with_tail(state, &parts, tails, area.width).into_iter();
+    let mut marks = current.into_iter();
+    let entries: Vec<Entry> = picker
         .rows
         .iter()
-        .map(|row| Line::from(truncate_to_width_ellipsis(&row.text, width, options)))
+        .filter_map(|row| match row {
+            ValuePickerRow::Heading(heading) => Some(Entry::Heading(heading.clone())),
+            ValuePickerRow::Value { .. } => match (values.next(), marks.next()) {
+                (Some(Entry::Row(mut gutter)), Some(is_current)) => {
+                    gutter.icon = is_current.then(|| Span::styled(check, pal.text(Role::Accent)));
+                    Some(Entry::Row(gutter))
+                }
+                _ => None,
+            },
+        })
         .collect();
-    draw_rows(&pal, lines, queue.selected, body, frame);
+    let selected = picker.selected_row.unwrap_or(0);
+    draw_entries(state, entries, selected, area, frame)
 }
 
-/// Draw the plans of the plan view, with the head row of the plan of the
-/// item cursor reversed.
-pub(super) fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) {
+/// Draw the rows of the queue overlay: the place and the text.
+fn draw_queue(state: &State, queue: &QueueView, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
+    let message = if queue.empty {
+        Some("The queue is empty")
+    } else if queue.rows.is_empty() {
+        Some("No match")
+    } else {
+        None
+    };
+    if let Some(message) = message {
+        frame.render_widget(
+            gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::styled(message, pal.dim())],
+                    ..GutterRow::default()
+                },
+                area.width,
+            ),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        return false;
     }
-    let view = state.plan_view(area.width, area.height);
+    let parts: Vec<Vec<String>> = queue
+        .rows
+        .iter()
+        .map(|row| {
+            let prefix = format!("Queued {}: ", row.index + 1);
+            let text = row.text.strip_prefix(&prefix).unwrap_or(&row.text);
+            vec![(row.index + 1).to_string(), text.to_owned(), String::new()]
+        })
+        .collect();
+    let entries = column_entries(state, &parts, area.width);
+    draw_entries(state, entries, queue.selected, area, frame)
+}
+
+/// Draw the plans of the plan view in the gutter and the text column, with
+/// the head row of the plan of the item cursor as the selected row.
+fn draw_plan_view(state: &State, area: Rect, frame: &mut Frame) -> bool {
+    let pal = Palette::of(state);
+    let text_width = area.width.saturating_sub(TEXT_COLUMN + 1).max(1);
+    let view = state.plan_view(text_width, area.height);
     if let Some(message) = view.message {
-        frame.render_widget(Line::from(message), area);
-        return;
+        frame.render_widget(
+            gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::styled(message, pal.dim())],
+                    ..GutterRow::default()
+                },
+                area.width,
+            ),
+            area,
+        );
+        return false;
     }
     let head = view.cursor.map(|rows| rows.start);
     let lines: Vec<Line> = styled_lines(state, view.rows)
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
+            let row = GutterRow {
+                text: line.spans,
+                ..GutterRow::default()
+            };
             if Some(index) == head {
-                line.style(pal.selected())
+                selected_line(state, row, area.width)
             } else {
-                line
+                gutter_line(state, row, area.width)
             }
         })
         .collect();
     frame.render_widget(Text::from(lines), area);
+    true
 }
 
-/// Draw the diff review: the header, the file list and the diff of the
-/// selected file, with the selected file reversed.
-pub(super) fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
+/// Draw the diff review: the help row, the file list and the diff of the
+/// selected file, with the selected file as the selected row.
+fn draw_review(state: &State, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let view = state.review_view(area.width, area.height);
-    let width = usize::from(area.width);
+    // The view counts the title row, which the sheet draws. The mark of its
+    // file rows takes 2 columns, which the selection bar replaces.
+    let view = state.review_view(area.width.saturating_sub(3), area.height + 1);
     let options = display_options(state);
-    let mut lines: Vec<Line> = vec![
-        Line::from(truncate_to_width_ellipsis(&view.header, width, options))
-            .style(pal.text(Role::Accent)),
-        Line::from(truncate_to_width_ellipsis(view.help, width, options)).style(pal.dim()),
-    ];
+    let width = usize::from(area.width).saturating_sub(usize::from(TEXT_COLUMN) + 1);
+    let mut lines: Vec<Line> = vec![gutter_line(
+        state,
+        GutterRow {
+            text: vec![Span::styled(
+                truncate_to_width_ellipsis(view.help, width, options),
+                pal.dim(),
+            )],
+            ..GutterRow::default()
+        },
+        area.width,
+    )];
     if let Some(message) = view.message {
-        lines.push(Line::from(message));
+        lines.push(gutter_line(
+            state,
+            GutterRow {
+                text: vec![Span::raw(message)],
+                ..GutterRow::default()
+            },
+            area.width,
+        ));
         frame.render_widget(Text::from(lines), area);
-        return;
+        return false;
     }
     for file in &view.files {
-        let line = Line::from(file.text.clone());
-        let line = if file.selected {
-            line.style(pal.selected())
-        } else {
-            line
+        let text = file.text.get(2..).unwrap_or_default().to_owned();
+        let row = GutterRow {
+            text: vec![Span::raw(text)],
+            ..GutterRow::default()
         };
-        // The text of the file already starts with the mark.
-        lines.push(line);
+        lines.push(if file.selected {
+            selected_line(state, row, area.width)
+        } else {
+            gutter_line(state, row, area.width)
+        });
     }
     let files = view.files.len();
     if view.input_cursor.is_none()
         && let Some(index) = view.files.iter().position(|file| file.selected)
     {
-        let y = area.y + u16::try_from(2 + index).unwrap_or(u16::MAX);
+        let y = area.y + u16::try_from(1 + index).unwrap_or(u16::MAX);
         if y < area.bottom() {
             frame.set_cursor_position(Position::new(area.x, y));
         }
@@ -522,148 +1051,194 @@ pub(super) fn draw_review(state: &State, area: Rect, frame: &mut Frame) {
     lines.extend(styled_lines(state, view.rows));
     frame.render_widget(Text::from(lines), area);
     if let Some((row, column)) = view.input_cursor {
-        let y = area.y + u16::try_from(2 + files + row).unwrap_or(u16::MAX);
+        let y = area.y + u16::try_from(1 + files + row).unwrap_or(u16::MAX);
         let x = area.x + u16::try_from(column).unwrap_or(u16::MAX);
         if y < area.bottom() && x < area.right() {
             frame.set_cursor_position(Position::new(x, y));
         }
     }
+    true
 }
 
-/// Draw the session list overlay across the full overlay width: header on row 0,
-/// optional filter row when active, then live, stored and status rows.
-pub(super) fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) {
+/// Draw the session list: one row for each live and stored session, and the
+/// state rows.
+fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
     let Some(list) = state.session_list_at(wall) else {
-        return;
+        return false;
     };
-    let width = usize::from(area.width);
-    let options = display_options(state);
-    let header = truncate_to_width(&list.header, width);
-    frame.render_widget(
-        Line::from(header).style(pal.text(Role::Accent)),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-    if area.height < 2 {
-        return;
+    let ascii = state.settings().ui.ascii;
+    let all = list.scope == lott_core::SessionScope::AllDirectories;
+    let mut parts: Vec<Vec<String>> = Vec::new();
+    for row in &list.rows {
+        match row {
+            SessionListRow::Live {
+                title,
+                directory,
+                time,
+                ..
+            }
+            | SessionListRow::Stored {
+                title,
+                directory,
+                time,
+                ..
+            } => {
+                let mut cells = vec![title.clone()];
+                if all {
+                    cells.push(directory.clone().unwrap_or_default());
+                }
+                cells.push(time.clone().unwrap_or_default());
+                parts.push(cells);
+            }
+            _ => {}
+        }
     }
-    let body = if !list.filter.is_empty() && area.height >= 3 {
-        let query = truncate_to_width(&format!("> {}", list.filter), width);
-        frame.render_widget(
-            Line::from(query),
-            Rect::new(area.x, area.y + 1, area.width, 1),
-        );
-        Rect::new(area.x, area.y + 2, area.width, area.height - 2)
-    } else {
-        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
-    };
-    let lines: Vec<Line<'static>> = list
+    let mut columns = list_columns(state, &parts, area.width).into_iter();
+    let entries: Vec<Entry> = list
         .rows
         .iter()
-        .map(|row| {
-            let text = session_list::format_row(row, width, options);
-            let line = Line::from(text);
-            match row {
-                SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty => {
-                    line.style(pal.dim())
-                }
-                SessionListRow::Error(_) => line.style(pal.text(Role::Error)),
-                _ => line,
+        .map(|row| match row {
+            SessionListRow::Live { mark, .. } => {
+                let mut gutter = columns.next().unwrap_or_default();
+                gutter.icon = Some(Span::raw(mark.symbol(ascii)));
+                Entry::Row(gutter)
             }
+            SessionListRow::Stored { .. } => Entry::Row(columns.next().unwrap_or_default()),
+            SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty => {
+                text_row(vec![Span::styled(
+                    session_list::format_row(row, usize::from(area.width), display_options(state)),
+                    pal.dim(),
+                )])
+            }
+            SessionListRow::Error(_) => text_row(vec![Span::styled(
+                session_list::format_row(row, usize::from(area.width), display_options(state)),
+                pal.text(Role::Error),
+            )]),
         })
         .collect();
-    draw_rows(&pal, lines, list.selected, body, frame);
+    draw_entries(state, entries, list.selected, area, frame)
 }
 
-pub(super) fn overlay_title(state: &State, overlay: Overlay) -> String {
-    match overlay {
-        Overlay::SessionList => "Sessions".to_owned(),
-        Overlay::SubagentList => "Subagents".to_owned(),
-        Overlay::ThemePicker => "Theme".to_owned(),
-        Overlay::TranscriptViewer => "Transcript".to_owned(),
-        Overlay::HistorySearch => "History".to_owned(),
-        Overlay::ProtocolLog => "Protocol log".to_owned(),
-        Overlay::Status => "Status".to_owned(),
-        Overlay::Palette => "Commands".to_owned(),
-        Overlay::Help => "Help".to_owned(),
-        Overlay::AgentPicker => "Agents".to_owned(),
-        Overlay::ConfigList => "Config".to_owned(),
-        Overlay::ValuePicker => "Options".to_owned(),
-        Overlay::Queue => "Queue".to_owned(),
-        Overlay::PlanView => "Plan".to_owned(),
-        Overlay::Review => "Review".to_owned(),
-        Overlay::Login => format!("Log in to {}", state.agent_name()),
+/// Draw the status view: the headings and the lines `<label>: <value>`.
+fn draw_status(state: &State, area: Rect, frame: &mut Frame) -> bool {
+    let pal = Palette::of(state);
+    // The text starts in column 4 and leaves the last column empty.
+    let text_width = area.width.saturating_sub(TEXT_COLUMN + 1).max(1);
+    state.set_status_area(text_width, area.height);
+    let mut plain_zone = false;
+    let mut entries: Vec<Entry> = Vec::new();
+    for row in state.status_rows() {
+        let heading = !plain_zone && lott_core::STATUS_HEADINGS.contains(&row.as_str());
+        if heading {
+            plain_zone = row == "Messages";
+            entries.push(Entry::Heading(row));
+        } else if plain_zone || row.is_empty() {
+            entries.push(text_row(vec![Span::raw(row)]));
+        } else if let Some((label, value)) = row.split_once(": ") {
+            let value_style = if value == "no" {
+                pal.dim()
+            } else {
+                pal.text(Role::Text)
+            };
+            entries.push(text_row(vec![
+                Span::styled(format!("{label}: "), pal.dim()),
+                Span::styled(value.to_owned(), value_style),
+            ]));
+        } else {
+            entries.push(text_row(vec![Span::raw(row)]));
+        }
     }
+    let top = state.status_scroll();
+    paint_entries(state, &entries, top, None, area, frame, &pal);
+    true
 }
 
 /// Draw the login overlay: waiting state, no-methods state, or filterable method list.
-pub(super) fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) {
+fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
     let width = usize::from(area.width);
+    let text_room = width.saturating_sub(usize::from(TEXT_COLUMN) + 1);
     let options = display_options(state);
+    let line = |text: String, style: Style| {
+        gutter_line(
+            state,
+            GutterRow {
+                text: vec![Span::styled(text, style)],
+                ..GutterRow::default()
+            },
+            area.width,
+        )
+    };
     if let Some(name) = &login.waiting {
-        let text = truncate_to_width_ellipsis(&format!("Waiting for {name}"), width, options);
-        frame.render_widget(Line::from(text), Rect::new(area.x, area.y, area.width, 1));
-        return;
+        let text = truncate_to_width_ellipsis(&format!("Waiting for {name}"), text_room, options);
+        frame.render_widget(
+            line(text, Style::new()),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        return false;
     }
     if !login.has_methods {
-        let mut lines = vec![Line::from("The agent gave no login method")];
+        let mut lines = vec![line(
+            "The agent gave no login method".to_owned(),
+            Style::new(),
+        )];
         if !login.error_output.is_empty() {
             lines.push(Line::default());
             for err in &login.error_output {
-                lines.push(Line::from(truncate_to_width_ellipsis(err, width, options)));
+                lines.push(line(
+                    truncate_to_width_ellipsis(err, text_room, options),
+                    Style::new(),
+                ));
             }
         }
         lines.push(Line::default());
-        lines.push(Line::from(format!(
-            "Log in with {} outside lott, then run /restart",
-            login.program_name
-        )));
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-        return;
+        lines.push(line(
+            truncate_to_width_ellipsis(
+                &format!(
+                    "Log in with {} outside lott, then run /restart",
+                    login.program_name
+                ),
+                text_room,
+                options,
+            ),
+            Style::new(),
+        ));
+        frame.render_widget(Text::from(lines), area);
+        return false;
     }
     let mut y = area.y;
-    let bottom = area.y + area.height;
-    let query = truncate_to_width(&format!("> {}", login.filter), width);
-    frame.render_widget(Line::from(query), Rect::new(area.x, y, area.width, 1));
-    y += 1;
-
+    let bottom = area.bottom();
     if let Some(error) = &login.error
         && y < bottom
     {
-        let text = truncate_to_width_ellipsis(error, width, options);
+        let text = truncate_to_width_ellipsis(error, text_room, options);
         frame.render_widget(
-            Line::from(text).style(pal.text(Role::Error)),
+            line(text, pal.text(Role::Error)),
             Rect::new(area.x, y, area.width, 1),
         );
         y += 1;
     }
-
     let body_height = usize::from(bottom.saturating_sub(y));
     if body_height == 0 {
-        return;
+        return !login.rows.is_empty();
     }
-
     let mut all_lines: Vec<Line<'static>> = Vec::new();
     let mut selected_range: (usize, usize) = (0, 0);
     for (index, row) in login.rows.iter().enumerate() {
         let start = all_lines.len();
-        let name = truncate_to_width_ellipsis(&row.name, width, options);
-        let name_line = if index == login.selected {
-            Line::from(name).style(pal.selected())
-        } else {
-            Line::from(name)
+        let gutter = GutterRow {
+            text: vec![Span::raw(row.name.clone())],
+            ..GutterRow::default()
         };
-        all_lines.push(mark_row(&pal, name_line, index == login.selected));
+        all_lines.push(if index == login.selected {
+            selected_line(state, gutter, area.width)
+        } else {
+            gutter_line(state, gutter, area.width)
+        });
         if let Some(desc) = &row.description {
-            for desc_line in auth::format_description_lines(desc, width, options) {
-                all_lines.push(Line::from(desc_line).style(pal.dim()));
+            for desc_line in auth::format_description_lines(desc, text_room, options) {
+                all_lines.push(line(desc_line, pal.dim()));
             }
         }
         let end = all_lines.len();
@@ -683,61 +1258,59 @@ pub(super) fn draw_login(state: &State, login: &LoginView, area: Rect, frame: &m
     if !login.rows.is_empty() && selected_range.0 >= top && selected_range.0 - top < body_height {
         let row_y = y + u16::try_from(selected_range.0 - top).unwrap_or(0);
         frame.set_cursor_position(Position::new(area.x, row_y));
-    } else if login.rows.is_empty() {
-        set_filter_cursor(frame, area, &login.filter);
     }
+    !login.rows.is_empty()
 }
 
-/// Draw the protocol log overlay across the full overlay width (so narrow 40-col
-/// rows keep all 40 columns without side borders).
-pub(super) fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
+/// Draw the protocol log: its rows, and the search row at the bottom.
+fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) -> bool {
     let pal = Palette::of(state);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
     let log = state.protocol_log();
     let ascii = state.settings().ui.ascii;
-    let sep = if ascii { "-" } else { "·" };
-    let header = truncate_to_width(
-        &format!("Protocol log {sep} {}", log.section().title()),
-        usize::from(area.width),
-    );
-    frame.render_widget(
-        Line::from(header).style(pal.text(Role::Accent)),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-
     let searching = log.is_searching() && area.height >= 2;
-    let search_rows = u16::from(searching);
-    let body_height = area.height.saturating_sub(1 + search_rows);
-
+    let body_height = area.height.saturating_sub(u16::from(searching));
+    let text_width = area.width.saturating_sub(TEXT_COLUMN + 1).max(1);
+    let mut has_rows = false;
     if body_height > 0 {
-        let body_area = Rect::new(area.x, area.y + 1, area.width, body_height);
-        let visible = log.visible_rows(area.width, usize::from(body_height), ascii);
+        let body_area = Rect::new(area.x, area.y, area.width, body_height);
+        let visible = log.visible_rows(text_width, usize::from(body_height), ascii);
         if visible.is_empty() {
             let empty = match log.section() {
                 LogSection::Messages => "No messages",
                 LogSection::ErrorOutput => "No error output",
             };
             frame.render_widget(
-                Line::from(truncate_to_width(empty, usize::from(area.width))).style(pal.dim()),
+                gutter_line(
+                    state,
+                    GutterRow {
+                        text: vec![Span::styled(empty, pal.dim())],
+                        ..GutterRow::default()
+                    },
+                    area.width,
+                ),
                 Rect::new(body_area.x, body_area.y, body_area.width, 1),
             );
         } else {
+            has_rows = true;
             let visible_selected = visible.iter().position(|row| row.selected);
             let lines: Vec<Line> = visible
                 .into_iter()
                 .map(|row| {
                     let selected = row.selected;
-                    let line = Line::from(row.text);
-                    let line = if selected {
-                        line.style(pal.selected())
-                    } else if row.is_detail {
-                        line.style(pal.dim())
+                    let style = if row.is_detail {
+                        pal.dim()
                     } else {
-                        line
+                        Style::new()
                     };
-                    mark_row(&pal, line, selected)
+                    let gutter = GutterRow {
+                        text: vec![Span::styled(row.text, style)],
+                        ..GutterRow::default()
+                    };
+                    if selected {
+                        selected_line(state, gutter, area.width)
+                    } else {
+                        gutter_line(state, gutter, area.width)
+                    }
                 })
                 .collect();
             frame.render_widget(Text::from(lines), body_area);
@@ -751,19 +1324,27 @@ pub(super) fn draw_protocol_log(state: &State, area: Rect, frame: &mut Frame) {
             }
         }
     }
-
     if searching {
         let search_y = area.y + area.height - 1;
-        let prompt = format!("/{}", log.search_input());
-        let shown = truncate_to_width(&prompt, usize::from(area.width));
+        let room = usize::from(text_width);
+        let prompt = truncate_to_width(&format!("/{}", log.search_input()), room);
+        let shown = display_width(&prompt);
         frame.render_widget(
-            Line::from(shown.clone()),
+            gutter_line(
+                state,
+                GutterRow {
+                    text: vec![Span::raw(prompt)],
+                    ..GutterRow::default()
+                },
+                area.width,
+            ),
             Rect::new(area.x, search_y, area.width, 1),
         );
-        let col = display_width(&shown).min(usize::from(area.width.saturating_sub(1)));
+        let col = usize::from(TEXT_COLUMN) + shown.min(room.saturating_sub(1));
         let x = area.x + u16::try_from(col).unwrap_or(0);
         frame.set_cursor_position(Position::new(x, search_y));
     }
+    has_rows
 }
 
 /// The title rule of a sheet: `── `, the title in bold, a space, `─` up to

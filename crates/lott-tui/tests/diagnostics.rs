@@ -26,6 +26,13 @@ fn screen_rows(state: &State, columns: u16, rows: u16) -> Vec<String> {
                 .trim_end()
                 .to_owned()
         })
+        // The text of a row starts in column 4, after the gutter.
+        .map(|row| match row.char_indices().nth(4) {
+            Some((at, _)) if row[..at].chars().all(|c| matches!(c, ' ' | '▌' | '|')) => {
+                row[at..].to_owned()
+            }
+            _ => row,
+        })
         .collect()
 }
 
@@ -213,11 +220,13 @@ fn narrow_screen_omits_time_and_size_and_fits_40_columns() {
     state.update(Event::Key(Key::plain(KeyCode::F(12))));
 
     let rows = screen_rows(&state, 40, 12);
+    // The text starts in column 4, so the row is cut to 36 columns.
     assert!(
         rows.iter()
-            .any(|r| r == "← request session/request_permission #12"),
+            .any(|r| r.starts_with("← request session/request_permis")),
         "{rows:?}"
     );
+    assert!(rows.iter().all(|r| r.chars().count() <= 40), "{rows:?}");
 }
 
 // Scenario: diagnostics > Marks for ignored messages > Unknown update

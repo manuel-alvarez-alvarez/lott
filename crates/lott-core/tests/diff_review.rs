@@ -117,7 +117,7 @@ fn row_with(state: &State, needle: &str) -> Option<String> {
 fn cursor_row(state: &State) -> String {
     let found = rows(state)
         .into_iter()
-        .find(|row| row.starts_with('>'))
+        .find(|row| row.starts_with('▌'))
         .expect("a cursor row");
     found.chars().skip(3).collect()
 }

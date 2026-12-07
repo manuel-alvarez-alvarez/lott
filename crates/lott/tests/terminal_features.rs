@@ -1419,11 +1419,11 @@ fn the_help_hints_at_the_selection_with_the_terminal(version: Version) {
             ..Start::default()
         });
         terminal.press(b"\x1bOP");
-        wait_for_text(&terminal, "Help");
+        wait_for_text(&terminal, "── Keys");
         let shown = flowing_text(&terminal.screen()).contains("Hold Shift");
         assert_eq!(shown, hint, "{mouse}: {}", terminal.screen().contents());
         terminal.press(b"\x1b");
-        wait_for_text_gone(&terminal, "Help");
+        wait_for_text_gone(&terminal, "── Keys");
         quit(&mut terminal);
     }
 }
@@ -1761,6 +1761,8 @@ fn the_click_table_has_its_effects(version: Version) {
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     terminal.press(b"\x10");
+    // The filter keeps the row on the first page of the palette.
+    terminal.press(b"status");
     wait_for_text(&terminal, "Open the status view");
     let row = row_of(&terminal, "Open the status view");
     click(&mut terminal, 6, row);
@@ -1950,7 +1952,7 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer(version: Version) {
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "hi");
     terminal.press(b"\x10");
-    wait_for_text(&terminal, "Open the status view");
+    wait_for_text(&terminal, "Send the draft, or put it in the queue");
     let selected = |t: &Terminal| -> usize {
         let screen = t.screen();
         (0..30u16)

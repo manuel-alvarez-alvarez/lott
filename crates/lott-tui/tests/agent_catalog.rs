@@ -62,7 +62,7 @@ fn registry_row_shows_name_version_readiness_and_description() {
         },
     ]);
 
-    let text = screen(&state, 90, 20);
+    let text = screen(&state, 100, 20);
     let fake_row = text
         .lines()
         .find(|line| line.contains("fake-agent"))
@@ -119,8 +119,13 @@ fn narrow_screen_keeps_each_picker_row_to_one_line_with_ellipsis() {
         .filter(|line| line.contains("Amp") || line.contains("AAA"))
         .collect();
     assert_eq!(rows_with_amp.len(), 1, "expected 1 screen row:\n{text}");
+    // The readiness is the fact at the right edge. The description ends with `…`.
     let row = rows_with_amp[0].trim_end_matches([' ', '│']);
-    assert!(row.ends_with('…'), "expected ellipsis at end of {row:?}");
+    assert!(row.ends_with("not installed"), "{row:?}");
+    assert!(
+        row.contains("…  not installed"),
+        "expected ellipsis in {row:?}"
+    );
 
     // ASCII mode uses `...`.
     let mut ascii_settings = Settings::default();
@@ -146,8 +151,8 @@ fn narrow_screen_keeps_each_picker_row_to_one_line_with_ellipsis() {
         .expect("ascii row")
         .trim_end_matches([' ', '|']);
     assert!(
-        ascii_row.ends_with("..."),
-        "expected ASCII ellipsis at end of {ascii_row:?}"
+        ascii_row.contains("...  not installed"),
+        "expected ASCII ellipsis before the fact in {ascii_row:?}"
     );
 }
 

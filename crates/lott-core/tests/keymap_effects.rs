@@ -360,7 +360,7 @@ fn cursor_row(state: &State) -> String {
         .rows
         .iter()
         .map(|row| row.plain_text().trim_end().to_owned())
-        .find(|row| row.starts_with('>'))
+        .find(|row| row.starts_with('▌'))
         .map(|row| row.chars().skip(3).collect())
         .expect("a cursor row")
 }

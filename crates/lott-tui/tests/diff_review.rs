@@ -99,21 +99,14 @@ fn the_review_shows_its_header_its_list_and_the_diff() {
     let state = three_files();
     let text = overlay_text(&state, 60, 16).join("\n");
     assert_snapshot!(text, @r#"
-        Changes that the agent reported (3 files)
-        lott does not read your files
-        > A new.rs +3 -0
-          M src/old.rs +1 -1
-          M /etc/hosts +1 -1
-        >  1 +a
+        ── Changes that the agent reported ────────────── 3 files ──
+            lott does not read your files
+        ▌   A new.rs +3 -0
+            M src/old.rs +1 -1
+            M /etc/hosts +1 -1
+        ▌  1 +a
            2 +b
            3 +c
-
-
-
-
-        ┌──────────────────────────────────────────────────────────┐
-        │Connecting                                                │
-        └──────────────────────────────────────────────────────────┘
     "#);
 }
 
@@ -126,19 +119,11 @@ fn a_long_path_shows_cut_at_its_start_on_40_columns() {
     key(&mut state, "f4");
     let text = overlay_text(&state, 40, 14).join("\n");
     assert_snapshot!(text, @r#"
-        Changes that the agent reported (1 file)
-        lott does not read your files
-        > M …ddddddddddddddddd/config.toml +1 -1
-        >  1 -a
+        ── Changes that the agent re…  1 file ──
+            lott does not read your files
+        ▌   M …dddddddddddddd/config.toml +1 -1
+        ▌  1 -a
            1 +b
-
-
-
-
-
-        ┌──────────────────────────────────────┐
-        │Connecting                            │
-        └──────────────────────────────────────┘
     "#);
 }
 
@@ -148,13 +133,13 @@ fn the_selected_row_is_reversed() {
     let terminal = draw(&state, 60, 16);
     let buffer = terminal.backend().buffer();
     let selected = (0..buffer.area.height)
-        .find(|&y| row_text(buffer, y).starts_with("> A new.rs"))
+        .find(|&y| row_text(buffer, y).starts_with("▌   A new.rs"))
         .expect("the selected row");
-    assert!(buffer[(0, selected)].modifier.contains(Modifier::REVERSED));
+    assert!(buffer[(5, selected)].modifier.contains(Modifier::REVERSED));
     let other = (0..buffer.area.height)
-        .find(|&y| row_text(buffer, y).starts_with("  M src/old.rs"))
+        .find(|&y| row_text(buffer, y).starts_with("    M src/old.rs"))
         .expect("another row");
-    assert!(!buffer[(0, other)].modifier.contains(Modifier::REVERSED));
+    assert!(!buffer[(5, other)].modifier.contains(Modifier::REVERSED));
 }
 
 // Scenario: diff-review > Comment on a line > Comment shows below its line
@@ -175,19 +160,14 @@ fn a_comment_shows_below_its_line_with_the_cursor_mark() {
     key(&mut state, "enter");
     let text = overlay_text(&state, 50, 14).join("\n");
     assert_snapshot!(text, @r#"
-        Changes that the agent reported (1 file)
-        lott does not read your files
-        > M a.rs +1 -1
+        ── Changes that the agent reported ───── 1 file ──
+            lott does not read your files
+        ▌   M a.rs +1 -1
            1  a
            2 -b
-        >▎ 2 +x
+        ▌▎ 2 +x
              Read it from the config
            3  c
-
-
-        ┌────────────────────────────────────────────────┐
-        │Connecting                                      │
-        └────────────────────────────────────────────────┘
     "#);
 }
 
@@ -208,19 +188,14 @@ fn the_input_shows_below_the_cursor_line_and_takes_the_cursor() {
     let mut terminal = draw(&state, 50, 14);
     let text = overlay_text(&state, 50, 14).join("\n");
     assert_snapshot!(text, @r#"
-        Changes that the agent reported (1 file)
-        lott does not read your files
-        > M a.rs +1 -1
+        ── Changes that the agent reported ───── 1 file ──
+            lott does not read your files
+        ▌   M a.rs +1 -1
            1  a
            2 -b
-        >  2 +x
+        ▌  2 +x
            ▎ half
            3  c
-
-
-        ┌────────────────────────────────────────────────┐
-        │Connecting                                      │
-        └────────────────────────────────────────────────┘
     "#);
     let position = terminal.get_cursor_position().unwrap();
     assert_eq!(position.x, 3 + 2 + 4);
@@ -233,15 +208,9 @@ fn a_review_with_no_change_shows_one_line() {
     key(&mut state, "f4");
     let text = overlay_text(&state, 50, 10).join("\n");
     assert_snapshot!(text, @r#"
-        Changes that the agent reported (0 files)
-        lott does not read your files
-        The agent reported no file change
-
-
-
-        ┌────────────────────────────────────────────────┐
-        │Connecting                                      │
-        └────────────────────────────────────────────────┘
+        ── Changes that the agent reported ──── 0 files ──
+            lott does not read your files
+            The agent reported no file change
     "#);
 }
 
@@ -265,9 +234,9 @@ fn selected_style(theme: &str, colors: lott_core::settings::Colors) -> ratatui::
     let terminal = draw(&state, 40, 12);
     let buffer = terminal.backend().buffer();
     let y = (0..12)
-        .find(|&y| row_text(buffer, y).starts_with("> M a.rs"))
+        .find(|&y| row_text(buffer, y).starts_with("▌   M a.rs"))
         .expect("the selected row");
-    buffer[(0, y)].style()
+    buffer[(5, y)].style()
 }
 
 // The roles `selection_background` and `selection_text` of each theme.

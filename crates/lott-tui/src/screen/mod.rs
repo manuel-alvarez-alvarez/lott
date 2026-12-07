@@ -1,5 +1,6 @@
 //! The view. It reads the state and does not change it.
 
+use lott_core::Context;
 use lott_core::attachments;
 use lott_core::auth;
 use lott_core::composer;
@@ -159,63 +160,7 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
     }
 
     if let Some(overlay) = state.views().overlay() {
-        let area = regions.overlay();
-        frame.render_widget(Clear, area);
-        if overlay == Overlay::ProtocolLog {
-            draw_protocol_log(state, area, frame);
-        } else if overlay == Overlay::TranscriptViewer {
-            crate::transcript::draw_viewer(state, area, frame);
-        } else if overlay == Overlay::PlanView {
-            // The plan view takes the whole area, so that a small screen shows more rows.
-            draw_plan_view(state, area, frame);
-        } else if overlay == Overlay::Review {
-            draw_review(state, area, frame);
-        } else if overlay == Overlay::SessionList {
-            draw_session_list(state, area, wall, frame);
-        } else if overlay == Overlay::SubagentList {
-            draw_subagent_list(state, area, frame);
-        } else {
-            let title = if overlay == Overlay::ValuePicker {
-                state
-                    .value_picker()
-                    .map_or_else(|| overlay_title(state, overlay), |p| p.title)
-            } else {
-                overlay_title(state, overlay)
-            };
-            let block = bordered(state)
-                .border_style(pal.text(Role::BorderFocus))
-                .title(Line::styled(title, pal.text(Role::Accent)));
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            if let Some(search) = state.history_search() {
-                draw_history_search(state, &search, inner, frame);
-            } else if overlay == Overlay::Status {
-                state.set_status_area(inner.width, inner.height);
-                let rows: Vec<Line> = state
-                    .status_rows()
-                    .into_iter()
-                    .skip(state.status_scroll())
-                    .map(Line::from)
-                    .collect();
-                frame.render_widget(Text::from(rows), inner);
-            } else if let Some(palette) = state.palette() {
-                draw_palette(state, &palette, inner, frame);
-            } else if let Some(help) = state.help() {
-                draw_help(state, &help, inner, frame);
-            } else if let Some(picker) = state.agent_picker() {
-                draw_agent_picker(state, &picker, inner, frame);
-            } else if let Some(list) = state.config_list() {
-                draw_config_list(state, &list, inner, frame);
-            } else if let Some(picker) = state.theme_picker() {
-                draw_theme_picker(state, &picker, inner, frame);
-            } else if let Some(picker) = state.value_picker() {
-                draw_value_picker(state, &picker, inner, frame);
-            } else if let Some(queue) = state.queue_view() {
-                draw_queue(state, &queue, inner, frame);
-            } else if let Some(login) = state.login_view() {
-                draw_login(state, &login, inner, frame);
-            }
-        }
+        draw_overlay(state, overlay, regions, wall, frame);
     }
     if let Some(layout) = permission.filter(|_| state.views().dialog().is_none()) {
         draw_permission(state, layout, regions, frame);
@@ -314,44 +259,6 @@ fn inline_style(pal: &Palette, style: InlineStyle) -> Style {
     out
 }
 
-fn truncate_spans_ellipsis(
-    spans: Vec<Span<'static>>,
-    max_width: usize,
-    options: DisplayOptions,
-) -> Vec<Span<'static>> {
-    let total: usize = spans.iter().map(|s| display_width(&s.content)).sum();
-    if total <= max_width {
-        return spans;
-    }
-    let (ellipsis, ellipsis_width) = if options.ascii {
-        ("...", 3)
-    } else {
-        ("\u{2026}", 1)
-    };
-    let budget = max_width.saturating_sub(ellipsis_width);
-    let mut out = Vec::new();
-    let mut used = 0;
-    for span in spans {
-        let w = display_width(&span.content);
-        if used + w <= budget {
-            out.push(span);
-            used += w;
-        } else {
-            if used < budget {
-                let cut = truncate_to_width(&span.content, budget - used);
-                if !cut.is_empty() {
-                    out.push(Span::styled(cut, span.style));
-                }
-            }
-            break;
-        }
-    }
-    if max_width >= ellipsis_width {
-        out.push(Span::raw(ellipsis));
-    }
-    out
-}
-
 /// The border characters of `ui.ascii`.
 const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::border::Set {
     top_left: "+",
@@ -389,6 +296,7 @@ fn draw_rows(
         top,
         selected,
         len: lines.len(),
+        headings: Vec::new(),
     });
     let shown: Vec<Line> = lines
         .into_iter()

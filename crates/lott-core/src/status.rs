@@ -51,6 +51,16 @@ pub(crate) struct StatusInput<'a> {
     pub ascii: bool,
 }
 
+/// The headings of the status view. A heading is a line with no value.
+pub const HEADINGS: [&str; 6] = [
+    "lott",
+    "Agent",
+    "Session",
+    "Terminal",
+    "Capabilities",
+    "Messages",
+];
+
 /// The lines of the status view, in the order of the status table.
 pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
     let context = input.context;
@@ -102,8 +112,10 @@ pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
     );
     let terminal = list(context.terminal.clone());
     let mut lines = vec![
+        "lott".to_owned(),
         line("lott", env!("CARGO_PKG_VERSION").to_owned()),
         line("Configuration", config),
+        "Agent".to_owned(),
         line("Agent", reported(handshake.and_then(|i| i.name.as_ref()))),
         line(
             "Agent title",
@@ -117,10 +129,12 @@ pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
         line("Environment", environment),
         line("Protocol", protocol),
         line("Auth methods", auth),
+        "Session".to_owned(),
         line("Session", input.session.unwrap_or("none").to_owned()),
         line("Directory", input.directory.display().to_string()),
         line("Additional directories", additional),
         line("Live sessions", input.live_sessions.to_string()),
+        "Terminal".to_owned(),
         line("Terminal", terminal),
     ];
     if handshake.is_some() {

@@ -104,7 +104,7 @@ fn login_view_shows_title_and_two_methods_with_descriptions() {
     assert!(screen.contains("Log in to Fake Agent"), "{screen}");
     let rows: Vec<&str> = screen
         .lines()
-        .filter_map(|line| Some(line.strip_prefix('│')?.strip_suffix('│')?.trim()))
+        .map(|line| line.trim_start_matches('▌').trim())
         .collect();
     let api_row = rows
         .iter()

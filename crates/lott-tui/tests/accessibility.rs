@@ -403,9 +403,9 @@ fn the_selected_row_of_a_list_starts_with_an_angle_without_colour() {
     press(&mut state, "down");
     let terminal = screen(&state);
     let rows = lines(terminal.backend().buffer());
-    // Row 1 is the filter. The list starts at row 2.
+    // Row 0 is the title rule and row 1 is a heading. The list starts at row 2.
     let marked: Vec<usize> = (2..rows.len())
-        .filter(|&i| rows[i].trim_start_matches(['│', '|']).starts_with('>'))
+        .filter(|&i| rows[i].starts_with('▌'))
         .collect();
     assert_eq!(marked, vec![3], "the second row of the list: {rows:#?}");
 }
@@ -455,9 +455,10 @@ fn the_cursor_is_at_the_end_of_a_filter_that_matches_no_row() {
     type_text(&mut state, "zzzz");
     let mut terminal = screen(&state);
     let rows = lines(terminal.backend().buffer());
+    // The filter is in the composer row, after the user icon.
     let y = rows
         .iter()
-        .position(|r| r.contains("> zzzz"))
+        .position(|r| r.contains("zzzz"))
         .expect("the filter");
     let x = rows[y].chars().position(|c| c == 'z').unwrap() + 4;
     assert_eq!(
@@ -543,17 +544,13 @@ fn the_palette_covers_the_smallest_screen_and_reaches_each_row() {
     press(&mut state, "ctrl+p");
     let terminal = screen_size(&state, 40, 10);
     let rows = lines(terminal.backend().buffer());
-    assert!(rows[0].starts_with('┌'), "{rows:#?}");
-    assert!(
-        rows[9].starts_with('└') || rows[8].starts_with('└'),
-        "{rows:#?}"
-    );
+    assert!(rows[0].starts_with("── Commands "), "{rows:#?}");
     // Down reaches each row: the cursor marks the selected row on the screen.
     let mut deepest = 0;
     for step in 0..14 {
         let mut terminal = screen_size(&state, 40, 10);
         let (x, y) = cursor(&mut terminal);
-        assert_eq!(x, 1, "step {step}");
+        assert_eq!(x, 0, "step {step}");
         assert!((2..=8).contains(&y), "step {step}: row {y}");
         deepest = deepest.max(y);
         press(&mut state, "down");
@@ -851,7 +848,7 @@ fn the_child_state_marks_show_without_colour() {
             .iter()
             .find(|r| r.contains(title))
             .unwrap_or_else(|| panic!("{title}: {rows:#?}"));
-        row.trim_start_matches(['>', ' ', '│'])
+        row.trim_start_matches(['▌', '>', ' ', '│'])
             .chars()
             .next()
             .unwrap()
@@ -972,23 +969,12 @@ fn the_selected_row_of_a_value_picker_has_a_mark_and_the_cursor() {
     press(&mut state, "alt+m");
     let mut terminal = screen(&state);
     let rows = lines(terminal.backend().buffer());
-    let marked: Vec<&String> = rows
-        .iter()
-        .filter(|r| r.trim_start_matches('│').starts_with('>') && !r.contains("> "))
-        .collect();
-    let _ = marked;
     let haiku = rows.iter().position(|r| r.contains("Haiku")).unwrap();
     let opus = rows.iter().position(|r| r.contains("Opus")).unwrap();
-    assert!(
-        rows[haiku].trim_start_matches('│').starts_with("> "),
-        "{rows:#?}"
-    );
-    assert!(
-        rows[opus].trim_start_matches('│').starts_with("  "),
-        "{rows:#?}"
-    );
+    assert!(rows[haiku].starts_with('▌'), "{rows:#?}");
+    assert!(!rows[opus].starts_with('▌'), "{rows:#?}");
     let (x, y) = cursor(&mut terminal);
-    assert_eq!((usize::from(y), x), (haiku, 1), "{rows:#?}");
+    assert_eq!((usize::from(y), x), (haiku, 0), "{rows:#?}");
 }
 
 // Scenario: accessibility > Colour is never the only signal > Signal table
@@ -1078,10 +1064,10 @@ fn the_history_search_marks_and_points_at_its_selected_row() {
     let rows = lines(terminal.backend().buffer());
     let marked = rows
         .iter()
-        .position(|r| r.trim_start_matches('│').starts_with("> ") && r.contains("prompt"))
+        .position(|r| r.starts_with('▌') && r.contains("prompt"))
         .unwrap_or_else(|| panic!("{rows:#?}"));
     let (x, y) = cursor(&mut terminal);
-    assert_eq!((usize::from(y), x), (marked, 1), "{rows:#?}");
+    assert_eq!((usize::from(y), x), (marked, 0), "{rows:#?}");
 }
 
 #[test]

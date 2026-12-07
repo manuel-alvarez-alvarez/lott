@@ -7,13 +7,17 @@ use std::cell::RefCell;
 use ratatui::layout::{Position, Rect};
 
 /// The rows of a list that the frame drew.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ListHit {
     pub area: Rect,
-    /// The index of the first row that shows.
+    /// The index of the first entry that shows. An entry is a row or a heading.
     pub top: usize,
+    /// The index of the selected row, not counting headings.
     pub selected: usize,
+    /// The number of rows, not counting headings.
     pub len: usize,
+    /// The indexes of the entries that are headings, in order.
+    pub headings: Vec<usize>,
 }
 
 /// The dialog that the frame drew.
@@ -62,11 +66,20 @@ pub(crate) fn set_viewer(hit: ViewerHit) {
 
 /// The list row at `at`, as the number of rows from the selected row.
 pub(crate) fn list_delta(at: Position) -> Option<i32> {
-    let hit = HITS.with_borrow(|hits| hits.list)?;
+    let hit = HITS.with_borrow(|hits| hits.list.clone())?;
     if !hit.area.contains(at) {
         return None;
     }
-    let index = hit.top + usize::from(at.y - hit.area.y);
+    let entry = hit.top + usize::from(at.y - hit.area.y);
+    if hit.headings.contains(&entry) {
+        return None;
+    }
+    let index = entry
+        - hit
+            .headings
+            .iter()
+            .filter(|heading| **heading < entry)
+            .count();
     if index >= hit.len {
         return None;
     }
@@ -75,7 +88,7 @@ pub(crate) fn list_delta(at: Position) -> Option<i32> {
 }
 
 pub(crate) fn list_contains(at: Position) -> bool {
-    HITS.with_borrow(|hits| hits.list.is_some_and(|hit| hit.area.contains(at)))
+    HITS.with_borrow(|hits| hits.list.as_ref().is_some_and(|hit| hit.area.contains(at)))
 }
 
 pub(crate) fn dialog_contains(at: Position) -> bool {

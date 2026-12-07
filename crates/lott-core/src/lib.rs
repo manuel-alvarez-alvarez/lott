@@ -87,7 +87,7 @@ pub use session_list::{SessionListRow, SessionListView, SessionScope};
 pub use session_ops::{EARLIER_HIDDEN, LOST_PLACEHOLDER, StartSession};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
-pub use status::{HandshakeInfo, StatusContext};
+pub use status::{HEADINGS as STATUS_HEADINGS, HandshakeInfo, StatusContext};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5719,18 +5719,13 @@ impl State {
             live_sessions: self.sessions.live().count(),
             ascii: self.settings.ui.ascii,
         });
-        // The messages come before the capabilities, which end the view.
-        let mut messages = vec!["Messages".to_owned()];
+        // The messages end the view, after the capabilities.
+        lines.push("Messages".to_owned());
         let list = self.footer_messages();
         if list.is_empty() {
-            messages.push("No messages".to_owned());
+            lines.push("No messages".to_owned());
         }
-        messages.extend(list);
-        let at = lines
-            .iter()
-            .position(|line| line == "Capabilities")
-            .unwrap_or(lines.len());
-        lines.splice(at..at, messages);
+        lines.extend(list);
         lines
     }
 
@@ -6006,8 +6001,8 @@ impl State {
     }
 
     fn protocol_log_viewport_rows(&self) -> usize {
-        // Reserve composer (3), footer (1), and protocol log header (1) row.
-        usize::from(self.screen.rows.saturating_sub(5)).max(1)
+        // Reserve the footer (1) and the title rule (1). The sheet covers the composer.
+        usize::from(self.screen.rows.saturating_sub(2)).max(1)
     }
 
     /// A key of the status view. Only the scroll actions have an effect.
@@ -6043,10 +6038,20 @@ impl State {
     /// The rows that the draw gives to the status lines: the lines, wrapped.
     pub fn status_rows(&self) -> Vec<String> {
         let (columns, _) = self.status_area();
-        self.status_lines()
-            .iter()
-            .flat_map(|line| safety::wrap_to_width(line, usize::from(columns)))
-            .collect()
+        let mut rows: Vec<String> = Vec::new();
+        let mut messages = false;
+        for line in self.status_lines() {
+            // One empty row is before each heading, except the first. The
+            // lines after `Messages` are messages and never headings.
+            if !messages && status::HEADINGS.contains(&line.as_str()) {
+                messages = line == "Messages";
+                if !rows.is_empty() {
+                    rows.push(String::new());
+                }
+            }
+            rows.extend(safety::wrap_to_width(&line, usize::from(columns)));
+        }
+        rows
     }
 
     /// The draw tells the size of the area of the status lines.

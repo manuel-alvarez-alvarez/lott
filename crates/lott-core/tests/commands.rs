@@ -145,10 +145,23 @@ fn the_palette_and_the_slash_list_have_each_client_command() {
     let mut state = state_with(Vec::new());
     press(&mut state, &["ctrl+p"]);
     let ids = palette_ids(&state);
-    let expected: Vec<&str> = action::actions()
+    // The palette lists the actions in the order of the group table.
+    let areas: [&[&str]; 5] = [
+        &["prompt", "edit", "queue", "mention", "popup"],
+        &["transcript", "view", "plan", "diff", "review"],
+        &["session", "sessions", "subagent"],
+        &["list", "confirm", "permission", "form"],
+        &["app", "config", "theme", "agent"],
+    ];
+    let expected: Vec<&str> = areas
         .iter()
-        .filter(|a| a.command)
-        .map(|a| a.id)
+        .flat_map(|group| {
+            action::actions()
+                .iter()
+                .filter(|a| a.command)
+                .filter(|a| group.contains(&a.id.split('.').next().unwrap()))
+                .map(|a| a.id)
+        })
         .collect();
     assert_eq!(ids, expected);
     assert_eq!(ids.len(), 54);

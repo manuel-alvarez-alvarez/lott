@@ -128,42 +128,42 @@ fn the_status_view_shows_each_row_in_order() {
     open_status(&mut state);
 
     assert_snapshot!(backend(&state).backend(), @r#"
-    "┌Status────────────────────────────────────────────────────┐"
-    "│lott: 0.1.0                                               │"
-    "│Configuration: /home/u/.config/lott/config.toml           │"
-    "│Agent: fake                                               │"
-    "│Agent title: Fake Agent                                   │"
-    "│Agent version: 1.2.0                                      │"
-    "│Command: fake-agent --stdio                               │"
-    "│Environment: API_KEY=•••                                  │"
-    "│Protocol: ACP 1                                           │"
-    "│Auth methods: API key, Browser                            │"
-    "│Session: s1                                               │"
-    "│Directory: /work                                          │"
-    "│Additional directories: /extra                            │"
-    "│Live sessions: 1                                          │"
-    "│Terminal: synchronized output                             │"
-    "│Messages                                                  │"
-    "│No messages                                               │"
-    "│Capabilities                                              │"
-    "│session/load: yes                                         │"
-    "│session/resume: yes                                       │"
-    "│session/list: yes                                         │"
-    "│session/close: yes                                        │"
-    "│session/delete: yes                                       │"
-    "│session/fork: yes                                         │"
-    "│session/set_title: yes                                    │"
-    "│additional directories: yes                               │"
-    "│image: yes                                                │"
-    "│audio: yes                                                │"
-    "│embedded context: yes                                     │"
-    "│logout: yes                                               │"
-    "│steering: yes                                             │"
-    "└──────────────────────────────────────────────────────────┘"
-    "┌──────────────────────────────────────────────────────────┐"
-    "│Ask Fake Agent                                            │"
-    "└──────────────────────────────────────────────────────────┘"
-    "                                                            "
+        "── Status ──────────────────────────────────────────────────"
+        "    lott                                                    "
+        "    lott: 0.1.0                                             "
+        "    Configuration: /home/u/.config/lott/config.toml         "
+        "                                                            "
+        "    Agent                                                   "
+        "    Agent: fake                                             "
+        "    Agent title: Fake Agent                                 "
+        "    Agent version: 1.2.0                                    "
+        "    Command: fake-agent --stdio                             "
+        "    Environment: API_KEY=•••                                "
+        "    Protocol: ACP 1                                         "
+        "    Auth methods: API key, Browser                          "
+        "                                                            "
+        "    Session                                                 "
+        "    Session: s1                                             "
+        "    Directory: /work                                        "
+        "    Additional directories: /extra                          "
+        "    Live sessions: 1                                        "
+        "                                                            "
+        "    Terminal                                                "
+        "    Terminal: synchronized output                           "
+        "                                                            "
+        "    Capabilities                                            "
+        "    session/load: yes                                       "
+        "    session/resume: yes                                     "
+        "    session/list: yes                                       "
+        "    session/close: yes                                      "
+        "    session/delete: yes                                     "
+        "    session/fork: yes                                       "
+        "    session/set_title: yes                                  "
+        "    additional directories: yes                             "
+        "    image: yes                                              "
+        "    audio: yes                                              "
+        "    embedded context: yes                                   "
+        "                                                            "
     "#);
 }
 
@@ -235,9 +235,11 @@ fn an_agent_without_capabilities_shows_no_everywhere() {
 
     let lines = state.status_lines();
     let at = lines.iter().position(|l| l == "Capabilities").unwrap();
-    assert_eq!(lines.len() - at - 1, 13);
+    // The 13 capability lines come before the heading `Messages`.
+    let end = lines.iter().position(|l| l == "Messages").unwrap();
+    assert_eq!(end - at - 1, 13);
     assert!(
-        lines[at + 1..].iter().all(|l| l.ends_with(": no")),
+        lines[at + 1..end].iter().all(|l| l.ends_with(": no")),
         "{lines:?}"
     );
 }
