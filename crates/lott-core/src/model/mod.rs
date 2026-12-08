@@ -18,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use crate::safety::DisplayOptions;
+
 /// The note at the end of a replay that an error or an exit cut.
 pub const HISTORY_CUT: &str = "The history is not complete";
 
@@ -514,12 +516,25 @@ impl Sessions {
         let Some(parent) = child.parent.clone() else {
             return;
         };
+        let mark = self.mark_of_session(child);
         let summary = ChildSummary {
             title: child.title.clone(),
             description: child.description.clone(),
-            mark: self.mark_of_session(child),
+            mark,
             stopping: child.stopping,
             preview: crate::transcript::last_agent_line(child),
+            act: matches!(mark, SessionMark::Working | SessionMark::NeedsUser)
+                .then(|| child.act(DisplayOptions::unicode())),
+            tool_calls: child.idle_seen.then(|| {
+                child
+                    .timeline
+                    .items()
+                    .iter()
+                    .filter(|item| matches!(item, Item::ToolCall(_)))
+                    .count()
+            }),
+            started: child.announced_at,
+            ended: child.idle_at,
         };
         let Some(parent) = self.sessions.get_mut(&parent) else {
             return;
@@ -890,14 +905,15 @@ impl Sessions {
                 });
             parent_session.newest_item = Some(place);
         }
-        let session = self
-            .sessions
-            .entry(child.clone())
-            .or_insert_with(|| Session::child(child, parent));
+        let replay = time.is_none();
+        let session = self.sessions.entry(child.clone()).or_insert_with(|| {
+            let mut session = Session::child(child, parent);
+            session.announced_at = (!replay).then_some(now);
+            session
+        });
         update.title.apply(&mut session.title);
         update.description.apply(&mut session.description);
         // A replay gives no state and no cancel permission.
-        let replay = time.is_none();
         if !replay {
             update.can_cancel.apply_or(&mut session.can_cancel, false);
             if !matches!(update.state, Field::Keep) {

@@ -401,6 +401,10 @@ impl State {
             diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
             tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)
                 .unwrap_or(5),
+            failed_output_lines: usize::try_from(self.settings.transcript.failed_output_lines)
+                .unwrap_or(20),
+            shell_output_lines: usize::try_from(self.settings.shell.output_lines).unwrap_or(5),
+            review_key: None,
             spinner: None,
         }
     }

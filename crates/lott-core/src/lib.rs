@@ -4365,6 +4365,13 @@ impl State {
         self.utc_offset = seconds;
     }
 
+    /// The key that the row under a cut diff names for `diff.review`, by the
+    /// key rule of the hints.
+    fn review_key(&self) -> Option<Key> {
+        self.keymap
+            .hint_key(Context::Global, "diff.review", |_| false)
+    }
+
     /// What the screen decides about the look of the rows of the transcript.
     pub(crate) fn face(&self, spinner_step: Option<usize>, now: Instant) -> transcript::Face<'_> {
         transcript::Face {
@@ -4373,6 +4380,7 @@ impl State {
             spinner_step,
             now: Some(now),
             band_diff: None,
+            review_key: self.review_key(),
         }
     }
 
@@ -4479,7 +4487,13 @@ impl State {
                     && session.has_in_progress_tool_call()
             })
             .map(|_| self.clock() + SPINNER_FRAME);
-        let status = [status, tools].into_iter().flatten().min();
+        // The elapsed time of an open tool call or of a working child changes
+        // each second.
+        let seconds = self
+            .on_screen()
+            .filter(|session| !session.is_loading() && session.has_running_time())
+            .map(|_| self.clock() + Duration::from_secs(1));
+        let status = [status, tools, seconds].into_iter().flatten().min();
         let kill = self.shell_kills.values().copied().min();
         // The spinner of a `!` command changes on time.
         let command = self
@@ -5949,6 +5963,9 @@ impl State {
         transcript::style::RenderOptions {
             tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)
                 .unwrap_or(5),
+            failed_output_lines: usize::try_from(self.settings.transcript.failed_output_lines)
+                .unwrap_or(20),
+            shell_output_lines: usize::try_from(self.settings.shell.output_lines).unwrap_or(5),
             width: transcript::effective_text_width(width, self.settings.ui.max_width),
             ascii: self.settings.ui.ascii,
             icons: self.icon_form(),
@@ -5956,6 +5973,7 @@ impl State {
             utc_offset: self.utc_offset,
             syntax_highlight: self.settings.transcript.syntax_highlight,
             diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
+            review_key: self.review_key(),
             spinner: None,
         }
     }
@@ -5989,7 +6007,7 @@ impl State {
         };
         session.transcript.detail = next;
         session.transcript.item_detail.clear();
-        session.transcript.run_open.clear();
+        session.transcript.explored_open.clear();
         transcript::reanchor_on_resize(session, viewport, opts);
         self.show_message(msg.to_owned());
     }

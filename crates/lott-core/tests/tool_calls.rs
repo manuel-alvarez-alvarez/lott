@@ -92,17 +92,18 @@ fn send_folded_at(state: &mut State, call: ToolCallUpdate, at: Instant) {
     state.update_at(update(SessionUpdate::ToolCall(Box::new(call))), at);
 }
 
-/// Open the last run of the transcript in the viewer, when it is folded. The
-/// cursor goes to the run row, `Enter` opens the run and the viewer closes.
+/// Open the last Explored row of the transcript in the viewer, when it is
+/// folded. The cursor goes to the Explored row, `Enter` opens it and the
+/// viewer closes.
 fn open_last_run(state: &mut State) {
     let frame = state.transcript_frame(80, 200);
-    let Some(run) = frame.rows.iter().rev().find(|row| row.run) else {
+    let Some(run) = frame.rows.iter().rev().find(|row| row.explored) else {
         return;
     };
     let folded = run
         .gutter
         .as_ref()
-        .is_some_and(|gutter| ["⊞", "#"].contains(&gutter.text.as_str()));
+        .is_some_and(|gutter| ["⌕", "s"].contains(&gutter.text.as_str()));
     let Some(target) = run.item.filter(|_| folded) else {
         return;
     };
@@ -147,7 +148,7 @@ fn lines(state: &State, width: u16) -> Vec<String> {
         .rows
         .into_iter()
         .zip(raw_lines(state, width))
-        .filter(|(row, line)| !row.run && !line.is_empty())
+        .filter(|(row, line)| !row.explored && !line.is_empty())
         .map(|(_, line)| line)
         .collect()
 }
@@ -156,7 +157,9 @@ fn lines(state: &State, width: u16) -> Vec<String> {
 /// first tool call comes first, as it does in an opened run.
 fn frame_of(state: &State, width: u16, height: u16) -> lott_core::transcript::TranscriptFrame {
     let mut frame = state.transcript_frame(width, height);
-    frame.rows.retain(|row| !row.run && !row.spans.is_empty());
+    frame
+        .rows
+        .retain(|row| !row.explored && !row.spans.is_empty());
     frame
 }
 
@@ -169,9 +172,18 @@ fn raw_lines(state: &State, width: u16) -> Vec<String> {
         .into_iter()
         .map(|row| {
             let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+            // The kind icon of a tool row is in the gutter. It comes before the text.
+            let text = match row
+                .gutter
+                .as_ref()
+                .filter(|gutter| gutter.style.role == SpanRole::Gutter)
+            {
+                Some(gutter) if !row.explored => format!("{} {}", gutter.text, row.plain_text()),
+                _ => row.plain_text(),
+            };
             match fact.is_empty() {
-                true => row.plain_text(),
-                false => format!("{}  [{fact}]", row.plain_text()),
+                true => text,
+                false => format!("{text}  [{fact}]"),
             }
         })
         .collect()
@@ -582,8 +594,12 @@ fn a_long_title_in_compact_detail_ends_with_an_ellipsis_before_the_facts() {
     let rows = lines(&state, 40);
     assert!(rows[0].ends_with("… · +2 −1  [✓]"), "{rows:?}");
     assert_eq!(rows.iter().filter(|row| row.ends_with("[✓]")).count(), 1);
-    // The row has 37 columns of text, and the status icon takes 3 of them.
-    assert_eq!(rows[0].chars().count(), 32 + "  [✓]".chars().count());
+    // The text column has 35 columns, and the status icon takes 3 of them.
+    // The kind icon is in the gutter.
+    assert_eq!(
+        rows[0].chars().count(),
+        "▷ ".chars().count() + 32 + "  [✓]".chars().count()
+    );
 }
 
 // Scenario: tool-calls > Title > Long title in full detail
@@ -637,16 +653,16 @@ fn a_line_break_in_a_compact_title_shows_as_a_space() {
 // Scenario: tool-calls > Kinds > Kind table
 #[test]
 fn each_kind_shows_its_icon_in_its_row() {
+    // A read, a search and a fetch show as a child row of an opened Explored
+    // row, and each other kind as a tool row.
     let kinds = [
         (ToolKind::Read, "≡"),
         (ToolKind::Search, "⌕"),
+        (ToolKind::Fetch, "⇣"),
         (ToolKind::Edit, "✎"),
         (ToolKind::Delete, "⌫"),
         (ToolKind::Move, "⇄"),
         (ToolKind::Execute, "▷"),
-        (ToolKind::Think, "•"),
-        (ToolKind::Fetch, "⇣"),
-        (ToolKind::SwitchMode, "•"),
         (ToolKind::Other, "•"),
         (ToolKind::Unknown("_custom".into()), "•"),
     ];
@@ -662,7 +678,7 @@ fn each_kind_shows_its_icon_in_its_row() {
 
 // Scenario: tool-calls > Kinds > Think tool call with hidden thoughts
 #[test]
-fn a_think_tool_call_is_a_row_with_hidden_thoughts() {
+fn a_think_tool_call_shows_no_row_with_hidden_thoughts() {
     let mut state = state_with(Detail::Compact, |s| {
         s.transcript.thoughts = Thoughts::Hidden
     });
@@ -675,12 +691,16 @@ fn a_think_tool_call_is_a_row_with_hidden_thoughts() {
             ToolStatus::Completed,
         ),
     );
-    assert_eq!(lines(&state, 80), ["• Plan the steps  [✓]"]);
+    assert!(
+        raw_lines(&state, 80).is_empty(),
+        "{:?}",
+        raw_lines(&state, 80)
+    );
 }
 
-// Scenario: tool-calls > Compact detail > Completed read
+// Scenario: tool-calls > Output of an Explored row > Completed read with text
 #[test]
-fn compact_detail_shows_the_run_row_and_no_content_of_a_completed_tool_call() {
+fn compact_detail_shows_the_explored_row_and_no_content_of_a_completed_fetch() {
     let mut state = compact();
     send_folded(
         &mut state,
@@ -690,12 +710,12 @@ fn compact_detail_shows_the_run_row_and_no_content_of_a_completed_tool_call() {
             ..titled("t1", "Fetch", ToolStatus::Completed)
         },
     );
-    assert_eq!(raw_lines(&state, 80), ["fetched Fetch  [✓]"]);
+    assert_eq!(raw_lines(&state, 80), ["Explored 1 page  [✓]"]);
 }
 
-// Scenario: tool-calls > Compact detail > Folded diff
+// Scenario: tool-calls > Body in compact detail > Compact edit
 #[test]
-fn a_folded_run_shows_the_diff_counts_and_no_line_of_the_diff() {
+fn an_edit_row_shows_the_diff_counts_and_the_lines_of_the_diff() {
     let mut state = compact();
     send_folded(
         &mut state,
@@ -705,7 +725,19 @@ fn a_folded_run_shows_the_diff_counts_and_no_line_of_the_diff() {
             ..titled("t1", "Write", ToolStatus::Completed)
         },
     );
-    assert_eq!(raw_lines(&state, 80), ["edited a.txt +5 −0  [✓]"]);
+    assert_eq!(
+        raw_lines(&state, 80),
+        [
+            "✎ Write · +5 −0  [✓]",
+            "",
+            "  a.txt (new file)",
+            "    1 + n1",
+            "    2 + n2",
+            "    3 + n3",
+            "    4 + n4",
+            "    5 + n5",
+        ]
+    );
 }
 
 // Scenario: tool-calls > Diff in compact detail > Diff longer than the limit
@@ -723,7 +755,7 @@ fn a_long_diff_in_compact_detail_shows_the_limit_and_the_rest_count() {
     assert_eq!(rows[1], "a.txt (new file)");
     assert_eq!(rows[2], "1 + n1");
     assert_eq!(rows[41], "40 + n40");
-    assert_eq!(rows[42], "… +60 lines");
+    assert_eq!(rows[42], "… +60 lines · F4 review");
     assert_eq!(rows.len(), 43);
 }
 
@@ -743,24 +775,26 @@ fn a_diff_of_a_pending_tool_call_shows_under_the_row() {
     assert_eq!(rows[6], "5 + n5");
 }
 
-// Scenario: tool-calls > Failed tool call in compact detail > Long error text
+// Scenario: tool-calls > Output of a failed tool call > Long error text
 #[test]
-fn a_long_error_text_shows_the_limit_and_the_rest_count() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 5);
+fn a_long_error_text_shows_the_rest_count_and_the_last_lines() {
+    let mut state = state_with(Detail::Compact, |s| s.transcript.failed_output_lines = 20);
     send(
         &mut state,
         ToolCallUpdate {
-            content: Field::Value(vec![text(&numbered("e", 12))]),
+            content: Field::Value(vec![text(&numbered("e", 30))]),
             ..titled("t1", "Run", ToolStatus::Failed)
         },
     );
+    let rows = trimmed(&state);
+    assert_eq!(rows[1], "… +10 lines");
     assert_eq!(
-        trimmed(&state)[1..],
-        ["e1", "e2", "e3", "e4", "e5", "… +7 lines"]
+        rows[2..],
+        (11..=30).map(|n| format!("e{n}")).collect::<Vec<_>>()[..]
     );
 }
 
-// Scenario: tool-calls > Failed tool call in compact detail > Failed command
+// Scenario: tool-calls > Output of a failed tool call > Failed command
 #[test]
 fn a_failed_command_shows_the_end_of_its_output() {
     let mut state = compact();
@@ -775,13 +809,14 @@ fn a_failed_command_shows_the_end_of_its_output() {
     state.update(update(output("term1", &(numbered("l", 30) + "\n"))));
     let rows = trimmed(&state);
     assert_eq!(rows[0], "• Run · exit 1  [✗]");
+    assert_eq!(rows[1], "… +10 lines");
     assert_eq!(
-        rows[1..],
-        ["… +25 lines", "l26", "l27", "l28", "l29", "l30"]
+        rows[2..],
+        (11..=30).map(|n| format!("l{n}")).collect::<Vec<_>>()[..]
     );
 }
 
-// Scenario: tool-calls > Failed tool call in compact detail > Short error text
+// Scenario: tool-calls > Output of a failed tool call > Short error text
 #[test]
 fn a_short_error_text_shows_under_the_row_with_no_count() {
     let mut state = compact();
@@ -796,7 +831,7 @@ fn a_short_error_text_shows_under_the_row_with_no_count() {
     assert_eq!(rows[1..], ["Permission denied: rm"]);
 }
 
-// Requirement tool-calls > Failed tool call in compact detail: a block that is not text.
+// Requirement tool-calls > Output of a tool call: a block that is not text.
 #[test]
 fn a_failed_tool_call_shows_a_block_that_is_not_text_as_one_line() {
     let mut state = compact();
@@ -814,7 +849,7 @@ fn a_failed_tool_call_shows_a_block_that_is_not_text_as_one_line() {
     assert_eq!(trimmed(&state)[1..], ["[Image: image/png, 2.0 KiB]"]);
 }
 
-// Scenario: tool-calls > Running terminal in compact detail > Command that prints
+// Scenario: tool-calls > Output of a tool call > Command that prints
 #[test]
 fn a_running_terminal_shows_its_last_lines_in_compact_detail() {
     let mut state = compact();
@@ -827,12 +862,15 @@ fn a_running_terminal_shows_its_last_lines_in_compact_detail() {
     );
     state.update(update(terminal("term1", |_| {})));
     state.update(update(output("term1", &(numbered("l", 20) + "\n"))));
-    assert_eq!(trimmed(&state)[1..], ["l16", "l17", "l18", "l19", "l20"]);
+    assert_eq!(
+        trimmed(&state)[1..],
+        ["… +15 lines", "l16", "l17", "l18", "l19", "l20"]
+    );
 }
 
-// Scenario: tool-calls > Running terminal in compact detail > Command that ends well
+// Scenario: tool-calls > Output of a tool call > Command that ends well
 #[test]
-fn a_terminal_that_ended_well_shows_no_output() {
+fn a_terminal_that_ended_well_keeps_its_last_lines() {
     let mut state = compact();
     send(
         &mut state,
@@ -841,7 +879,7 @@ fn a_terminal_that_ended_well_shows_no_output() {
             ..titled("t1", "Run", ToolStatus::InProgress)
         },
     );
-    state.update(update(output("term1", "a\nb\nc\nd\ne\n")));
+    state.update(update(output("term1", &(numbered("l", 8) + "\n"))));
     state.update(update(terminal("term1", |t| t.exit = exit(Some(0), None))));
     send(
         &mut state,
@@ -850,7 +888,10 @@ fn a_terminal_that_ended_well_shows_no_output() {
             ..tool("t1")
         },
     );
-    assert_eq!(lines(&state, 80), ["• Run  [✓]"]);
+    assert_eq!(
+        trimmed(&state),
+        ["• Run  [✓]", "… +3 lines", "l4", "l5", "l6", "l7", "l8"]
+    );
 }
 
 // Scenario: tool-calls > Full detail > Completed tool call in full detail
@@ -900,10 +941,7 @@ fn a_small_raw_input_shows_under_its_heading_and_no_output_heading() {
         },
     );
     let raw = lines(&state, 80);
-    assert_eq!(
-        raw[1..],
-        ["  Input", "  {", "    \"path\": \"a.txt\"", "  }"]
-    );
+    assert_eq!(raw[1..], ["  Input", "  path: a.txt"]);
 }
 
 // Scenario: tool-calls > Raw input and raw output > Large raw output
@@ -944,13 +982,6 @@ fn read(state: &mut State, id: &str, status: ToolStatus) {
     send_folded(
         state,
         with_kind(id, &format!("Read {id}"), ToolKind::Read, status),
-    );
-}
-
-fn search(state: &mut State, id: &str, status: ToolStatus) {
-    send_folded(
-        state,
-        with_kind(id, &format!("Search {id}"), ToolKind::Search, status),
     );
 }
 
@@ -1563,7 +1594,7 @@ fn a_session_content_item_shows_the_subagent_line_in_compact_detail() {
     );
     assert_eq!(
         &raw_lines(&state, 80)[1..],
-        ["uses Task  [●]", "", "  → Subagent Review the tests"]
+        ["• Task  [●]", "", "  → Subagent Review the tests"]
     );
 }
 
@@ -1641,7 +1672,12 @@ fn the_selected_option_shows_in_full_detail() {
         Event::Key(Key::plain(lott_core::KeyCode::Char('1'))),
         base + Duration::from_millis(500),
     );
-    assert_eq!(under(&state), ["Permission: Yes, and don't ask again"]);
+    let rows = lines(&state, 80);
+    assert_eq!(rows[0], "• Run · allowed always  [✓]");
+    assert!(
+        rows.iter().all(|row| !row.contains("Permission:")),
+        "{rows:?}"
+    );
 }
 
 // Scenario: tool-calls > Permission outcome > Cancelled request
@@ -1661,7 +1697,7 @@ fn an_interrupt_gives_the_waiting_request_the_cancelled_outcome() {
     state.update(Event::Run(
         lott_core::action::action("app.interrupt").unwrap(),
     ));
-    assert_eq!(under(&state), ["Permission: cancelled"]);
+    assert_eq!(lines(&state, 80)[0], "• Run · cancelled  [⊘]");
 }
 
 fn end_turn(state: &mut State, reason: lott_core::model::StopReason) {
@@ -1915,10 +1951,10 @@ fn a_failed_tool_call_shows_its_error_text_as_markdown() {
     assert!(bold.style.bold);
 }
 
-// Requirement tool-calls > Failed tool call in compact detail: Markdown text within the limit.
+// Requirement tool-calls > Output of a failed tool call: Markdown text within the limit.
 #[test]
 fn a_long_markdown_error_text_is_cut_at_the_limit() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 3);
+    let mut state = state_with(Detail::Compact, |s| s.transcript.failed_output_lines = 3);
     let list: Vec<String> = (1..=10).map(|n| format!("**item{n}**")).collect();
     send(
         &mut state,
@@ -1928,8 +1964,9 @@ fn a_long_markdown_error_text_is_cut_at_the_limit() {
         },
     );
     let rows = trimmed(&state);
-    assert_eq!(rows.len(), 1 + 3 + 1);
-    assert_eq!(rows[4], "… +7 lines");
+    assert_eq!(rows.len(), 1 + 1 + 3);
+    assert_eq!(rows[1], "… +7 lines");
+    assert_eq!(rows[4], "item10");
 }
 
 // Requirement tool-calls > Raw input and raw output: a large minified value is pretty printed.
@@ -1971,18 +2008,18 @@ fn an_unknown_last_terminal_gives_no_exit_fact() {
     assert_eq!(lines(&state, 80)[0], "• Run  [✓]");
 }
 
-// Requirement tool-calls > Failed tool call in compact detail: an empty source line keeps its row.
+// Requirement tool-calls > Output of a failed tool call: an empty source line keeps its row.
 #[test]
 fn an_empty_line_of_a_failed_text_keeps_its_row_and_counts() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 3);
+    let mut state = state_with(Detail::Compact, |s| s.transcript.failed_output_lines = 3);
     send(
         &mut state,
         ToolCallUpdate {
-            content: Field::Value(vec![text("e1\n\ne3\ne4")]),
+            content: Field::Value(vec![text("e1\ne2\n\ne4")]),
             ..titled("t1", "Run", ToolStatus::Failed)
         },
     );
-    assert_eq!(trimmed(&state)[1..], ["e1", "", "e3", "… +1 lines"]);
+    assert_eq!(trimmed(&state)[1..], ["… +1 lines", "e2", "", "e4"]);
 }
 
 /// The tool call `t1` in progress, in the viewer, with the commands of the
@@ -2053,7 +2090,7 @@ fn x_on_a_tool_call_without_the_cancel_capability_sends_nothing() {
     );
 }
 
-// ---- Runs of tool calls ----
+// ---- Explored rows ----
 
 fn agent_says(state: &mut State, text: &str) {
     state.update(update(SessionUpdate::MessageChunk {
@@ -2063,502 +2100,20 @@ fn agent_says(state: &mut State, text: &str) {
     }));
 }
 
-fn thinks(state: &mut State, text: &str) {
-    state.update(update(SessionUpdate::MessageChunk {
-        kind: MessageKind::Thought,
-        id: None,
-        block: ContentBlock::Text(text.into()),
-    }));
-}
-
-// Scenario: tool-calls > Failed tool call in compact detail > Long error text
-#[test]
-fn a_folded_run_shows_the_error_text_in_column_six_with_the_rest_count() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 5);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![text(&numbered("e", 12))]),
-            ..titled("t1", "Run", ToolStatus::Failed)
+fn waiting(state: &mut State, request: &str, call: &str) {
+    state.update(update(SessionUpdate::RequestWaiting(PendingRequest {
+        id: request.into(),
+        kind: RequestKind::Permission {
+            tool_call: Some(call.into()),
+            options: Vec::new(),
+            details: None,
         },
-    );
-    assert_eq!(
-        raw_lines(&state, 80),
-        [
-            "used Run  [✗]",
-            "",
-            "  e1",
-            "  e2",
-            "  e3",
-            "  e4",
-            "  e5",
-            "  … +7 lines"
-        ]
-    );
-}
-
-// Scenario: tool-calls > Failed tool call in compact detail > Failed command
-#[test]
-fn a_folded_run_shows_the_end_of_the_output_of_a_failed_command() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 5);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..titled("t1", "Run", ToolStatus::Failed)
-        },
-    );
-    state.update(update(terminal("term1", |t| t.exit = exit(Some(1), None))));
-    state.update(update(output("term1", &(numbered("l", 30) + "\n"))));
-    let rows = raw_lines(&state, 80);
-    assert_eq!(rows[0], "used Run  [✗]");
-    assert_eq!(
-        &rows[1..],
-        [
-            "",
-            "  … +25 lines",
-            "  l26",
-            "  l27",
-            "  l28",
-            "  l29",
-            "  l30"
-        ]
-    );
-}
-
-// Scenario: tool-calls > Failed tool call in compact detail > Short error text
-#[test]
-fn a_short_error_text_shows_under_the_run_row_with_no_count() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![text("Permission denied: rm")]),
-            ..titled("t1", "Run", ToolStatus::Failed)
-        },
-    );
-    assert_eq!(
-        raw_lines(&state, 80),
-        ["used Run  [✗]", "", "  Permission denied: rm"]
-    );
-}
-
-// Scenario: tool-calls > Running terminal in compact detail > Command that prints
-#[test]
-fn a_folded_run_shows_the_last_lines_of_a_terminal_that_runs() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 5);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..titled("t1", "Run", ToolStatus::InProgress)
-        },
-    );
-    state.update(update(terminal("term1", |_| {})));
-    state.update(update(output("term1", &(numbered("l", 20) + "\n"))));
-    let rows = raw_lines(&state, 80);
-    assert_eq!(rows[0], "uses Run  [●]");
-    assert_eq!(
-        &rows[1..],
-        ["", "  l16", "  l17", "  l18", "  l19", "  l20"]
-    );
-}
-
-// Scenario: tool-calls > Running terminal in compact detail > Command that ends well
-#[test]
-fn a_folded_run_shows_no_output_of_a_terminal_that_ended_well() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..titled("t1", "Run", ToolStatus::InProgress)
-        },
-    );
-    state.update(update(terminal("term1", |_| {})));
-    state.update(update(output("term1", &(numbered("l", 5) + "\n"))));
-    state.update(update(terminal("term1", |t| t.exit = exit(Some(0), None))));
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("t1")
-        },
-    );
-    assert_eq!(raw_lines(&state, 80), ["used Run  [✓]"]);
-}
-
-// Scenario: tool-calls > Groups of tool calls > Reads and a search
-#[test]
-fn reads_and_a_search_next_to_each_other_show_as_one_run_row() {
-    let mut state = compact();
-    for id in ["a", "b", "c"] {
-        read(&mut state, id, ToolStatus::Completed);
-    }
-    search(&mut state, "d", ToolStatus::Completed);
-    assert_eq!(raw_lines(&state, 80), ["explored 4 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Groups of tool calls > Only reads
-#[test]
-fn two_reads_show_as_one_run_row() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Groups of tool calls > One read alone
-#[test]
-fn one_read_between_messages_is_a_run_row() {
-    let mut state = compact();
-    agent_says(&mut state, "before");
-    send_folded(
-        &mut state,
-        with_kind("t1", "Read a.txt", ToolKind::Read, ToolStatus::Completed),
-    );
-    agent_says(&mut state, "after");
-    let rows = raw_lines(&state, 80);
-    assert!(
-        rows.contains(&"explored 1 file  [✓]".to_owned()),
-        "{rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("Read a.txt")),
-        "{rows:?}"
-    );
-}
-
-// Scenario: tool-calls > Groups of tool calls > Hidden thought between two reads
-#[test]
-fn a_hidden_thought_does_not_separate_two_reads() {
-    let mut state = state_with(Detail::Compact, |s| {
-        s.transcript.thoughts = Thoughts::Hidden
-    });
-    read(&mut state, "a", ToolStatus::Completed);
-    thinks(&mut state, "hmm");
-    read(&mut state, "b", ToolStatus::Completed);
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Groups of tool calls > Run of four kinds
-#[test]
-fn a_run_of_four_kinds_shows_one_phrase_for_each_kind() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    search(&mut state, "b", ToolStatus::Completed);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![diff("/work/src/parser.rs", Some("a"), "b")]),
-            ..with_kind("c", "Edit", ToolKind::Edit, ToolStatus::Completed)
-        },
-    );
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..with_kind("d", "Run", ToolKind::Execute, ToolStatus::Completed)
-        },
-    );
-    state.update(update(terminal("term1", |t| {
-        t.command = Field::Value("cargo test".into());
-        t.exit = exit(Some(0), None);
     })));
-    assert_eq!(
-        raw_lines(&state, 80),
-        ["explored 2 files · edited parser.rs +1 −1 · ran cargo test  [✓]"]
-    );
 }
 
-// Scenario: tool-calls > Tool calls that are not in a group > Failed read between reads
+// Scenario: tool-calls > Status of an Explored row > Status table
 #[test]
-fn a_failed_read_between_reads_stays_in_the_run() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    send_folded(
-        &mut state,
-        with_kind("c", "Read b.txt", ToolKind::Read, ToolStatus::Failed),
-    );
-    read(&mut state, "d", ToolStatus::Completed);
-    read(&mut state, "e", ToolStatus::Completed);
-    assert_eq!(raw_lines(&state, 80), ["explored 5 files  [✗]"]);
-}
-
-// Scenario: tool-calls > Tool calls that are not in a group > Full detail
-#[test]
-fn full_detail_shows_the_run_row_and_each_tool_call_under_it() {
-    let mut state = full();
-    for id in ["a", "b", "c"] {
-        read(&mut state, id, ToolStatus::Completed);
-    }
-    assert_eq!(
-        raw_lines(&state, 80),
-        [
-            "explored 3 files  [✓]",
-            "≡ Read a  [✓]",
-            "≡ Read b  [✓]",
-            "≡ Read c  [✓]"
-        ]
-    );
-}
-
-// Scenario: tool-calls > Tool calls that are not in a group > Shown thought between two reads
-#[test]
-fn a_shown_thought_between_two_reads_makes_two_runs() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.thoughts = Thoughts::Shown);
-    read(&mut state, "a", ToolStatus::Completed);
-    thinks(&mut state, "hmm");
-    read(&mut state, "b", ToolStatus::Completed);
-    let rows = raw_lines(&state, 80);
-    let runs: Vec<&String> = rows.iter().filter(|row| row.contains("explored")).collect();
-    assert_eq!(runs, ["explored 1 file  [✓]", "explored 1 file  [✓]"]);
-    let thought = rows
-        .iter()
-        .position(|row| row.contains("hmm"))
-        .expect("the thought");
-    let first = rows
-        .iter()
-        .position(|row| row.contains("explored"))
-        .unwrap();
-    let last = rows
-        .iter()
-        .rposition(|row| row.contains("explored"))
-        .unwrap();
-    assert!(first < thought && thought < last, "{rows:?}");
-}
-
-// Scenario: tool-calls > Updates of a group > Read that completes
-#[test]
-fn a_read_that_completes_changes_the_words_of_its_run_row() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    read(&mut state, "c", ToolStatus::InProgress);
-    assert_eq!(raw_lines(&state, 80), ["explores 3 files  [●]"]);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("c")
-        },
-    );
-    assert_eq!(raw_lines(&state, 80), ["explored 3 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Updates of a group > New content for a read of a group
-#[test]
-fn new_content_for_a_read_of_a_run_does_not_open_the_run() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    send_folded(&mut state, content("a", vec![text("new body")]));
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Requirement tool-calls > Updates of a group: a new tool call joins the run.
-#[test]
-fn a_new_tool_call_directly_after_a_run_joins_it() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    read(&mut state, "c", ToolStatus::Completed);
-    assert_eq!(raw_lines(&state, 80), ["explored 3 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Words of a run row > Phrase table
-#[test]
-fn each_kind_has_its_phrase_in_the_run_row() {
-    let call =
-        |id: &str, title: &str, kind: ToolKind| with_kind(id, title, kind, ToolStatus::Completed);
-    let edit = |id: &str, path: &str, old: &str, new: &str| ToolCallUpdate {
-        content: Field::Value(vec![diff(path, Some(old), new)]),
-        ..call(id, "Edit", ToolKind::Edit)
-    };
-    let table: Vec<(Vec<ToolCallUpdate>, &str)> = vec![
-        (vec![call("a", "Read a", ToolKind::Read)], "explored 1 file"),
-        (
-            vec![
-                call("a", "Read a", ToolKind::Read),
-                call("b", "Read b", ToolKind::Read),
-                call("c", "Search", ToolKind::Search),
-            ],
-            "explored 3 files",
-        ),
-        (
-            vec![edit("a", "/work/src/parser.rs", "x", "y")],
-            "edited parser.rs +1 −1",
-        ),
-        (
-            vec![
-                edit("a", "/work/a.rs", "1\n2\n3", "1\nx\ny\nz\nw"),
-                edit("b", "/work/b.rs", "q", "q\nr"),
-            ],
-            "edited 2 files +5 −2",
-        ),
-        (
-            vec![ToolCallUpdate {
-                locations: Field::Value(vec![lott_core::model::Location {
-                    path: PathBuf::from("/work/old.rs"),
-                    line: None,
-                }]),
-                ..call("a", "Delete", ToolKind::Delete)
-            }],
-            "deleted old.rs",
-        ),
-        (
-            vec![ToolCallUpdate {
-                locations: Field::Value(vec![lott_core::model::Location {
-                    path: PathBuf::from("/work/a.rs"),
-                    line: None,
-                }]),
-                ..call("a", "Move", ToolKind::Move)
-            }],
-            "moved a.rs",
-        ),
-        (
-            vec![call("a", "Terminal", ToolKind::Execute)],
-            "ran Terminal",
-        ),
-        (
-            vec![
-                call("a", "Terminal", ToolKind::Execute),
-                call("b", "Terminal", ToolKind::Execute),
-                call("c", "Terminal", ToolKind::Execute),
-            ],
-            "ran 3 commands",
-        ),
-        (
-            vec![call("a", "Fetch docs.rs", ToolKind::Fetch)],
-            "fetched Fetch docs.rs",
-        ),
-        (
-            vec![
-                call("a", "Fetch a", ToolKind::Fetch),
-                call("b", "Fetch b", ToolKind::Fetch),
-            ],
-            "fetched 2 pages",
-        ),
-        (
-            vec![call("a", "Ask the user", ToolKind::Other)],
-            "used Ask the user",
-        ),
-        (
-            vec![
-                call("a", "Plan", ToolKind::Think),
-                call("b", "Plan more", ToolKind::Think),
-            ],
-            "used 2 tools",
-        ),
-    ];
-    for (calls, phrase) in table {
-        let mut state = compact();
-        for call in calls {
-            send_folded(&mut state, call);
-        }
-        assert_eq!(raw_lines(&state, 80), [format!("{phrase}  [✓]")]);
-    }
-}
-
-// Scenario: tool-calls > Words of a run row > Phrase table
-#[test]
-fn an_execute_tool_call_with_a_command_shows_its_command_in_the_phrase() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..with_kind("a", "Terminal", ToolKind::Execute, ToolStatus::Completed)
-        },
-    );
-    state.update(update(terminal("term1", |t| {
-        t.command = Field::Value("cargo test".into());
-        t.exit = exit(Some(0), None);
-    })));
-    assert_eq!(raw_lines(&state, 80), ["ran cargo test  [✓]"]);
-}
-
-// Scenario: tool-calls > Words of a run row > Present verb
-#[test]
-fn a_phrase_with_a_tool_call_that_works_has_the_present_verb_and_the_role_text() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..with_kind("b", "Terminal", ToolKind::Execute, ToolStatus::InProgress)
-        },
-    );
-    state.update(update(terminal("term1", |t| {
-        t.command = Field::Value("cargo test".into())
-    })));
-    assert_eq!(
-        raw_lines(&state, 80),
-        ["explored 1 file · runs cargo test  [●]"]
-    );
-    let frame = state.transcript_frame(80, 20);
-    let roles: Vec<(String, SpanRole)> = frame.rows[0]
-        .spans
-        .iter()
-        .map(|span| (span.text.clone(), span.style.role))
-        .collect();
-    assert_eq!(
-        roles,
-        [
-            ("explored 1 file".to_owned(), SpanRole::ToolText),
-            (" · ".to_owned(), SpanRole::ToolText),
-            ("runs cargo test".to_owned(), SpanRole::Text),
-        ]
-    );
-}
-
-// Scenario: tool-calls > Words of a run row > Present verb table
-#[test]
-fn each_open_phrase_starts_with_its_present_verb() {
-    let table = [
-        (ToolKind::Read, "explores"),
-        (ToolKind::Edit, "edits"),
-        (ToolKind::Delete, "deletes"),
-        (ToolKind::Move, "moves"),
-        (ToolKind::Execute, "runs"),
-        (ToolKind::Fetch, "fetches"),
-        (ToolKind::Other, "uses"),
-    ];
-    for (kind, verb) in table {
-        let mut state = compact();
-        send_folded(
-            &mut state,
-            with_kind("a", "Work", kind, ToolStatus::InProgress),
-        );
-        assert!(
-            raw_lines(&state, 80)[0].starts_with(&format!("{verb} ")),
-            "{verb}"
-        );
-    }
-}
-
-// Scenario: tool-calls > Name in a run phrase > Edit with a location and no diff
-#[test]
-fn the_name_of_an_edit_with_no_diff_is_the_last_part_of_its_location() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            locations: Field::Value(vec![lott_core::model::Location {
-                path: PathBuf::from("/work/src/lib.rs"),
-                line: None,
-            }]),
-            ..with_kind("a", "Edit", ToolKind::Edit, ToolStatus::Completed)
-        },
-    );
-    assert_eq!(raw_lines(&state, 80), ["edited lib.rs  [✓]"]);
-}
-
-// Scenario: tool-calls > Status of a run > Run status table
-#[test]
-fn the_run_row_shows_the_first_status_of_the_table_that_applies() {
+fn the_explored_row_shows_the_first_status_of_the_table_that_applies() {
     let table = [
         (vec![ToolStatus::InProgress, ToolStatus::Failed], "●"),
         (vec![ToolStatus::Pending, ToolStatus::Failed], "○"),
@@ -2578,9 +2133,9 @@ fn the_run_row_shows_the_first_status_of_the_table_that_applies() {
     }
 }
 
-// Scenario: tool-calls > Status of a run > Run in progress
+// Scenario: tool-calls > Status of an Explored row > Explored row in progress
 #[test]
-fn a_run_in_progress_shows_the_seconds_since_its_first_start() {
+fn an_explored_row_in_progress_shows_the_seconds_since_its_first_start() {
     let mut state = compact();
     let base = Instant::now();
     send_folded_at(
@@ -2589,17 +2144,22 @@ fn a_run_in_progress_shows_the_seconds_since_its_first_start() {
         base,
     );
     state.update_at(Event::Tick, base + Duration::from_secs(3));
-    assert_eq!(raw_lines(&state, 80), ["explores 1 file  [● 3s]"]);
+    assert_eq!(raw_lines(&state, 80), ["Exploring Read a  [● 3s]"]);
 }
 
-// Scenario: tool-calls > Status of a run > Waiting run with no duration
+// Scenario: tool-calls > Tool row that waits for the user > Waiting tool row
 #[test]
-fn a_run_that_waits_for_the_user_shows_waits_for_you_and_no_duration() {
+fn a_tool_row_that_waits_shows_waits_for_you_the_bar_and_no_duration() {
     let mut state = compact();
     let base = Instant::now();
     send_folded_at(
         &mut state,
-        with_kind("a", "Edit", ToolKind::Edit, ToolStatus::InProgress),
+        with_kind(
+            "a",
+            "rm -rf build",
+            ToolKind::Execute,
+            ToolStatus::InProgress,
+        ),
         base,
     );
     state.update_at(
@@ -2618,13 +2178,25 @@ fn a_run_that_waits_for_the_user_shows_waits_for_you_and_no_duration() {
         base + Duration::from_secs(5),
     );
     let rows = raw_lines(&state, 80);
-    assert!(rows[0].ends_with("[○ waits for you]"), "{rows:?}");
-    assert!(!rows[0].contains("5s"), "{rows:?}");
+    assert_eq!(rows[0], "▷ rm -rf build  [○ waits for you]");
+    let frame = state.transcript_frame(80, 20);
+    let row = &frame.rows[0];
+    let bar = row.bar.as_ref().expect("the bar of the waiting row");
+    assert_eq!(bar.text, "▌");
+    assert_eq!(bar.style.role, SpanRole::Attention);
+    assert!(
+        row.fact
+            .iter()
+            .all(|span| span.style.role == SpanRole::Attention)
+    );
+    // The request ends: the bar goes away.
+    state.update(update(SessionUpdate::RequestEnded("r1".into())));
+    assert!(state.transcript_frame(80, 20).rows[0].bar.is_none());
 }
 
-// Scenario: tool-calls > Status of a run > Completed run
+// Scenario: tool-calls > Status of an Explored row > Completed Explored row
 #[test]
-fn a_completed_run_shows_the_time_from_the_first_start_to_the_last_end() {
+fn a_completed_explored_row_shows_the_time_from_the_first_start_to_the_last_end() {
     let mut state = compact();
     let base = Instant::now();
     send_folded_at(
@@ -2637,388 +2209,44 @@ fn a_completed_run_shows_the_time_from_the_first_start_to_the_last_end() {
         with_kind("b", "Read b", ToolKind::Read, ToolStatus::InProgress),
         base + Duration::from_secs(1),
     );
-    send_folded_at(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("a")
-        },
-        base + Duration::from_secs(2),
-    );
-    send_folded_at(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("b")
-        },
-        base + Duration::from_millis(4300),
-    );
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓ 4.3s]"]);
-}
-
-// Scenario: tool-calls > Run that waits for the user > Waiting run
-#[test]
-fn a_run_that_waits_has_the_bar_of_attention_in_column_zero() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    send_folded(
-        &mut state,
-        with_kind("b", "Edit", ToolKind::Edit, ToolStatus::Pending),
-    );
-    state.update(update(SessionUpdate::RequestWaiting(PendingRequest {
-        id: "r1".into(),
-        kind: RequestKind::Permission {
-            tool_call: Some("b".into()),
-            options: Vec::new(),
-            details: None,
-        },
-    })));
-    let frame = state.transcript_frame(80, 20);
-    let run = &frame.rows[0];
-    let bar = run.bar.as_ref().expect("the bar of the waiting run");
-    assert_eq!(bar.text, "▌");
-    assert_eq!(bar.style.role, SpanRole::Attention);
-    assert!(
-        run.fact
-            .iter()
-            .all(|span| span.style.role == SpanRole::Attention)
-    );
-    assert_eq!(
-        raw_lines(&state, 80)[0],
-        "explored 1 file · edits Edit  [○ waits for you]"
-    );
-    // The request ends: the bar goes away.
-    state.update(update(SessionUpdate::RequestEnded("r1".into())));
-    assert!(state.transcript_frame(80, 20).rows[0].bar.is_none());
-}
-
-// Requirement tool-calls > Run that waits for the user: the only run row with attention.
-#[test]
-fn only_one_run_row_has_the_bar_of_attention() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Pending);
-    agent_says(&mut state, "between");
-    read(&mut state, "b", ToolStatus::Pending);
-    for (id, call) in [("r1", "a"), ("r2", "b")] {
-        state.update(update(SessionUpdate::RequestWaiting(PendingRequest {
-            id: id.into(),
-            kind: RequestKind::Permission {
-                tool_call: Some(call.into()),
-                options: Vec::new(),
-                details: None,
-            },
-        })));
-    }
-    let frame = state.transcript_frame(80, 20);
-    let barred = frame.rows.iter().filter(|row| row.bar.is_some()).count();
-    assert_eq!(barred, 1);
-}
-
-// Scenario: tool-calls > Opened run > Run opened with Enter
-#[test]
-fn enter_on_a_run_in_the_viewer_opens_it_in_place_and_marks_its_rows() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        with_kind(
-            "a",
-            "Read src/parser.rs",
-            ToolKind::Read,
-            ToolStatus::Completed,
-        ),
-    );
-    send_folded(
-        &mut state,
-        with_kind(
-            "b",
-            "Search for parse",
-            ToolKind::Search,
-            ToolStatus::Completed,
-        ),
-    );
-    press(&mut state, "f3");
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-    press(&mut state, "enter");
-    assert_eq!(
-        raw_lines(&state, 80),
-        [
-            "explored 2 files  [✓]",
-            "≡ Read src/parser.rs  [✓]",
-            "⌕ Search for parse  [✓]"
-        ]
-    );
-    let frame = state.viewer_frame(80, 20).expect("the viewer");
-    let marked: Vec<bool> = frame.rows.iter().map(|row| row.marked).collect();
-    assert_eq!(marked, [true, true, true]);
-    assert_eq!(
-        frame.rows[0].row.gutter.as_ref().map(|g| g.text.as_str()),
-        Some("▾")
-    );
-}
-
-// Scenario: tool-calls > Opened run > Run opened with Enter
-#[test]
-fn a_tool_row_of_an_opened_run_has_no_hairline_and_its_body_follows_after_an_empty_row() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![diff("/work/a.txt", None, "x")]),
-            ..with_kind("a", "Write", ToolKind::Edit, ToolStatus::Completed)
-        },
-    );
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    let frame = state.transcript_frame(80, 20);
-    let rows: Vec<String> = frame.rows.iter().map(|row| row.plain_text()).collect();
-    assert!(rows[1].starts_with("✎ Write"), "{rows:?}");
-    assert!(rows[2].is_empty(), "{rows:?}");
-    assert!(
-        rows[3..].iter().all(|row| row.starts_with("  ")),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .all(|row| !row.contains('│') && !row.contains('|')),
-        "{rows:?}"
-    );
-}
-
-// Scenario: tool-calls > Group in the viewer > Open a group
-#[test]
-fn enter_on_a_tool_row_of_an_open_run_shows_and_folds_the_detail_of_that_tool_call() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    send_folded(
-        &mut state,
-        ToolCallUpdate {
-            content: Field::Value(vec![text("body of b")]),
-            ..with_kind("b", "Read b", ToolKind::Read, ToolStatus::Completed)
-        },
-    );
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    // The cursor goes from the run row to the tool rows.
-    press(&mut state, "down");
-    press(&mut state, "down");
-    assert_eq!(state.viewer_cursor(), Some(1));
-    assert!(
-        !raw_lines(&state, 80)
-            .iter()
-            .any(|row| row.contains("body of b"))
-    );
-    press(&mut state, "enter");
-    assert!(
-        raw_lines(&state, 80)
-            .iter()
-            .any(|row| row.contains("body of b"))
-    );
-    assert_eq!(state.viewer_cursor(), Some(1));
-    press(&mut state, "enter");
-    assert!(
-        !raw_lines(&state, 80)
-            .iter()
-            .any(|row| row.contains("body of b"))
-    );
-}
-
-// Scenario: tool-calls > Group in the viewer > Open a group
-#[test]
-fn enter_on_the_run_row_of_an_open_run_folds_it() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    assert_eq!(raw_lines(&state, 80).len(), 3);
-    press(&mut state, "up");
-    press(&mut state, "enter");
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Group in the viewer > Open a group
-#[test]
-fn the_run_folds_again_when_toggle_all_folds_each_item() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    // A tool call shows folded detail, so the key opens each one.
-    press(&mut state, "a");
-    assert_eq!(raw_lines(&state, 80).len(), 3);
-    // Each tool call and the run are open, so the key folds them.
-    press(&mut state, "a");
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Group in the viewer > Open a group
-#[test]
-fn the_run_folds_again_after_the_detail_toggle() {
-    let mut state = compact();
-    read(&mut state, "a", ToolStatus::Completed);
-    read(&mut state, "b", ToolStatus::Completed);
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    press(&mut state, "ctrl+o");
-    press(&mut state, "ctrl+o");
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓]"]);
-}
-
-// Scenario: tool-calls > Group in the viewer > Count of the items
-#[test]
-fn a_folded_run_is_one_item_of_the_viewer() {
-    let mut state = compact();
-    state.update(update(SessionUpdate::MessageChunk {
-        kind: MessageKind::User,
-        id: None,
-        block: ContentBlock::Text("go".into()),
-    }));
-    agent_says(&mut state, "first");
-    for id in ["a", "b", "c", "d"] {
-        read(&mut state, id, ToolStatus::Completed);
-    }
-    agent_says(&mut state, "last");
-    press(&mut state, "f3");
-    press(&mut state, "up");
-    let status = state.viewer_frame(80, 20).expect("the viewer").status;
-    assert!(status.contains("item 3 of 4"), "{status}");
-}
-
-// Scenario: tool-calls > Run row on a narrow screen > Run at 40 columns
-#[test]
-fn a_run_row_that_does_not_fit_shows_the_count_and_the_diff_counts() {
-    let mut state = compact();
-    let base = Instant::now();
-    let calls = [
-        ToolCallUpdate {
-            ..with_kind("a", "Read a", ToolKind::Read, ToolStatus::InProgress)
-        },
-        ToolCallUpdate {
-            ..with_kind("b", "Read b", ToolKind::Read, ToolStatus::InProgress)
-        },
-        ToolCallUpdate {
-            content: Field::Value(vec![diff("/work/src/parser.rs", Some("a"), "b")]),
-            ..with_kind("c", "Edit", ToolKind::Edit, ToolStatus::InProgress)
-        },
-        ToolCallUpdate {
-            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
-            ..with_kind("d", "Run", ToolKind::Execute, ToolStatus::InProgress)
-        },
-    ];
-    for call in calls {
-        send_folded_at(&mut state, call, base);
-    }
-    state.update_at(
-        update(terminal("term1", |t| {
-            t.command = Field::Value("cargo test".into())
-        })),
-        base,
-    );
-    for id in ["a", "b", "c", "d"] {
+    for (id, at) in [("a", 2000), ("b", 4300)] {
         send_folded_at(
             &mut state,
             ToolCallUpdate {
                 status: Field::Value(ToolStatus::Completed),
                 ..tool(id)
             },
-            base + Duration::from_millis(4300),
+            base + Duration::from_millis(at),
         );
     }
+    assert_eq!(raw_lines(&state, 80), ["Explored 2 files  [✓ 4.3s]"]);
+}
+
+// Scenario: tool-calls > Tool row that waits for the user > Waiting read
+#[test]
+fn only_the_explored_row_of_the_waiting_read_has_the_bar_of_attention() {
+    let mut state = compact();
+    read(&mut state, "a", ToolStatus::Pending);
+    agent_says(&mut state, "between");
+    read(&mut state, "b", ToolStatus::Completed);
+    waiting(&mut state, "r1", "a");
+    let frame = state.transcript_frame(80, 20);
+    let barred: Vec<String> = frame
+        .rows
+        .iter()
+        .filter(|row| row.bar.is_some())
+        .map(|row| row.plain_text())
+        .collect();
+    assert_eq!(barred, ["Exploring Read a"]);
     assert_eq!(
-        raw_lines(&state, 80),
-        ["explored 2 files · edited parser.rs +1 −1 · ran cargo test  [✓ 4.3s]"]
+        raw_lines(&state, 80)[0],
+        "Exploring Read a  [○ waits for you]"
     );
-    let narrow = raw_lines(&state, 40);
-    assert!(narrow[0].starts_with("4 tool calls +1 −1"), "{narrow:?}");
-    assert!(narrow[0].ends_with("[✓ 4.3s]"), "{narrow:?}");
 }
 
-// Scenario: tool-calls > Run row on a narrow screen > Run at 40 columns
+// Requirement tool-calls > Status of an Explored row: a tool call that ends from `pending` counts from its first update.
 #[test]
-fn a_run_row_of_one_tool_call_that_does_not_fit_shows_one_tool_call() {
-    let mut state = compact();
-    send_folded(
-        &mut state,
-        with_kind(
-            "a",
-            &"x".repeat(60),
-            ToolKind::Execute,
-            ToolStatus::Completed,
-        ),
-    );
-    assert_eq!(raw_lines(&state, 40)[0], "1 tool call  [✓]");
-}
-
-// Requirement tool-calls > Run row on a narrow screen: words that do not fit end with an ellipsis.
-#[test]
-fn the_words_of_a_run_row_end_with_an_ellipsis_when_even_the_count_does_not_fit() {
-    let mut state = compact();
-    for id in ["a", "b", "c"] {
-        read(&mut state, id, ToolStatus::Completed);
-    }
-    let rows = raw_lines(&state, 14);
-    assert!(rows[0].contains('…'), "{rows:?}");
-}
-
-// Scenario: transcript > Jumps in the viewer > Next tool row of an open run
-#[test]
-fn the_next_tool_key_moves_from_a_tool_row_to_the_next_tool_row_of_an_open_run() {
-    let mut state = compact();
-    for id in ["a", "b", "c"] {
-        read(&mut state, id, ToolStatus::Completed);
-    }
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    // The run row, then one stop for each tool row.
-    press(&mut state, "down");
-    assert_eq!(state.viewer_cursor(), Some(0));
-    press(&mut state, "]");
-    assert_eq!(state.viewer_cursor(), Some(1));
-    press(&mut state, "]");
-    assert_eq!(state.viewer_cursor(), Some(2));
-    press(&mut state, "[");
-    assert_eq!(state.viewer_cursor(), Some(1));
-}
-
-// Scenario: transcript > Jumps in the viewer > Next tool call
-#[test]
-fn the_next_tool_key_moves_from_a_message_to_a_folded_run() {
-    let mut state = compact();
-    state.update(update(SessionUpdate::MessageChunk {
-        kind: MessageKind::User,
-        id: None,
-        block: ContentBlock::Text("go".into()),
-    }));
-    agent_says(&mut state, "first");
-    agent_says(&mut state, "second");
-    send_folded(&mut state, titled("t1", "Work", ToolStatus::Completed));
-    press(&mut state, "f3");
-    press(&mut state, "g");
-    assert_eq!(state.viewer_cursor(), Some(0));
-    press(&mut state, "]");
-    assert_eq!(state.viewer_cursor(), Some(2));
-}
-
-// Scenario: tool-calls > Duration format > Stopped tool call
-#[test]
-fn a_run_with_a_tool_call_that_lott_stopped_shows_no_duration() {
-    let mut state = compact();
-    running_state(&mut state);
-    let base = Instant::now();
-    send_folded_at(
-        &mut state,
-        titled("t1", "Work", ToolStatus::InProgress),
-        base,
-    );
-    end_turn(&mut state, lott_core::model::StopReason::EndTurn);
-    state.update_at(Event::Tick, base + Duration::from_secs(10));
-    assert_eq!(raw_lines(&state, 80)[0], "used Work  [◌]");
-}
-
-// Scenario: tool-calls > Status of a run > Completed run
-#[test]
-fn a_run_with_a_tool_call_that_ends_from_pending_counts_from_its_first_update() {
+fn an_explored_row_with_a_call_that_ends_from_pending_counts_from_its_first_update() {
     let mut state = compact();
     let base = Instant::now();
     send_folded_at(
@@ -3026,33 +2254,23 @@ fn a_run_with_a_tool_call_that_ends_from_pending_counts_from_its_first_update() 
         with_kind("a", "Read a", ToolKind::Read, ToolStatus::InProgress),
         base,
     );
-    send_folded_at(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("a")
-        },
-        base + Duration::from_secs(1),
-    );
+    let complete = |id: &str| ToolCallUpdate {
+        status: Field::Value(ToolStatus::Completed),
+        ..tool(id)
+    };
+    send_folded_at(&mut state, complete("a"), base + Duration::from_secs(1));
     send_folded_at(
         &mut state,
         with_kind("b", "Read b", ToolKind::Read, ToolStatus::Pending),
         base + Duration::from_secs(1),
     );
-    send_folded_at(
-        &mut state,
-        ToolCallUpdate {
-            status: Field::Value(ToolStatus::Completed),
-            ..tool("b")
-        },
-        base + Duration::from_secs(3),
-    );
-    assert_eq!(raw_lines(&state, 80), ["explored 2 files  [✓ 3.0s]"]);
+    send_folded_at(&mut state, complete("b"), base + Duration::from_secs(3));
+    assert_eq!(raw_lines(&state, 80), ["Explored 2 files  [✓ 3.0s]"]);
 }
 
-// Scenario: tool-calls > Status of a run > Run in progress
+// Requirement tool-calls > Status of an Explored row: an open row counts from its first start.
 #[test]
-fn a_run_in_progress_counts_from_the_first_update_of_a_call_that_ended_from_pending() {
+fn an_explored_row_in_progress_counts_from_the_first_update_of_a_call_that_ended_from_pending() {
     let mut state = compact();
     let base = Instant::now();
     send_folded_at(
@@ -3074,12 +2292,28 @@ fn a_run_in_progress_counts_from_the_first_update_of_a_call_that_ended_from_pend
         base + Duration::from_secs(3),
     );
     state.update_at(Event::Tick, base + Duration::from_secs(4));
-    assert_eq!(raw_lines(&state, 80), ["explores 2 files  [● 4s]"]);
+    assert_eq!(raw_lines(&state, 80), ["Exploring Read b  [● 4s]"]);
+}
+
+// Scenario: tool-calls > Duration format > Stopped tool call
+#[test]
+fn a_tool_call_that_lott_stopped_shows_no_duration() {
+    let mut state = compact();
+    running_state(&mut state);
+    let base = Instant::now();
+    send_folded_at(
+        &mut state,
+        titled("t1", "Work", ToolStatus::InProgress),
+        base,
+    );
+    end_turn(&mut state, lott_core::model::StopReason::EndTurn);
+    state.update_at(Event::Tick, base + Duration::from_secs(10));
+    assert_eq!(raw_lines(&state, 80)[0], "• Work  [◌]");
 }
 
 // Scenario: tool-calls > Duration format > Duration table
 #[test]
-fn a_run_of_a_replayed_open_tool_call_shows_no_duration() {
+fn an_explored_row_of_a_replayed_open_tool_call_shows_no_duration() {
     let mut state = compact();
     let base = Instant::now();
     state.update_at(
@@ -3096,13 +2330,149 @@ fn a_run_of_a_replayed_open_tool_call_shows_no_duration() {
         base,
     );
     state.update_at(Event::Tick, base + Duration::from_secs(3));
-    assert_eq!(raw_lines(&state, 80), ["explores 1 file  [●]"]);
+    assert_eq!(raw_lines(&state, 80), ["Exploring Work  [●]"]);
 }
 
-// Scenario: tool-calls > Name in a run phrase > Edit with a location and no diff
+// Scenario: tool-calls > Tool rows in the viewer > Open an Explored row
+#[test]
+fn enter_on_an_explored_row_in_the_viewer_opens_it_in_place_and_marks_its_rows() {
+    let mut state = compact();
+    send_folded(
+        &mut state,
+        with_kind(
+            "a",
+            "Read src/parser.rs",
+            ToolKind::Read,
+            ToolStatus::Completed,
+        ),
+    );
+    send_folded(
+        &mut state,
+        with_kind(
+            "b",
+            "Search for parse",
+            ToolKind::Search,
+            ToolStatus::Completed,
+        ),
+    );
+    press(&mut state, "f3");
+    assert_eq!(raw_lines(&state, 80), ["Explored 1 file, 1 search  [✓]"]);
+    press(&mut state, "enter");
+    assert_eq!(
+        raw_lines(&state, 80),
+        [
+            "Explored 1 file, 1 search  [✓]",
+            "≡ Read src/parser.rs  [✓]",
+            "⌕ Search for parse  [✓]"
+        ]
+    );
+    let frame = state.viewer_frame(80, 20).expect("the viewer");
+    let marked: Vec<bool> = frame.rows.iter().map(|row| row.marked).collect();
+    assert_eq!(marked, [true, true, true]);
+    assert_eq!(
+        frame.rows[0].row.gutter.as_ref().map(|g| g.text.as_str()),
+        Some("▾")
+    );
+}
+
+// Requirement tool-calls > Tool rows in the viewer: the Explored row folds again.
+#[test]
+fn enter_on_an_opened_explored_row_folds_it() {
+    let mut state = compact();
+    read(&mut state, "a", ToolStatus::Completed);
+    read(&mut state, "b", ToolStatus::Completed);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    assert_eq!(raw_lines(&state, 80).len(), 3);
+    press(&mut state, "enter");
+    assert_eq!(raw_lines(&state, 80), ["Explored 2 files  [✓]"]);
+}
+
+// Requirement tool-calls > Tool rows in the viewer: the Explored row folds again after `transcript.detail_toggle`.
+#[test]
+fn an_explored_row_folds_again_after_the_detail_toggle() {
+    let mut state = compact();
+    read(&mut state, "a", ToolStatus::Completed);
+    read(&mut state, "b", ToolStatus::Completed);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    press(&mut state, "esc");
+    assert_eq!(raw_lines(&state, 80).len(), 3);
+    state.update(Event::Run(
+        lott_core::action::action("transcript.detail_toggle").unwrap(),
+    ));
+    state.update(Event::Run(
+        lott_core::action::action("transcript.detail_toggle").unwrap(),
+    ));
+    assert_eq!(raw_lines(&state, 80), ["Explored 2 files  [✓]"]);
+}
+
+// Requirement tool-calls > Tool rows in the viewer: `view.toggle_item` on a tool row shows its full detail.
+#[test]
+fn enter_on_a_tool_row_shows_and_folds_its_full_detail() {
+    let mut state = compact();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            locations: Field::Value(vec![lott_core::model::Location {
+                path: "/work/a.rs".into(),
+                line: None,
+            }]),
+            ..with_kind("a", "Run", ToolKind::Execute, ToolStatus::Completed)
+        },
+    );
+    press(&mut state, "f3");
+    assert!(!raw_lines(&state, 80).iter().any(|row| row.contains("a.rs")));
+    press(&mut state, "enter");
+    assert!(raw_lines(&state, 80).iter().any(|row| row.contains("a.rs")));
+    press(&mut state, "enter");
+    assert!(!raw_lines(&state, 80).iter().any(|row| row.contains("a.rs")));
+}
+
+// Scenario: transcript > Jumps in the viewer > Next tool row of an open run
+#[test]
+fn the_next_tool_key_moves_from_a_child_row_to_the_next_child_row() {
+    let mut state = compact();
+    for id in ["a", "b", "c"] {
+        read(&mut state, id, ToolStatus::Completed);
+    }
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    // The Explored row, then one stop for each child row.
+    press(&mut state, "down");
+    assert_eq!(state.viewer_cursor(), Some(0));
+    press(&mut state, "]");
+    assert_eq!(state.viewer_cursor(), Some(1));
+    press(&mut state, "]");
+    assert_eq!(state.viewer_cursor(), Some(2));
+    press(&mut state, "[");
+    assert_eq!(state.viewer_cursor(), Some(1));
+}
+
+// Scenario: transcript > Jumps in the viewer > Next tool call
+#[test]
+fn the_next_tool_key_moves_from_a_message_to_a_tool_row() {
+    let mut state = compact();
+    state.update(update(SessionUpdate::MessageChunk {
+        kind: MessageKind::User,
+        id: None,
+        block: ContentBlock::Text("go".into()),
+    }));
+    agent_says(&mut state, "first");
+    agent_says(&mut state, "second");
+    send_folded(&mut state, titled("t1", "Work", ToolStatus::Completed));
+    press(&mut state, "f3");
+    press(&mut state, "g");
+    assert_eq!(state.viewer_cursor(), Some(0));
+    press(&mut state, "]");
+    assert_eq!(state.viewer_cursor(), Some(2));
+}
+
+// Requirement tool-calls > Name of a tool call: an `execute` tool call with no command has its title.
 #[test]
 fn an_execute_tool_call_with_a_location_and_no_command_is_named_by_its_title() {
     let mut state = compact();
+    running_state(&mut state);
     send_folded(
         &mut state,
         ToolCallUpdate {
@@ -3110,8 +2480,12 @@ fn an_execute_tool_call_with_a_location_and_no_command_is_named_by_its_title() {
                 path: PathBuf::from("/work/src/lib.rs"),
                 line: None,
             }]),
-            ..with_kind("a", "Terminal", ToolKind::Execute, ToolStatus::Completed)
+            ..with_kind("a", "Terminal", ToolKind::Execute, ToolStatus::InProgress)
         },
     );
-    assert_eq!(raw_lines(&state, 80), ["ran Terminal  [✓]"]);
+    let session = state.visible().expect("the session");
+    assert_eq!(
+        session.act(lott_core::safety::DisplayOptions::unicode()),
+        "Running Terminal"
+    );
 }

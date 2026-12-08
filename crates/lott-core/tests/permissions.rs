@@ -705,11 +705,7 @@ fn the_full_view_shows_the_raw_input() {
     rig.key("ctrl+f", 100);
     let lines = rig.lines();
     assert!(lines.iter().any(|l| l == "Input"));
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.trim() == r#""command": "rm -rf build""#)
-    );
+    assert!(lines.iter().any(|l| l.trim() == "command: rm -rf build"));
 }
 
 // Scenario: permissions > Keys of the full view > Scroll in the full view
@@ -1236,7 +1232,7 @@ fn two_fast_keys_send_one_answer() {
     assert_eq!(rig.answers().len(), 1);
 }
 
-/// The outcome of an interrupt shows in the full detail of the tool call.
+// Scenario: tool-calls > Permission outcome > Cancelled request
 #[test]
 fn an_interrupt_shows_cancelled_in_the_full_detail_of_the_tool_call() {
     let mut settings = Settings::default();
@@ -1253,10 +1249,7 @@ fn an_interrupt_shows_cancelled_in_the_full_detail_of_the_tool_call() {
         .iter()
         .map(|row| row.plain_text().trim().to_owned())
         .collect();
-    assert!(
-        rows.contains(&"Permission: cancelled".to_owned()),
-        "{rows:?}"
-    );
+    assert!(rows.contains(&"Run · cancelled".to_owned()), "{rows:?}");
 }
 
 #[test]
@@ -1285,7 +1278,7 @@ fn a_v2_request_with_a_tool_call_records_the_outcome() {
         .iter()
         .map(|row| row.plain_text().trim().to_owned())
         .collect();
-    assert!(rows.contains(&"Permission: Yes".to_owned()), "{rows:?}");
+    assert!(rows.contains(&"Run · allowed once".to_owned()), "{rows:?}");
 }
 
 #[test]

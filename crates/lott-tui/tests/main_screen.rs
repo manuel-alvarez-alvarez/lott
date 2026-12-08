@@ -192,7 +192,7 @@ fn the_first_screen_shows_the_title_the_welcome_text_and_the_hint_row() {
         "lott {}  ·  Claude Code  ·  ~/work/app",
         env!("CARGO_PKG_VERSION")
     );
-    let welcome = "Write a request. The conversation comes first; each run of tool calls takes one row until you select it with F3.";
+    let welcome = "Write a request. The conversation comes first; select an item with F3 to see all its detail.";
     let hints = "? keys   Ctrl+P commands   @ files   ! shell   Shift+Tab mode";
     let find = |text: &str| {
         rows.iter()
@@ -219,7 +219,7 @@ fn the_first_screen_names_the_keys_of_the_key_map() {
     let terminal = draw(&state, 120, 24);
     let text = rows(terminal.backend().buffer()).join("\n");
 
-    assert!(text.contains("select it with F9."), "{text}");
+    assert!(text.contains("select an item with F9"), "{text}");
     assert!(text.contains("Ctrl+K commands"), "{text}");
     assert!(!text.contains("Ctrl+P"), "{text}");
 }

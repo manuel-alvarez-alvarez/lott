@@ -17,7 +17,7 @@ use super::blocks::{
 use super::diff::display_path;
 use super::markdown::code_blocks_of;
 use super::style::RenderOptions;
-use super::tool::{RunRole, output_lines};
+use super::tool::{ExploreRole, output_lines};
 
 /// The width that a line of source gets: the lines do not wrap.
 const SOURCE_WIDTH: usize = 4096;
@@ -42,6 +42,9 @@ fn options() -> RenderOptions {
         syntax_highlight: false,
         diff_lines: usize::MAX,
         tool_output_lines: usize::MAX,
+        failed_output_lines: usize::MAX,
+        shell_output_lines: usize::MAX,
+        review_key: None,
         spinner: None,
     }
 }
@@ -346,6 +349,15 @@ pub(crate) fn copy_item(item: &Item, session: &Session, child: ChildInfo<'_>) ->
     Some(sanitize(&text))
 }
 
+/// Whether `item` shows as a thought: a thought, or a tool call of kind `think`.
+pub(crate) fn is_thought(item: &Item) -> bool {
+    match item {
+        Item::Message(message) => message.kind == MessageKind::Thought,
+        Item::ToolCall(call) => call.kind == crate::model::ToolKind::Think,
+        _ => false,
+    }
+}
+
 /// The export text of a session: the title line, then each item.
 pub(crate) fn export_text(session: &Session, thoughts: Thoughts, child: ChildInfo<'_>) -> String {
     let title = match session.title.as_deref().filter(|t| !t.is_empty()) {
@@ -355,9 +367,7 @@ pub(crate) fn export_text(session: &Session, thoughts: Thoughts, child: ChildInf
     let mut out = title;
     out.push('\n');
     for item in session.timeline.items() {
-        if thoughts == Thoughts::Hidden
-            && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought)
-        {
+        if thoughts == Thoughts::Hidden && is_thought(item) {
             continue;
         }
         let Some(exported) = export_item(item, session, child) else {
@@ -407,9 +417,7 @@ pub(crate) fn code_blocks(text: &str) -> Vec<CodeBlock> {
 /// The lines that the search reads for `item`: the lines of full detail, with
 /// no wrap. It reads a folded thought and not a thought in the `hidden` mode.
 pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -> Vec<String> {
-    if thoughts == Thoughts::Hidden
-        && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought)
-    {
+    if thoughts == Thoughts::Hidden && is_thought(item) {
         return Vec::new();
     }
     let ctx = ItemContext {
@@ -421,7 +429,7 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         message_label: &|_| "Session message".to_owned(),
         thoughts: Thoughts::Shown,
         detail: Detail::Full,
-        role: RunRole::Outside,
+        role: ExploreRole::Outside,
         band_diff: None,
         now: None,
         thought_streams: false,

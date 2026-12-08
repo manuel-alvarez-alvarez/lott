@@ -486,7 +486,7 @@ fn new_items_while_scrolled_up_show_count_until_ctrl_end() {
 
     state.update(key("ctrl+end"));
     let at_end = lines(&state, 80, 20);
-    assert_eq!(at_end.last().unwrap(), "used 2 tools");
+    assert_eq!(at_end.last().unwrap(), "Read b.rs");
     assert!(at_end.iter().all(|row| !row.contains("↓ 3 new")));
 }
 
@@ -917,6 +917,16 @@ fn note(kind: NoteKind, text: &str) -> SessionUpdate {
     })
 }
 
+fn edit(id: &str) -> SessionUpdate {
+    SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(format!("Edit {id}")),
+        kind: Field::Value(lott_core::model::ToolKind::Edit),
+        status: Field::Value(ToolStatus::Completed),
+        ..ToolCallUpdate::default()
+    }))
+}
+
 fn read(id: &str) -> SessionUpdate {
     SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
         id: ToolCallId::from(id),
@@ -948,6 +958,25 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
     ));
     state.update(update("s1", read("a")));
     state.update(update("s1", read("b")));
+    state.update(update("s1", edit("e")));
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("m"),
+            title: Field::Value("Switch".into()),
+            kind: Field::Value(lott_core::model::ToolKind::SwitchMode),
+            status: Field::Value(ToolStatus::Completed),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::Subagent(Box::new(lott_core::model::SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value("Explore".into()),
+            ..Default::default()
+        })),
+    ));
 
     let shown = rows(&state, 80, 40);
     let icon = |text: &str| gutter(row_of(&shown, text));
@@ -959,10 +988,17 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
     assert_eq!(icon("error"), Some(("✗".into(), SpanRole::Error)));
     assert_eq!(icon("careful"), Some(("!".into(), SpanRole::Warning)));
     assert_eq!(
-        icon("explored 2 files"),
-        Some(("⊞".into(), SpanRole::Gutter)),
-        "the folded run"
+        icon("Explored 2 files"),
+        Some(("⌕".into(), SpanRole::Gutter)),
+        "the folded Explored row"
     );
+    assert_eq!(icon("Edit e"), Some(("✎".into(), SpanRole::Gutter)));
+    assert_eq!(
+        icon("Switch"),
+        Some(("◐".into(), SpanRole::Gutter)),
+        "the mode switch row"
+    );
+    assert_eq!(icon("Explore"), Some(("◈".into(), SpanRole::Gutter)));
     // The icon shows only on the first row of an item.
     assert_eq!(icon("second row"), None);
 }
@@ -976,7 +1012,7 @@ fn the_first_row_of_an_opened_run_has_the_open_item_icon_with_the_role_accent() 
     state.update(update("s1", read("b")));
     let shown = rows(&state, 80, 10);
     assert_eq!(
-        gutter(row_of(&shown, "explored 2 files")),
+        gutter(row_of(&shown, "Explored 2 files")),
         Some(("▾".into(), SpanRole::Accent))
     );
 }
@@ -1126,6 +1162,7 @@ fn the_icons_of_the_gutter_have_an_ascii_form() {
     state.update(update("s1", note(NoteKind::Error, "error")));
     state.update(update("s1", read("a")));
     state.update(update("s1", read("b")));
+    state.update(update("s1", edit("e")));
 
     let shown = rows(&state, 80, 40);
     let icon = |text: &str| gutter(row_of(&shown, text)).map(|(glyph, _)| glyph);
@@ -1135,7 +1172,8 @@ fn the_icons_of_the_gutter_have_an_ascii_form() {
     assert_eq!(icon("information").as_deref(), Some("-"));
     assert_eq!(icon("warning").as_deref(), Some("!"));
     assert_eq!(icon("error").as_deref(), Some("x"));
-    assert_eq!(icon("explored 2 files").as_deref(), Some("#"));
+    assert_eq!(icon("Explored 2 files").as_deref(), Some("s"));
+    assert_eq!(icon("Edit e").as_deref(), Some("e"));
     // No glyph of the transcript is outside ASCII.
     for row in &shown {
         assert!(row.plain_text().is_ascii(), "{:?}", row.plain_text());

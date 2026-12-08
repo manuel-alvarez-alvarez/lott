@@ -91,9 +91,8 @@ fn tool(state: &mut State, id: &str, title: &str, output: &str) {
             id: ToolCallId::from(id),
             title: Field::Value(title.into()),
             status: Field::Value(ToolStatus::Completed),
-            content: Field::Value(vec![ToolContent::Content(ContentBlock::Text(
-                output.to_owned(),
-            ))]),
+            // The raw input shows only in full detail.
+            raw_input: Field::Value(serde_json::json!({ "text": output }).to_string()),
             ..ToolCallUpdate::default()
         })),
     ));
@@ -225,11 +224,8 @@ fn each_key_of_the_viewer_key_table_has_its_effect() {
     tool(&mut state, "t2", "tool two", "third line\nfourth line");
     press(&mut state, &["f3", "g"]);
     assert!(!frame_text(&state).contains("second line"));
-    // The first stop is the run row. `Enter` opens the run, and the next stop
-    // is the tool row of the first tool call.
+    // The first stop is the tool row of the first tool call.
     press(&mut state, &["enter"]);
-    assert!(!frame_text(&state).contains("second line"));
-    press(&mut state, &["down", "enter"]);
     assert!(frame_text(&state).contains("second line"));
     assert!(!frame_text(&state).contains("fourth line"));
     press(&mut state, &["enter"]);

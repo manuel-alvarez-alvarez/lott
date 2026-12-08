@@ -53,7 +53,7 @@ pub enum SpanRole {
     Gutter,
     /// The words of a tool row (`tool_text`).
     ToolText,
-    /// A run that waits for the user (`attention`).
+    /// A row that waits for the user (`attention`).
     Attention,
     SyntaxKeyword,
     SyntaxString,
@@ -263,10 +263,10 @@ pub struct TranscriptRow {
     /// The width of the text that the plane of the row covers. `0`: the
     /// width of the text of the row. A card covers the widest of its rows.
     pub plane_width: usize,
-    /// The bar in column 0 of the row, such as the bar of a run that waits for the user.
+    /// The bar in column 0 of the row, such as the bar of a row that waits for the user.
     pub bar: Option<TranscriptSpan>,
-    /// The row is the run row of a run of tool calls.
-    pub run: bool,
+    /// The row is an Explored row.
+    pub explored: bool,
     /// The row is a half row of a user message. It has no span.
     pub half: Option<HalfRow>,
     /// The row is a row of the body of a tool call.
@@ -293,7 +293,7 @@ impl TranscriptRow {
             bare: false,
             plane_width: 0,
             bar: None,
-            run: false,
+            explored: false,
             half: None,
             body: false,
         }
@@ -332,8 +332,14 @@ pub(crate) struct RenderOptions {
     pub syntax_highlight: bool,
     /// `transcript.diff_lines`.
     pub diff_lines: usize,
-    /// `transcript.tool_output_lines`. The lines of command output that compact detail shows.
+    /// `transcript.tool_output_lines`. The output lines of a tool call in compact detail.
     pub tool_output_lines: usize,
+    /// `transcript.failed_output_lines`. The output lines of a failed tool call.
+    pub failed_output_lines: usize,
+    /// `shell.output_lines`. The output lines of a `!` command in compact detail.
+    pub shell_output_lines: usize,
+    /// The key of `diff.review`, which the row under a cut diff names.
+    pub review_key: Option<crate::Key>,
     /// The step of the spinner of an in-progress tool call. `None`: no motion.
     pub spinner: Option<usize>,
 }

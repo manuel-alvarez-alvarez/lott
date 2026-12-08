@@ -39,6 +39,13 @@ pub struct Session {
     /// `lott` sent `session/cancel` for this child session, and no new state
     /// has come.
     pub stopping: bool,
+    /// The first announcement of this child session, on the clock of `lott`.
+    /// A child from a replay has none.
+    pub(crate) announced_at: Option<Instant>,
+    /// The session reported the state `idle` at least once.
+    pub(crate) idle_seen: bool,
+    /// The first `idle` state that is not from a replay.
+    pub(crate) idle_at: Option<Instant>,
     /// What the Subagent item of each child of this session shows.
     pub child_summaries: HashMap<SessionId, ChildSummary>,
     pub last_activity: Option<SystemTime>,
@@ -133,6 +140,14 @@ pub struct ChildSummary {
     pub stopping: bool,
     /// The last line of the newest agent message of the child.
     pub preview: Option<String>,
+    /// The act of the child while its mark is Working or Needs the user.
+    pub act: Option<String>,
+    /// The count of the tool calls of the child, after its first `idle` state.
+    pub tool_calls: Option<usize>,
+    /// The first announcement of the child, on the clock of `lott`.
+    pub started: Option<Instant>,
+    /// The first `idle` state of the child, on the clock of `lott`.
+    pub ended: Option<Instant>,
 }
 
 /// A prompt that `lott` sent into a busy turn and that waits for the agent to
@@ -284,6 +299,9 @@ impl Session {
             description: None,
             can_cancel: false,
             stopping: false,
+            announced_at: None,
+            idle_seen: false,
+            idle_at: None,
             child_summaries: HashMap::new(),
             last_activity: None,
             reported,
@@ -340,6 +358,53 @@ impl Session {
             ReportedState::Unknown => Activity::Unknown,
             ReportedState::Other(_) => Activity::Busy,
         }
+    }
+
+    /// The act of the session: the act of the first row of the act table
+    /// that applies, such as `Running cargo test`.
+    pub fn act(&self, display: crate::safety::DisplayOptions) -> String {
+        if self.interrupting {
+            return "Interrupting".to_owned();
+        }
+        let activity = self.activity();
+        if activity == Activity::RequiresAction {
+            return "Waiting for you".to_owned();
+        }
+        let items = self.timeline.items();
+        if activity == Activity::Running {
+            match self.newest_item().and_then(|at| items.get(at)) {
+                Some(Item::Message(message)) if message.kind == MessageKind::Thought => {
+                    return "Thinking".to_owned();
+                }
+                // An open `think` tool call streams as a thought.
+                Some(Item::ToolCall(call))
+                    if call.kind == ToolKind::Think && call.status.is_open() =>
+                {
+                    return "Thinking".to_owned();
+                }
+                Some(Item::Message(message)) if message.kind == MessageKind::Agent => {
+                    return "Writing".to_owned();
+                }
+                _ => {}
+            }
+        }
+        let open = items.iter().rev().find_map(|item| match item {
+            Item::ToolCall(call) if call.status.is_open() && call.kind != ToolKind::Think => {
+                Some(call)
+            }
+            _ => None,
+        });
+        let Some(call) = open else {
+            return "Working".to_owned();
+        };
+        let verb = match call.kind {
+            ToolKind::Read | ToolKind::Search | ToolKind::Fetch => "Exploring",
+            ToolKind::Edit | ToolKind::Delete | ToolKind::Move => "Editing",
+            ToolKind::Execute => "Running",
+            _ => return "Working".to_owned(),
+        };
+        let name = crate::transcript::tool::call_name(call, self, display);
+        format!("{verb} {name}")
     }
 
     /// The time of the current turn at `now`, without the time that the
@@ -508,6 +573,24 @@ impl Session {
     }
 
     /// Whether a tool call of the timeline is in progress.
+    /// Whether a tool call shows an elapsed time that changes each second:
+    /// an open read, search or fetch of an Explored row that is not from a
+    /// replay, or a child that works.
+    pub fn has_running_time(&self) -> bool {
+        let open_call = self.timeline.items().iter().any(|item| {
+            matches!(item, Item::ToolCall(call)
+                if crate::transcript::tool::explores(&call.kind)
+                    && call.status.is_open()
+                    && !call.timing.replayed)
+        });
+        let working_child = self.child_summaries.values().any(|child| {
+            matches!(child.mark, SessionMark::Working | SessionMark::NeedsUser)
+                && child.started.is_some()
+                && child.ended.is_none()
+        });
+        open_call || working_child
+    }
+
     pub fn has_in_progress_tool_call(&self) -> bool {
         self.timeline.items().iter().any(
             |item| matches!(item, Item::ToolCall(call) if call.status == ToolStatus::InProgress),
@@ -739,11 +822,11 @@ impl Session {
                 self.plan_recent.retain(|plan_id| *plan_id != id);
                 self.plan_gone.retain(|plan_id| *plan_id != id);
             }
-            SessionUpdate::ConfigOptions(options) => self.config_options = options,
+            SessionUpdate::ConfigOptions(options) => self.set_config_options(options),
             SessionUpdate::OptionSet {
                 outcome: Ok(Some(options)),
                 ..
-            } => self.config_options = options,
+            } => self.set_config_options(options),
             SessionUpdate::OptionSet { .. } => {}
             SessionUpdate::Commands(commands) => self.commands = commands,
             SessionUpdate::Usage { context, cost } => {
@@ -950,6 +1033,48 @@ impl Session {
         self.timeline.index();
     }
 
+    /// The name of the current mode of the session.
+    pub(crate) fn mode_name(&self) -> Option<String> {
+        crate::config_ui::option_by_category(&self.config_options, "mode")
+            .and_then(crate::config_ui::current_display_name)
+    }
+
+    /// New config options. The first mode update after the start of a
+    /// `switch_mode` tool call gives its new mode.
+    fn set_config_options(&mut self, options: Vec<ConfigOption>) {
+        let mode_value = |options: &[ConfigOption]| {
+            crate::config_ui::option_by_category(options, "mode")
+                .and_then(crate::config_ui::current_value)
+        };
+        let before = mode_value(&self.config_options);
+        self.config_options = options;
+        // An update that does not change the mode is not a mode update.
+        if mode_value(&self.config_options) == before {
+            return;
+        }
+        let Some(mode) = self.mode_name() else {
+            return;
+        };
+        let waiting: Vec<usize> = self
+            .timeline
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(item, Item::ToolCall(call)
+                    if call.kind == ToolKind::SwitchMode
+                        && call.mode_from.is_some()
+                        && call.mode_to.is_none())
+            })
+            .map(|(place, _)| place)
+            .collect();
+        for place in waiting {
+            if let Item::ToolCall(call) = self.timeline.at_mut(place) {
+                call.mode_to = Some(mode.clone());
+            }
+        }
+    }
+
     fn tool_call(&mut self, update: ToolCallUpdate, replay: bool, now: Instant) {
         if let Field::Value(content) = &update.content {
             for item in content {
@@ -959,6 +1084,7 @@ impl Session {
                 }
             }
         }
+        let mode = self.mode_name();
         let (place, call) = self.tool_call_mut_place(update.id);
         if call.timing.first.is_none() {
             call.timing.first = Some(now);
@@ -968,6 +1094,9 @@ impl Session {
         update.title.apply(&mut call.title);
         update.name.apply(&mut call.name);
         update.kind.apply_or(&mut call.kind, ToolKind::Other);
+        if call.kind == ToolKind::SwitchMode && call.mode_from.is_none() {
+            call.mode_from = mode;
+        }
         update
             .status
             .apply_or(&mut call.status, ToolStatus::Pending);
@@ -1090,6 +1219,10 @@ impl Session {
     ) {
         let was_idle = self.reported == ReportedState::Idle;
         let is_idle = state == ReportedState::Idle;
+        if is_idle && !self.idle_seen {
+            self.idle_seen = true;
+            self.idle_at = time.map(|_| now);
+        }
         if was_idle && !is_idle {
             self.turn_started = time;
             self.deferred_turn_end = None;

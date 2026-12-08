@@ -187,8 +187,10 @@ pub enum Thoughts {
 pub struct Transcript {
     pub detail: Detail,
     pub thoughts: Thoughts,
-    /// From 1 to 100.
+    /// From 0 to 100. 0 shows output only while a tool call runs and after it fails.
     pub tool_output_lines: u32,
+    /// From 1 to 100. The output lines of a failed tool call.
+    pub failed_output_lines: u32,
     /// From 1 to 1000.
     pub diff_lines: u32,
     pub syntax_highlight: bool,
@@ -200,6 +202,7 @@ impl Default for Transcript {
             detail: Detail::Compact,
             thoughts: Thoughts::Shown,
             tool_output_lines: 5,
+            failed_output_lines: 20,
             diff_lines: 40,
             syntax_highlight: true,
         }
@@ -256,6 +259,8 @@ impl Default for Attachments {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shell {
     pub enabled: bool,
+    /// From 1 to 100. The output lines of a `!` command in compact detail.
+    pub output_lines: u32,
     pub attach_output: bool,
     pub attach_max_chars: u64,
 }
@@ -264,6 +269,7 @@ impl Default for Shell {
     fn default() -> Self {
         Shell {
             enabled: true,
+            output_lines: 5,
             attach_output: true,
             attach_max_chars: 30_000,
         }

@@ -1254,9 +1254,9 @@ fn the_half_rows_are_empty_rows_in_ascii() {
     }
 }
 
-// Scenario: tool-calls > Opened run > Opened run in ASCII
+// Scenario: tool-calls > Opened Explored row > Child row in ASCII
 #[test]
-fn the_opened_run_has_no_hairline_in_ascii() {
+fn child_row_in_ascii() {
     let mut settings = Settings::default();
     settings.ui.ascii = true;
     settings.ui.animations = false;
@@ -1287,4 +1287,75 @@ fn the_opened_run_has_no_hairline_in_ascii() {
         (0..buffer.area.width).all(|x| buffer[(x, y)].symbol() != "|"),
         "no hairline"
     );
+}
+
+// Scenario: tool-calls > Mode switch tool call > Mode switch in ASCII
+#[test]
+fn mode_switch_in_ascii() {
+    let mut state = conversation(|settings| settings.ui.ascii = true);
+    let options = |current: &str| {
+        let value = |id: &str, name: &str| lott_core::model::SelectValue {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            group: None,
+        };
+        session_update(SessionUpdate::ConfigOptions(vec![
+            lott_core::model::ConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                description: None,
+                category: Some("mode".into()),
+                value: lott_core::model::ConfigValue::Select {
+                    current: current.into(),
+                    values: vec![value("plan", "Plan"), value("code", "Code")],
+                },
+            },
+        ]))
+    };
+    state.update(options("plan"));
+    state.update(session_update(SessionUpdate::ToolCall(Box::new(
+        ToolCallUpdate {
+            id: ToolCallId::from("m"),
+            title: Field::Value("Switch".into()),
+            kind: Field::Value(lott_core::model::ToolKind::SwitchMode),
+            status: Field::Value(ToolStatus::InProgress),
+            ..ToolCallUpdate::default()
+        },
+    ))));
+    state.update(options("code"));
+    let terminal = screen(&state);
+    let buffer = terminal.backend().buffer();
+    let y = row_of(buffer, "Plan -> Code");
+    assert_eq!(buffer[(1, y)].symbol(), "%");
+    let text: String = (4..16).map(|x| buffer[(x, y)].symbol()).collect();
+    assert_eq!(text, "Plan -> Code");
+}
+
+// Scenario: subagents > Subagent item > Item in ASCII
+#[test]
+fn item_in_ascii() {
+    let mut state = conversation(|settings| settings.ui.ascii = true);
+    let base = Instant::now();
+    state.update_at(
+        session_update(SessionUpdate::Subagent(Box::new(
+            lott_core::model::SubagentUpdate {
+                session: "c1".into(),
+                title: Field::Value("Explore".into()),
+                state: Field::Value(lott_core::model::ChildState {
+                    state: ReportedState::Running,
+                    stop_reason: None,
+                }),
+                ..Default::default()
+            },
+        ))),
+        base,
+    );
+    let buffer = frame_at(&state, base + Duration::from_secs(4));
+    let y = row_of(&buffer, "Explore");
+    assert_eq!(buffer[(1, y)].symbol(), "&");
+    let row: String = (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect();
+    assert!(row.trim_end().ends_with("* 4s"), "{row:?}");
 }

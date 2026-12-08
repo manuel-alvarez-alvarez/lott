@@ -112,7 +112,7 @@ impl State {
         if calls.is_empty() {
             return None;
         }
-        // A run row stands for its tool calls. The tool calls that work go first.
+        // An Explored row stands for its tool calls. The tool calls that work go first.
         let mut ordered: Vec<&crate::model::ToolCall> = calls
             .iter()
             .copied()
@@ -362,7 +362,7 @@ impl State {
             session,
             transcript::Stop {
                 item: found.item,
-                run: false,
+                explored: false,
             },
         );
         transcript::reanchor_on_resize(session, viewport, opts);

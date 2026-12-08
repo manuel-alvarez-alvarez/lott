@@ -6,7 +6,7 @@ use lott_core::icons::{Icon, IconEnvironment, IconForm, find_form};
 use lott_core::settings::{Icons, Settings};
 
 /// The icon table: the Nerd Font code point, the Unicode form and the ASCII form.
-const ICON_TABLE: [(Icon, char, &str, &str); 24] = [
+const ICON_TABLE: [(Icon, char, &str, &str); 28] = [
     (Icon::User, '\u{F0013}', "»", ">"),
     (Icon::Agent, '\u{F167A}', "◇", "~"),
     (Icon::Thought, '\u{F1345}', "∴", ":"),
@@ -16,11 +16,15 @@ const ICON_TABLE: [(Icon, char, &str, &str); 24] = [
     (Icon::ToolEdit, '\u{F0CB6}', "✎", "e"),
     (Icon::ToolDelete, '\u{F09E7}', "⌫", "d"),
     (Icon::ToolMove, '\u{F1031}', "⇄", "m"),
-    (Icon::ToolSearch, '\u{F13B8}', "⌕", "s"),
+    (Icon::ToolSearch, '\u{F0349}', "⌕", "s"),
     (Icon::ToolExecute, '\u{F07B7}', "▷", "$"),
     (Icon::ToolFetch, '\u{F059F}', "⇣", "f"),
+    (Icon::ModeSwitch, '\u{F1396}', "◐", "%"),
     (Icon::ToolOther, '\u{F0BE0}', "•", "t"),
-    (Icon::Run, '\u{F09FE}', "⊞", "#"),
+    (Icon::Subagent, '\u{F14DD}', "◈", "&"),
+    (Icon::Image, '\u{F0976}', "▣", "i"),
+    (Icon::Audio, '\u{F057E}', "♪", "a"),
+    (Icon::ResourceLink, '\u{F03CC}', "↗", "^"),
     (Icon::Folded, '\u{F0142}', "▸", ">"),
     (Icon::Open, '\u{F0140}', "▾", "v"),
     (Icon::Send, '\u{F1165}', "⏎", "<"),

@@ -8,7 +8,8 @@ use crate::icons::Icon;
 use crate::model::{
     ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
     MessageKind, Note, NoteKind, Notice, ResourceBody, Session, SessionId, SessionMark,
-    SessionMessage, Severity, ShellCommand, Terminal, TerminalId, ToolCallId,
+    SessionMessage, Severity, ShellCommand, Terminal, TerminalId, ToolCall, ToolCallId,
+    ToolContent, ToolKind,
 };
 use crate::safety::{
     DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
@@ -22,7 +23,7 @@ use super::style::{
     HalfRow, RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
 };
 use super::syntax::{Language, highlight_code};
-use super::tool::{RunRole, render_tool_call};
+use super::tool::{ExploreRole, render_tool_call};
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
 use crate::safety::{StyledSpan, TerminalStyle};
 
@@ -45,7 +46,7 @@ pub fn format_binary_size(bytes: u64) -> String {
 /// Per-item rendering inputs: the frame, the view of the item and its place in a group.
 #[derive(Clone, Copy)]
 pub(crate) struct ItemContext<'a> {
-    /// The session of the item: the timeline of a run, and its requests.
+    /// The session of the item: the timeline of an Explored row, and its requests.
     pub session: &'a Session,
     pub session_cwd: Option<&'a Path>,
     pub terminals: &'a HashMap<TerminalId, Terminal>,
@@ -59,10 +60,10 @@ pub(crate) struct ItemContext<'a> {
     pub thoughts: Thoughts,
     pub detail: Detail,
     /// The place of a tool call in its run.
-    pub role: RunRole,
+    pub role: ExploreRole,
     /// The tool call whose diff the band shows. Its rows show no diff line.
     pub band_diff: Option<&'a ToolCallId>,
-    /// The time of the frame. A run that works shows the time since its start.
+    /// The time of the frame. A row that works shows the time since its start.
     pub now: Option<Instant>,
     /// The item is a thought that still streams.
     pub thought_streams: bool,
@@ -100,7 +101,7 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
         }
         Item::ToolCall(call) => render_tool_call(call, ctx, ctx.detail, ctx.role, ctx.options),
         Item::ShellCommand(command) => render_shell_command(command, ctx.detail, ctx.options),
-        Item::Subagent(child) => render_subagent(ctx.children.get(child), ctx.detail, ctx.options),
+        Item::Subagent(child) => render_subagent(ctx.children.get(child), ctx),
         Item::SessionMessage(message) => render_session_message(message, ctx),
     };
     if ctx.dimmed {
@@ -164,19 +165,25 @@ fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
             },
             options,
         )),
-        Item::ToolCall(_) => match ctx.role {
-            RunRole::Lead { open: true, .. } => {
+        Item::ToolCall(call) if call.kind == ToolKind::Think => {
+            Some(gutter_icon(Icon::Thought, SpanRole::Thought, options))
+        }
+        Item::ToolCall(call) => match ctx.role {
+            ExploreRole::Lead { open: true, .. } => {
                 Some(gutter_icon(Icon::Open, SpanRole::Accent, options))
             }
-            RunRole::Lead { open: false, .. } => {
-                Some(gutter_icon(Icon::Run, SpanRole::Gutter, options))
+            ExploreRole::Lead { open: false, .. } => {
+                Some(gutter_icon(Icon::EXPLORED, SpanRole::Gutter, options))
             }
-            RunRole::Member { .. } | RunRole::Outside => None,
+            ExploreRole::Member { .. } => None,
+            ExploreRole::Outside => Some(gutter_icon(
+                Icon::of_kind(&call.kind),
+                SpanRole::Gutter,
+                options,
+            )),
         },
-        Item::Compaction(_)
-        | Item::ShellCommand(_)
-        | Item::Subagent(_)
-        | Item::SessionMessage(_) => None,
+        Item::Subagent(_) => Some(gutter_icon(Icon::Subagent, SpanRole::Gutter, options)),
+        Item::Compaction(_) | Item::ShellCommand(_) | Item::SessionMessage(_) => None,
     }
 }
 
@@ -222,6 +229,8 @@ fn time_fact(msg: &Message, options: RenderOptions) -> Vec<TranscriptSpan> {
 pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
     match item {
         Item::Message(msg) if msg.kind == MessageKind::Thought => thoughts_mode != Thoughts::Hidden,
+        // A `think` tool call shows as a thought.
+        Item::ToolCall(call) if call.kind == ToolKind::Think => thoughts_mode != Thoughts::Hidden,
         Item::Message(_)
         | Item::Note(_)
         | Item::Notice(_)
@@ -642,25 +651,7 @@ fn render_thought(
         return Vec::new();
     }
     if thoughts_mode == Thoughts::Shown || detail == Detail::Full {
-        // The card: the plane `thought_background` as wide as its widest row.
-        // The role `thought` gives the colour and the styles.
-        let mut rows = render_rich_message(
-            &msg.content,
-            SpanStyle::role(SpanRole::Thought),
-            detail,
-            options,
-        );
-        let widest = rows
-            .iter()
-            .filter(|row| row.bg == RowBg::None)
-            .map(|row| crate::safety::display_width(&row.plain_text()))
-            .max()
-            .unwrap_or(0);
-        for row in rows.iter_mut().filter(|row| row.bg == RowBg::None) {
-            row.bg = RowBg::Thought;
-            row.plane_width = widest;
-        }
-        return rows;
+        return thought_card(&msg.content, detail, options);
     }
 
     // Folded thought: one row `Thought · <line>`, with the role `thought`.
@@ -684,18 +675,102 @@ fn render_thought(
             .find(|line| !line.trim().is_empty())
             .unwrap_or("")
     };
+    vec![folded_thought_row("Thought", None, chosen_line, options)]
+}
+
+/// The card of a thought: the plane `thought_background` as wide as its
+/// widest row. The role `thought` gives the colour and the styles.
+fn thought_card(
+    blocks: &[ContentBlock],
+    detail: Detail,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    let mut rows = render_rich_message(blocks, SpanStyle::role(SpanRole::Thought), detail, options);
+    let widest = rows
+        .iter()
+        .filter(|row| row.bg == RowBg::None)
+        .map(|row| crate::safety::display_width(&row.plain_text()))
+        .max()
+        .unwrap_or(0);
+    for row in rows.iter_mut().filter(|row| row.bg == RowBg::None) {
+        row.bg = RowBg::Thought;
+        row.plane_width = widest;
+    }
+    rows
+}
+
+/// The folded thought row: the word, the duration, ` · ` and one line cut
+/// with `…`, in the role `thought`. With no line, ` · ` does not show.
+fn folded_thought_row(
+    word: &str,
+    duration: Option<String>,
+    line: &str,
+    options: RenderOptions,
+) -> TranscriptRow {
     let dot = if options.ascii { "-" } else { "·" };
-    let row_text = if chosen_line.is_empty() {
-        "Thought".to_owned()
-    } else {
-        format!("Thought {dot} {chosen_line}")
-    };
-    let cut = truncate_to_width_ellipsis(&row_text, options.width, display);
-    vec![TranscriptRow::from_spans(
+    let mut text = word.to_owned();
+    if let Some(duration) = duration {
+        text.push(' ');
+        text.push_str(&duration);
+    }
+    if !line.is_empty() {
+        text.push_str(&format!(" {dot} {line}"));
+    }
+    let cut = truncate_to_width_ellipsis(&text, options.width, options.display());
+    TranscriptRow::from_spans(
         vec![TranscriptSpan::new(cut, SpanStyle::role(SpanRole::Thought))],
         RowBg::None,
         0,
-    )]
+    )
+}
+
+/// A tool call of kind `think`, as a thought. Its first line is the title,
+/// and its full text is the title and then the text content items. While it
+/// is open it streams: `Thinking`, the time since its start and its newest
+/// line. After it: `Thought`, its duration and the title.
+pub(super) fn render_think_call(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<TranscriptRow> {
+    let options = ctx.options;
+    if ctx.thoughts == Thoughts::Hidden || options.width == 0 {
+        return Vec::new();
+    }
+    let mut blocks = vec![ContentBlock::Text(call.label().to_owned())];
+    for item in &call.content {
+        if let ToolContent::Content(ContentBlock::Text(text)) = item {
+            blocks.push(ContentBlock::Text(format!("\n\n{text}")));
+        }
+    }
+    if ctx.thoughts == Thoughts::Shown || ctx.detail == Detail::Full {
+        return thought_card(&blocks, ctx.detail, options);
+    }
+    let text: String = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let clean = clean_multiline_with(&text, TextPlace::Plain, options.display());
+    let mut lines = clean.split('\n').filter(|line| !line.trim().is_empty());
+    let whole = |duration: std::time::Duration| {
+        (duration.as_secs() > 0).then(|| crate::turn::format_elapsed(duration))
+    };
+    let row = if call.status.is_open() {
+        let since = call.timing.started.or(call.timing.first);
+        let elapsed = since
+            .zip(ctx.now)
+            .filter(|_| !call.timing.replayed)
+            .and_then(|(start, now)| whole(now.saturating_duration_since(start)));
+        folded_thought_row(
+            "Thinking",
+            elapsed,
+            lines.next_back().unwrap_or(""),
+            options,
+        )
+    } else {
+        let duration = call.duration().and_then(whole);
+        folded_thought_row("Thought", duration, lines.next().unwrap_or(""), options)
+    };
+    vec![row]
 }
 
 fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
@@ -768,17 +843,17 @@ fn render_notice(notice: &Notice, options: RenderOptions) -> Vec<TranscriptRow> 
     rows
 }
 
-/// The row of a Subagent item: the state mark, the title and the description,
-/// and in full detail the last line of the newest agent message of the child.
-fn render_subagent(
-    summary: Option<&ChildSummary>,
-    detail: Detail,
-    options: RenderOptions,
-) -> Vec<TranscriptRow> {
+/// The row of a Subagent item: the title, the description and the count of
+/// the tool calls, and the state mark and the duration at the right edge.
+/// While the child works, the act row follows. Full detail adds the last line
+/// of the newest agent message of the child.
+fn render_subagent(summary: Option<&ChildSummary>, ctx: ItemContext<'_>) -> Vec<TranscriptRow> {
+    let options = ctx.options;
     if options.width == 0 {
         return Vec::new();
     }
     let display = options.display();
+    let dot = if display.ascii { " - " } else { " · " };
     let one_line = |text: &str| clean_single_line_with(text, TextPlace::Plain, display);
     let mark = summary.map_or(SessionMark::Unknown, |summary| summary.mark);
     let mark_style = match mark {
@@ -787,15 +862,20 @@ fn render_subagent(
         SessionMark::Failed => SpanStyle::role(SpanRole::Error),
         SessionMark::Idle | SessionMark::Unread | SessionMark::Unknown => SpanStyle::dim(),
     };
+    let working = matches!(mark, SessionMark::Working | SessionMark::NeedsUser);
+    let mut fact = vec![TranscriptSpan::new(mark.symbol(options.ascii), mark_style)];
+    if let Some(duration) = summary.and_then(|summary| child_duration(summary, working, ctx.now)) {
+        fact.push(TranscriptSpan::new(
+            format!(" {duration}"),
+            SpanStyle::role(SpanRole::TextDim),
+        ));
+    }
     let title = summary
         .and_then(|summary| summary.title.as_deref())
         .map(one_line)
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| "Subagent".to_owned());
-    let mut spans = vec![
-        TranscriptSpan::new(format!("{} ", mark.symbol(options.ascii)), mark_style),
-        TranscriptSpan::new(title, SpanStyle::default().with_bold()),
-    ];
+    let mut spans = vec![TranscriptSpan::new(title, SpanStyle::default().with_bold())];
     if summary.is_some_and(|summary| summary.stopping) {
         spans.push(TranscriptSpan::new(" stopping", SpanStyle::dim()));
     }
@@ -804,19 +884,44 @@ fn render_subagent(
         .map(one_line)
         .filter(|description| !description.is_empty())
     {
-        spans.push(TranscriptSpan::plain(if display.ascii {
-            " - "
-        } else {
-            " · "
-        }));
+        spans.push(TranscriptSpan::plain(dot));
         spans.extend(super::markdown::parse_inline(
             &description,
             SpanStyle::default(),
             display,
         ));
     }
-    let (mut rows, cursor) = wrap_words(&spans, options.width, RowBg::None, 0);
-    if detail == Detail::Full
+    if let Some(count) = summary.and_then(|summary| summary.tool_calls) {
+        let words = match count {
+            1 => "1 tool call".to_owned(),
+            count => format!("{count} tool calls"),
+        };
+        spans.push(TranscriptSpan::new(
+            format!("{dot}{words}"),
+            SpanStyle::dim(),
+        ));
+    }
+    let fact_width: usize = fact
+        .iter()
+        .map(|span| crate::safety::display_width(&span.text))
+        .sum();
+    let width = options.width.saturating_sub(fact_width + 2).max(1);
+    let (mut rows, cursor) = wrap_words(&spans, width, RowBg::None, 0);
+    if let Some(first) = rows.first_mut() {
+        first.fact = fact;
+    }
+    if let Some(act) = summary
+        .and_then(|summary| summary.act.as_deref())
+        .filter(|_| working)
+    {
+        let act = truncate_to_width_ellipsis(&one_line(act), options.width, display);
+        rows.push(TranscriptRow::from_spans(
+            vec![TranscriptSpan::new(act, SpanStyle::dim())],
+            RowBg::None,
+            cursor + 1,
+        ));
+    }
+    if ctx.detail == Detail::Full
         && let Some(preview) = summary.and_then(|summary| summary.preview.as_deref())
     {
         let preview = one_line(preview);
@@ -830,7 +935,7 @@ fn render_subagent(
                     &prefix,
                     &prefix,
                     RowBg::None,
-                    cursor + 1,
+                    cursor + 2,
                     true,
                 )
                 .0,
@@ -838,6 +943,24 @@ fn render_subagent(
         }
     }
     rows
+}
+
+/// The duration of a child session: from its first announcement to its
+/// first `idle` state. While it works, the elapsed time in whole seconds.
+fn child_duration(summary: &ChildSummary, working: bool, now: Option<Instant>) -> Option<String> {
+    let started = summary.started?;
+    match summary.ended {
+        Some(ended) => super::tool::format_duration(ended.saturating_duration_since(started)),
+        None if working => {
+            let seconds = now?.saturating_duration_since(started).as_secs();
+            match seconds {
+                0 => None,
+                1..=59 => Some(format!("{seconds}s")),
+                seconds => super::tool::format_duration(std::time::Duration::from_secs(seconds)),
+            }
+        }
+        None => None,
+    }
 }
 
 /// A message between sessions: its label, then its content as Markdown.
@@ -1037,8 +1160,8 @@ fn render_shell_command(
         spans.extend(line.display_spans(display).iter().map(terminal_span));
         output.push(spans);
     }
-    if !full && output.len() > options.tool_output_lines {
-        let earlier = output.len() - options.tool_output_lines;
+    if !full && output.len() > options.shell_output_lines {
+        let earlier = output.len() - options.shell_output_lines;
         output.drain(..earlier);
         rows.extend(wrap_plain(
             &[TranscriptSpan::new(

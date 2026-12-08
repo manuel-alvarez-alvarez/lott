@@ -610,9 +610,12 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// The welcome text of the first screen. `{key}` is the key of
+/// The welcome text of the first screen, before and after the key of
 /// `transcript.view`.
-const WELCOME: &str = "Write a request. The conversation comes first; each run of tool calls takes one row until you select it with";
+const WELCOME: (&str, &str) = (
+    "Write a request. The conversation comes first; select an item with",
+    "to see all its detail.",
+);
 
 /// The hints of the hint row of the first screen, from the key map.
 fn first_screen_hints(state: &State) -> Vec<lott_core::Hint> {
@@ -689,8 +692,8 @@ pub(super) fn first_screen(state: &State, area: Rect) -> Vec<Line<'static>> {
         .hint_key(lott_core::Context::Global, "transcript.view", |_| false)
         .map(|key| key.hint_label());
     let welcome = match key {
-        Some(key) => format!("{WELCOME} {key}."),
-        None => format!("{}.", WELCOME.trim_end_matches(" until you select it with")),
+        Some(key) => format!("{} {key} {}", WELCOME.0, WELCOME.1),
+        None => "Write a request. The conversation comes first.".to_owned(),
     };
     welcome_rows.push(Line::default());
     for row in wrap_words(&welcome, room) {

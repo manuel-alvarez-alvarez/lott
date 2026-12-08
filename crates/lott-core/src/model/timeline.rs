@@ -240,6 +240,10 @@ pub struct ToolCall {
     pub can_cancel: bool,
     /// The newest outcome of a permission request for the tool call.
     pub permission: Option<PermissionOutcome>,
+    /// The name of the mode when a `switch_mode` tool call started.
+    pub mode_from: Option<String>,
+    /// The name of the mode of the first mode update after that start.
+    pub mode_to: Option<String>,
     /// The clock of the tool call.
     pub(crate) timing: ToolTiming,
 }
@@ -298,6 +302,8 @@ impl ToolCall {
             raw_output: None,
             can_cancel: false,
             permission: None,
+            mode_from: None,
+            mode_to: None,
             timing: ToolTiming::default(),
         }
     }

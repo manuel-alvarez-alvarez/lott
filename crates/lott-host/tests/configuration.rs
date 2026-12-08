@@ -189,6 +189,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.transcript.detail, Detail::Compact);
     assert_eq!(s.transcript.thoughts, Thoughts::Shown);
     assert_eq!(s.transcript.tool_output_lines, 5);
+    assert_eq!(s.transcript.failed_output_lines, 20);
     assert_eq!(s.transcript.diff_lines, 40);
     assert!(s.transcript.syntax_highlight);
     assert!(!s.composer.vim);
@@ -200,6 +201,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.attachments.embed_max_bytes, 262_144);
     assert_eq!(s.attachments.image_max_bytes, 5_242_880);
     assert!(s.shell.enabled);
+    assert_eq!(s.shell.output_lines, 5);
     assert!(s.shell.attach_output);
     assert_eq!(s.shell.attach_max_chars, 30_000);
     assert_eq!(
@@ -303,6 +305,45 @@ fn a_setting_that_the_file_does_not_set_has_its_default() {
     let home = Home::with_file("[ui]\nascii = true\n");
 
     assert_eq!(home.load().config.settings().sessions.max_live, 8);
+}
+
+// Scenario: configuration > Settings > Setting of zero
+#[test]
+fn setting_of_zero() {
+    let home = Home::with_file("[transcript]\ntool_output_lines = 0\n");
+
+    let loaded = home.load();
+
+    assert!(
+        texts(&loaded.notes).is_empty(),
+        "{:?}",
+        texts(&loaded.notes)
+    );
+    assert_eq!(loaded.config.settings().transcript.tool_output_lines, 0);
+}
+
+// Scenario: configuration > Settings > Output lines of a command
+#[test]
+fn output_lines_of_a_command() {
+    let home = Home::with_file("");
+
+    assert_eq!(home.load().config.settings().shell.output_lines, 5);
+}
+
+// Requirement: configuration > Settings: the ranges of the output settings.
+#[test]
+fn the_output_settings_keep_their_ranges() {
+    let home = Home::with_file(
+        "[transcript]\nfailed_output_lines = 0\ntool_output_lines = 101\n[shell]\noutput_lines = 101\n",
+    );
+
+    let loaded = home.load();
+    let s = loaded.config.settings();
+
+    assert_eq!(texts(&loaded.notes).len(), 3, "{:?}", texts(&loaded.notes));
+    assert_eq!(s.transcript.failed_output_lines, 20);
+    assert_eq!(s.transcript.tool_output_lines, 5);
+    assert_eq!(s.shell.output_lines, 5);
 }
 
 // Scenario: configuration > Settings > Value from the file

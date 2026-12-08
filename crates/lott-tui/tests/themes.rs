@@ -951,9 +951,9 @@ fn the_user_icon_has_the_contrast_of_the_text_on_the_plane() {
     assert_eq!(buffer[(1, y)].bg, Color::Rgb(0x88, 0x88, 0x88));
 }
 
-// Scenario: tool-calls > Body of a tool call > Body at 16 colours
+// Scenario: tool-calls > Body of a tool row > Body at 16 colours
 #[test]
-fn the_body_uses_only_ansi_colours_at_16_colours() {
+fn body_at_16_colours() {
     let mut state = ansi16_on((0, 0, 0));
     call(
         &mut state,

@@ -1409,6 +1409,7 @@ fn each_tool_call_of_a_run_prints_its_own_line() {
             id,
             Field::Value(title.into()),
             ToolCallUpdate {
+                kind: Field::Value(lott_core::model::ToolKind::Read),
                 status: Field::Value(ToolStatus::Completed),
                 ..ToolCallUpdate::default()
             },
@@ -1424,7 +1425,7 @@ fn each_tool_call_of_a_run_prints_its_own_line() {
         lines.contains(&"Tool: Read b.rs — completed".to_owned()),
         "{lines:#?}"
     );
-    assert!(lines.iter().all(|line| !line.contains("explored")));
+    assert!(lines.iter().all(|line| !line.contains("Explored")));
 }
 
 // Scenario: transcript > Half rows of a user message > Block in the screen reader mode
@@ -1474,9 +1475,9 @@ fn the_screen_reader_mode_prints_no_half_row_for_the_queue() {
     );
 }
 
-// Scenario: tool-calls > Body of a tool call > Body in the screen reader mode
+// Scenario: tool-calls > Body of a tool row > Body in the screen reader mode
 #[test]
-fn the_screen_reader_mode_prints_the_body_with_no_indent() {
+fn body_in_the_screen_reader_mode() {
     let (mut state, mut printer) = start();
     running(&mut state, "s1");
     printed(&mut printer, &state);

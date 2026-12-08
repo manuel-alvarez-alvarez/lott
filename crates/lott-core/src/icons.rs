@@ -61,11 +61,15 @@ icons! {
     ToolEdit => "\u{F0CB6}", "✎", "e";
     ToolDelete => "\u{F09E7}", "⌫", "d";
     ToolMove => "\u{F1031}", "⇄", "m";
-    ToolSearch => "\u{F13B8}", "⌕", "s";
+    ToolSearch => "\u{F0349}", "⌕", "s";
     ToolExecute => "\u{F07B7}", "▷", "$";
     ToolFetch => "\u{F059F}", "⇣", "f";
+    ModeSwitch => "\u{F1396}", "◐", "%";
     ToolOther => "\u{F0BE0}", "•", "t";
-    Run => "\u{F09FE}", "⊞", "#";
+    Subagent => "\u{F14DD}", "◈", "&";
+    Image => "\u{F0976}", "▣", "i";
+    Audio => "\u{F057E}", "♪", "a";
+    ResourceLink => "\u{F03CC}", "↗", "^";
     Folded => "\u{F0142}", "▸", ">";
     Open => "\u{F0140}", "▾", "v";
     Send => "\u{F1165}", "⏎", "<";
@@ -89,11 +93,15 @@ impl Icon {
             ToolKind::Search => Icon::ToolSearch,
             ToolKind::Execute => Icon::ToolExecute,
             ToolKind::Fetch => Icon::ToolFetch,
+            ToolKind::SwitchMode => Icon::ModeSwitch,
             _ => Icon::ToolOther,
         }
     }
 
-    /// The icon of a status of a tool call or of a run.
+    /// The icon of an Explored row: the icon of the kind `search`.
+    pub const EXPLORED: Icon = Icon::ToolSearch;
+
+    /// The icon of a status of a tool call or of an Explored row.
     pub const fn of_status(status: ToolStatus) -> Icon {
         match status {
             ToolStatus::Pending => Icon::Pending,

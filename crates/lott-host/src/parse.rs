@@ -221,7 +221,8 @@ impl Reader {
         fields!(self, key, p, v;
             "detail" => t.detail, choice, DETAILS;
             "thoughts" => t.thoughts, choice, THOUGHTS;
-            "tool_output_lines" => t.tool_output_lines, integer, 1..=100;
+            "tool_output_lines" => t.tool_output_lines, integer, 0..=100;
+            "failed_output_lines" => t.failed_output_lines, integer, 1..=100;
             "diff_lines" => t.diff_lines, integer, 1..=1000;
             "syntax_highlight" => t.syntax_highlight, boolean;
         )
@@ -248,6 +249,7 @@ impl Reader {
     fn shell(&mut self, key: &str, v: &Value, p: &str, s: &mut Shell) -> bool {
         fields!(self, key, p, v;
             "enabled" => s.enabled, boolean;
+            "output_lines" => s.output_lines, integer, 1..=100;
             "attach_output" => s.attach_output, boolean;
             "attach_max_chars" => s.attach_max_chars, integer, 0..=i64::MAX;
         )

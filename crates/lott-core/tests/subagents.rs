@@ -114,12 +114,21 @@ fn run(state: &mut State, id: &str) {
     state.update(Event::Run(action::action(id).expect("the action exists")));
 }
 
+/// The rows of the transcript. The fact at the right edge of a row, such as
+/// the state mark and the duration, follows its text in square brackets.
 fn lines(state: &State) -> Vec<String> {
     state
         .transcript_frame(80, 100)
         .rows
         .into_iter()
-        .map(|row| row.plain_text().trim_end().to_owned())
+        .map(|row| {
+            let text = row.plain_text().trim_end().to_owned();
+            let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+            match fact.is_empty() {
+                true => text,
+                false => format!("{text}  [{fact}]"),
+            }
+        })
         .collect()
 }
 
@@ -168,9 +177,10 @@ fn the_item_of_a_running_child_shows_the_mark_the_title_and_the_description() {
         u.state = child_state(ReportedState::Running, None);
     });
 
+    assert_eq!(lines(&state).last().map(String::as_str), Some("Working"));
     assert_eq!(
-        lines(&state).last().map(String::as_str),
-        Some("● Explore · Reads the parser")
+        lines(&state).iter().rev().nth(1).map(String::as_str),
+        Some("Explore · Reads the parser  [●]")
     );
 }
 
@@ -189,7 +199,13 @@ fn a_later_update_changes_the_item_in_place_with_the_new_mark() {
     });
 
     let rows = trimmed(&state);
-    assert_eq!(rows, ["○ Explore · Reads the parser", "Working on it"]);
+    assert_eq!(
+        rows,
+        [
+            "Explore · Reads the parser · 0 tool calls  [○]",
+            "Working on it"
+        ]
+    );
 }
 
 // Scenario: subagents > Subagent item > Preview in full detail
@@ -232,7 +248,7 @@ fn an_item_with_no_title_shows_subagent() {
         u.state = child_state(ReportedState::Running, None);
     });
 
-    assert_eq!(trimmed(&state), ["● Subagent"]);
+    assert_eq!(trimmed(&state), ["Subagent  [●]", "Working"]);
 }
 
 // Scenario: subagents > State of a child session > Child state table
@@ -259,9 +275,16 @@ fn the_item_and_the_row_show_the_mark_of_the_child_state_table() {
             });
             let expected = if ascii { ascii_symbol } else { symbol };
 
+            // After an `idle` state the item counts the tool calls of the child.
+            let dot = if ascii { " - " } else { " · " };
+            let count = if *reported == ReportedState::Idle {
+                format!("{dot}0 tool calls")
+            } else {
+                String::new()
+            };
             assert_eq!(
-                trimmed(&state),
-                [format!("{expected} Explore")],
+                trimmed(&state)[0],
+                format!("Explore{count}  [{expected}]"),
                 "item for {reported:?}"
             );
             run(&mut state, "subagent.view");
@@ -271,9 +294,9 @@ fn the_item_and_the_row_show_the_mark_of_the_child_state_table() {
     }
     let mut state = compact();
     announce(&mut state, "s1", "c1", |_| {});
-    assert_eq!(trimmed(&state), ["? Subagent"], "no state given");
+    assert_eq!(trimmed(&state), ["Subagent  [?]"], "no state given");
     announce(&mut state, "s1", "c1", |u| u.state = Field::Clear);
-    assert_eq!(trimmed(&state), ["? Subagent"], "a null state");
+    assert_eq!(trimmed(&state), ["Subagent  [?]"], "a null state");
 }
 
 // Scenario: subagents > Stop reason of a child session > Child ends with an error
@@ -815,7 +838,7 @@ fn the_item_shows_stopping_until_the_agent_reports_a_state() {
     run(&mut state, "subagent.view");
     press(&mut state, "ctrl+x");
 
-    assert_eq!(trimmed(&state), ["● Explore stopping"]);
+    assert_eq!(trimmed(&state), ["Explore stopping  [●]", "Working"]);
     assert_eq!(
         state.sessions().get(&"c1".into()).unwrap().activity(),
         lott_core::model::Activity::Running
@@ -834,7 +857,7 @@ fn the_agent_confirms_the_stop_with_idle_and_cancelled() {
         u.state = child_state(ReportedState::Idle, Some(StopReason::Cancelled));
     });
 
-    assert_eq!(trimmed(&state), ["○ Explore"]);
+    assert_eq!(trimmed(&state), ["Explore · 0 tool calls  [○]"]);
     press(&mut state, "enter");
     assert_eq!(trimmed(&state), ["Interrupted"]);
 }
@@ -1004,7 +1027,7 @@ fn a_parent_that_resumes_leaves_its_children_without_state_or_cancel_permission(
     state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
     state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
 
-    assert_eq!(trimmed(&state), ["? Explore"]);
+    assert_eq!(trimmed(&state), ["Explore  [?]"]);
     run(&mut state, "subagent.view");
     press(&mut state, "ctrl+x");
     assert!(state.take_commands().is_empty());
@@ -1052,7 +1075,7 @@ fn a_new_announcement_after_the_resume_gives_the_state_and_the_cancel_permission
         u.state = child_state(ReportedState::Running, None);
         u.can_cancel = Field::Value(true);
     });
-    assert_eq!(trimmed(&state), ["● Explore"]);
+    assert_eq!(trimmed(&state), ["Explore  [●]", "Working"]);
     run(&mut state, "subagent.view");
     press(&mut state, "ctrl+x");
 
@@ -1073,7 +1096,7 @@ fn a_replayed_announcement_gives_no_state_and_no_cancel_permission() {
         }),
     ));
 
-    assert_eq!(trimmed(&state), ["? Explore"]);
+    assert_eq!(trimmed(&state), ["Explore  [?]"]);
     assert!(!state.sessions().get(&"c1".into()).unwrap().can_cancel);
 }
 
@@ -1094,7 +1117,7 @@ fn an_announcement_after_the_replay_gives_the_state() {
         u.state = child_state(ReportedState::Idle, None);
     });
 
-    assert_eq!(trimmed(&state), ["○ Explore"]);
+    assert_eq!(trimmed(&state), ["Explore · 0 tool calls  [○]"]);
 }
 
 // Scenario: subagents > End of a child session with its parent > Parent closes
@@ -1373,4 +1396,30 @@ fn the_export_in_a_child_view_writes_the_timeline_of_the_child() {
     assert_eq!(request.session_id, "c1");
     assert!(request.text.contains("Child text"), "{}", request.text);
     assert!(!request.text.contains("Parent text"), "{}", request.text);
+}
+
+// Scenario: subagents > Duration of a subagent > Running child
+#[test]
+fn a_working_child_of_an_idle_parent_ticks_each_second() {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    let mut state = State::new(settings, Vec::new());
+    let base = std::time::Instant::now();
+    state.update_at(opened("s1"), base);
+    state.update_at(
+        update_of(
+            "s1",
+            announcement("c1", |u| {
+                u.state = child_state(ReportedState::Running, None)
+            }),
+        ),
+        base,
+    );
+    let deadline = state
+        .deadline()
+        .expect("a tick for the duration of the child");
+    assert!(
+        deadline <= base + std::time::Duration::from_secs(1),
+        "{deadline:?}"
+    );
 }

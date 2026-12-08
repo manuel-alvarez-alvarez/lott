@@ -239,7 +239,15 @@ fn a_long_title_wraps_and_is_not_cut() {
     let command = format!("cargo {}", "x".repeat(194));
     let (state, _) = asking(Settings::default(), (60, 24), &command, 0, yes_no());
     let text = screen(&state, 60, 24);
-    let band: Vec<&String> = text.iter().filter(|row| row.starts_with('▌')).collect();
+    // The waiting tool row above the band also has the bar. The band starts at its title row.
+    let title = text
+        .iter()
+        .position(|row| row.contains("Permission ·"))
+        .expect("the title row");
+    let band: Vec<&String> = text[title..]
+        .iter()
+        .filter(|row| row.starts_with('▌'))
+        .collect();
     let shown: usize = band.iter().map(|row| row.matches('x').count()).sum();
     assert_eq!(shown, 194, "{text:#?}");
     assert!(band.len() >= 4, "{text:#?}");
@@ -937,4 +945,29 @@ fn the_dialog_rows_of_the_signal_table_show_without_colour() {
     let (_, label) = find(&buffer, "name *");
     assert_eq!(buffer[(2, label)].symbol(), "❯");
     assert!(text.iter().any(|row| row.contains("Required")), "{text:#?}");
+}
+
+// Scenario: permissions > Diff only in the band > Diff after the answer
+#[test]
+fn diff_after_the_answer() {
+    let (mut state, now) = asking(Settings::default(), (80, 30), "Write a.rs", 4, yes_no());
+    let count = |state: &State| {
+        screen(state, 80, 30)
+            .iter()
+            .filter(|row| row.contains("+ line "))
+            .count()
+    };
+    assert_eq!(count(&state), 3, "the band shows the diff one time");
+    // The user answers after the key guard.
+    press(&mut state, "1", now + Duration::from_millis(500));
+    let rows = screen(&state, 80, 30);
+    let tool_row = rows
+        .iter()
+        .position(|row| row.contains("Write a.rs"))
+        .unwrap_or_else(|| panic!("no tool row in {rows:?}"));
+    let diff: Vec<&String> = rows[tool_row..]
+        .iter()
+        .filter(|row| row.contains("+ line "))
+        .collect();
+    assert_eq!(diff.len(), 3, "{rows:#?}");
 }

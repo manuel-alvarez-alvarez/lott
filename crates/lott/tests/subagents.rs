@@ -130,7 +130,7 @@ fn an_announced_child_shows_its_item_and_the_subagents_row(version: Version) {
     let fixture = Fixture::new(version, announced().wait_for("gate"));
     let mut terminal = fixture.lott();
 
-    wait_for_text(&terminal, "● Explore · Reads the parser");
+    wait_for_text(&terminal, "◈  Explore · Reads the parser");
     wait_for_text(&terminal, "Subagents: 1 working");
 
     std::fs::write(fixture.path("gate"), "").unwrap();
@@ -238,10 +238,23 @@ fn the_agent_exit_makes_the_child_unknown(version: Version) {
             .then(lott_fake_agent::Step::Exit { status: 1 }),
     );
     let mut terminal = fixture.lott();
-    wait_for_text(&terminal, "● Explore");
+    // The row of the Subagent item has its state mark at the right edge.
+    let item_ends_with = |mark: &'static str| {
+        move |terminal: &Terminal| {
+            terminal
+                .screen()
+                .contents()
+                .lines()
+                .any(|row| row.contains("◈  Explore") && row.trim_end().ends_with(mark))
+        }
+    };
+    terminal.wait_until(
+        "the item of the running child ends with ●",
+        item_ends_with("●"),
+    );
 
     std::fs::write(fixture.path("gate"), "").unwrap();
 
-    wait_for_text(&terminal, "? Explore");
+    terminal.wait_until("the item of the child ends with ?", item_ends_with("?"));
     quit(&mut terminal);
 }

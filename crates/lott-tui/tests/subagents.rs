@@ -369,3 +369,247 @@ fn the_viewer_in_a_child_view_draws_the_items_of_the_child() {
     assert!(screen.contains("Child text"), "{screen}");
     assert!(!screen.contains("Parent text"), "{screen}");
 }
+
+// ---- The Subagent item ----
+
+use lott_core::model::{
+    TerminalUpdate, ToolCallId, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
+};
+use std::time::{Duration, Instant};
+
+/// The rows of the transcript at `now`, on a screen of 60 columns.
+fn items_at(state: &State, now: Instant) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(state, frame, now))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    let area = lott_tui::regions(state, buffer.area).transcript;
+    (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+fn announce_at(state: &mut State, edit: impl FnOnce(&mut SubagentUpdate), at: Instant) {
+    let mut update = SubagentUpdate {
+        session: "c1".into(),
+        title: Field::Value("Explore".into()),
+        ..SubagentUpdate::default()
+    };
+    edit(&mut update);
+    state.update_at(
+        Event::Agent(AgentEvent::Session(SessionEvent::Update {
+            session: "s1".into(),
+            time: Some(SystemTime::UNIX_EPOCH),
+            update: SessionUpdate::Subagent(Box::new(update)),
+        })),
+        at,
+    );
+}
+
+fn child_is(reported: ReportedState) -> Field<ChildState> {
+    Field::Value(ChildState {
+        state: reported,
+        stop_reason: None,
+    })
+}
+
+/// The text of a row from column 4, and its fact at the right edge.
+fn text_and_fact(row: &str) -> (String, String) {
+    let text: String = row.chars().skip(4).collect();
+    match text.rsplit_once("  ") {
+        Some((text, fact)) => (text.trim_end().to_owned(), fact.trim().to_owned()),
+        None => (text.trim_end().to_owned(), String::new()),
+    }
+}
+
+// Scenario: subagents > Act row of a subagent > Child that runs a command
+#[test]
+fn child_that_runs_a_command() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Running),
+        base,
+    );
+    update(
+        &mut state,
+        "c1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Run".into()),
+            kind: Field::Value(ToolKind::Execute),
+            status: Field::Value(ToolStatus::InProgress),
+            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
+            ..ToolCallUpdate::default()
+        })),
+    );
+    update(
+        &mut state,
+        "c1",
+        SessionUpdate::Terminal(TerminalUpdate {
+            id: "term1".into(),
+            command: Field::Value("cargo test".into()),
+            ..TerminalUpdate::default()
+        }),
+    );
+    let rows = items_at(&state, base);
+    assert_eq!(rows[1], "    Running cargo test");
+    // The act row is dim.
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(&state, frame, base))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    assert!(
+        buffer[(4, 1)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM)
+            || buffer[(4, 1)].fg != buffer[(4, 0)].fg,
+        "the act row is dim"
+    );
+}
+
+// Scenario: subagents > Act row of a subagent > Child that waits for the user
+#[test]
+fn child_that_waits_for_the_user() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::RequiresAction),
+        base,
+    );
+    assert_eq!(items_at(&state, base)[1], "    Waiting for you");
+}
+
+// Scenario: subagents > Act row of a subagent > Child with an unknown state
+#[test]
+fn child_with_an_unknown_state() {
+    let mut state = state_with(&["agent"]);
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value("Explore".into()),
+            ..SubagentUpdate::default()
+        })),
+    })));
+    let rows = items_at(&state, Instant::now());
+    assert_eq!(rows.len(), 1, "no act row: {rows:?}");
+}
+
+// Scenario: subagents > Act row of a subagent > Child that ended
+#[test]
+fn child_that_ended() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| {
+            u.description = Field::Value("Reads the parser".into());
+            u.state = child_is(ReportedState::Running);
+        },
+        base,
+    );
+    for n in 0..9 {
+        update(
+            &mut state,
+            "c1",
+            SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from(format!("t{n}").as_str()),
+                title: Field::Value("Read".into()),
+                kind: Field::Value(ToolKind::Read),
+                status: Field::Value(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            })),
+        );
+    }
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Idle),
+        base,
+    );
+    let rows = items_at(&state, base);
+    assert_eq!(rows.len(), 1, "no act row: {rows:?}");
+    assert_eq!(
+        text_and_fact(&rows[0]).0,
+        "Explore · Reads the parser · 9 tool calls"
+    );
+}
+
+// Scenario: subagents > Duration of a subagent > Ended child
+#[test]
+fn ended_child() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Running),
+        base,
+    );
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Idle),
+        base + Duration::from_secs(62),
+    );
+    let rows = items_at(&state, base + Duration::from_secs(70));
+    assert_eq!(text_and_fact(&rows[0]).1, "○ 1m 02s");
+}
+
+// Scenario: subagents > Duration of a subagent > Running child
+#[test]
+fn running_child() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Running),
+        base,
+    );
+    let rows = items_at(&state, base + Duration::from_secs(5));
+    assert_eq!(text_and_fact(&rows[0]).1, "● 5s");
+}
+
+// Scenario: subagents > Duration of a subagent > Child after the agent exits
+#[test]
+fn child_after_the_agent_exits() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Running),
+        base,
+    );
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Unknown),
+        base + Duration::from_secs(5),
+    );
+    let rows = items_at(&state, base + Duration::from_secs(6));
+    assert_eq!(text_and_fact(&rows[0]).1, "?");
+}
+
+// Scenario: subagents > Subagent item > Child with no description
+#[test]
+fn child_with_no_description() {
+    let mut state = state_with(&["agent"]);
+    let base = Instant::now();
+    announce_at(
+        &mut state,
+        |u| u.state = child_is(ReportedState::Running),
+        base,
+    );
+    let rows = items_at(&state, base);
+    assert_eq!(text_and_fact(&rows[0]), ("Explore".into(), "●".into()));
+    assert!(rows[0].starts_with(" ◈  Explore"), "{rows:?}");
+}

@@ -11,8 +11,8 @@ use super::blocks::{ItemContext, render_item, summary_line_count};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
-    Face, LayoutCache, RowAnchor, RunRole, Stop, TranscriptRow, all_roles, effective_text_width,
-    layout_context, open_run_of, set_stop, viewer_stop, viewer_stops,
+    ExploreRole, Face, LayoutCache, RowAnchor, Stop, TranscriptRow, all_roles,
+    effective_text_width, layout_context, open_group_of, set_stop, viewer_stop, viewer_stops,
 };
 
 /// A place where a line of an item contains the search text.
@@ -96,6 +96,9 @@ pub(crate) fn render_options(settings: &Settings, width: u16, face: Face) -> Ren
         syntax_highlight: settings.transcript.syntax_highlight,
         diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
+        failed_output_lines: usize::try_from(settings.transcript.failed_output_lines).unwrap_or(20),
+        shell_output_lines: usize::try_from(settings.shell.output_lines).unwrap_or(5),
+        review_key: face.review_key,
         spinner: None,
     }
 }
@@ -437,6 +440,10 @@ pub(crate) fn frame(
             })
         };
         let has_detail = match &items[stop.item] {
+            // A `think` tool call shows as a thought.
+            Item::ToolCall(call) if call.kind == crate::model::ToolKind::Think => {
+                view.thoughts != Thoughts::Shown
+            }
             Item::ToolCall(_) | Item::ShellCommand(_) => true,
             Item::Message(m) if m.kind == MessageKind::Thought => {
                 view.thoughts != Thoughts::Shown || text_resource(&m.content)
@@ -453,7 +460,7 @@ pub(crate) fn frame(
             _ => false,
         };
         let open = match roles[stop.item] {
-            RunRole::Lead { open, .. } if stop.run => open,
+            ExploreRole::Lead { open, .. } if stop.explored => open,
             _ if has_detail => {
                 view.item_detail
                     .get(&stop.item)
@@ -465,12 +472,13 @@ pub(crate) fn frame(
         };
         Some(if open { "fold" } else { "open" })
     });
-    let marked_run = cursor
-        .filter(|stop| stop.run)
-        .and_then(|stop| match roles[stop.item] {
-            RunRole::Lead { first, last, .. } => Some((first, last)),
-            _ => None,
-        });
+    let marked_group =
+        cursor
+            .filter(|stop| stop.explored)
+            .and_then(|stop| match roles[stop.item] {
+                ExploreRole::Lead { first, last, .. } => Some((first, last)),
+                _ => None,
+            });
     for (idx, item) in items.iter().enumerate() {
         let count = cache.items[idx].row_offsets.len();
         if count == 0 {
@@ -488,8 +496,8 @@ pub(crate) fn frame(
         if sep && start > top && out.rows.len() < rows_room {
             out.rows.push(ViewerRow {
                 row: TranscriptRow::empty(),
-                // An empty row inside the selected run keeps the bar.
-                marked: marked_run.is_some_and(|(first, last)| idx > first && idx <= last),
+                // An empty row inside the selected Explored row keeps the bar.
+                marked: marked_group.is_some_and(|(first, last)| idx > first && idx <= last),
                 highlights: Vec::new(),
             });
         }
@@ -528,7 +536,7 @@ pub(crate) fn frame(
                 continue;
             }
             // A half row has no bar.
-            let marked = row.half.is_none() && is_marked(cursor, marked_run, roles[idx], idx, r);
+            let marked = row.half.is_none() && is_marked(cursor, marked_group, roles[idx], idx, r);
             out.rows.push(ViewerRow {
                 row,
                 marked,
@@ -543,23 +551,23 @@ pub(crate) fn frame(
 }
 
 /// Whether the row `r` of the item `idx` has the mark of the cursor. The cursor
-/// on a run row marks each row of the run, `run` being the first and the last
-/// item of that run. The cursor on a tool row marks the rows of that tool
-/// call, and not the run row above them.
+/// on an Explored row marks each of its rows, `group` being its first and its
+/// last item. The cursor on a child row marks the rows of that tool call, and
+/// not the Explored row above them.
 fn is_marked(
     cursor: Option<Stop>,
-    run: Option<(usize, usize)>,
-    role: RunRole,
+    group: Option<(usize, usize)>,
+    role: ExploreRole,
     idx: usize,
     r: usize,
 ) -> bool {
     let Some(cursor) = cursor else {
         return false;
     };
-    if let Some((first, last)) = run {
+    if let Some((first, last)) = group {
         return (first..=last).contains(&idx);
     }
-    cursor.item == idx && !(r == 0 && matches!(role, RunRole::Lead { open: true, .. }))
+    cursor.item == idx && !(r == 0 && matches!(role, ExploreRole::Lead { open: true, .. }))
 }
 
 /// Whether the line of a match shows in the rows of the compact detail of `item`.
@@ -579,7 +587,7 @@ pub(crate) fn shows_when_folded(
         message_label: &|_| "Session message".to_owned(),
         thoughts: ctx_thoughts,
         detail: Detail::Compact,
-        role: RunRole::Outside,
+        role: ExploreRole::Outside,
         band_diff: None,
         now: None,
         thought_streams: false,
@@ -602,8 +610,8 @@ pub(crate) enum Jump {
     Tool,
 }
 
-/// Move the cursor to the nearest place of the kind before or after it. A run
-/// row counts as one tool call, and a tool row of an opened run too.
+/// Move the cursor to the nearest place of the kind before or after it. An
+/// Explored row counts as one tool call, and a child row of an opened one too.
 pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
     let stops = viewer_stops(session);
     let Some(cursor) = viewer_stop(session) else {
@@ -615,7 +623,8 @@ pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
     let items = session.timeline.items();
     let wanted = |stop: Stop| match (&items[stop.item], kind) {
         (Item::Message(message), Jump::Prompt) => message.kind == MessageKind::User,
-        (Item::ToolCall(_), Jump::Tool) => true,
+        // A `think` tool call shows as a thought.
+        (Item::ToolCall(call), Jump::Tool) => call.kind != crate::model::ToolKind::Think,
         _ => false,
     };
     let found = if forward {
@@ -655,10 +664,13 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
         syntax_highlight: false,
         diff_lines: 40,
         tool_output_lines: 5,
+        failed_output_lines: 20,
+        shell_output_lines: 5,
+        review_key: None,
         spinner: None,
     };
     let folded = !shows_when_folded(item, session, &line, options, thoughts);
-    open_run_of(session, found.item);
+    open_group_of(session, found.item);
     let view = &mut session.transcript;
     let current = view
         .item_detail

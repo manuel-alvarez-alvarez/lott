@@ -10,12 +10,12 @@ The first group adds the icons that its rows draw. The third group proves the fu
 
 Part `tool rows`.
 
-- [ ] 1.1 Group the reads, the searches and the fetches into one Explored row, and give each other tool call its own tool row.
-- [ ] 1.2 Show the output, the failed output and the diff under a tool row, with the new caps and the setting `transcript.failed_output_lines`. Start the body in column 6. Show the fact `new file` on the row of a new file.
-- [ ] 1.3 Show a `think` call as a thought, a `switch_mode` call as a mode switch row, the input as `key: value` rows, and the permission fact.
-- [ ] 1.4 Show the Subagent item as a tool-shaped row with its act row, its count and its duration.
-- [ ] 1.5 Add the icons of the new rows to the icon table of the code, by the table of the `icons` delta.
-- [ ] 1.6 Show the output of a `!` command by the new setting `shell.output_lines`.
+- [x] 1.1 Group the reads, the searches and the fetches into one Explored row, and give each other tool call its own tool row.
+- [x] 1.2 Show the output, the failed output and the diff under a tool row, with the new caps and the setting `transcript.failed_output_lines`. Start the body in column 6. Show the fact `new file` on the row of a new file.
+- [x] 1.3 Show a `think` call as a thought, a `switch_mode` call as a mode switch row, the input as `key: value` rows, and the permission fact.
+- [x] 1.4 Show the Subagent item as a tool-shaped row with its act row, its count and its duration.
+- [x] 1.5 Add the icons of the new rows to the icon table of the code, by the table of the `icons` delta.
+- [x] 1.6 Show the output of a `!` command by the new setting `shell.output_lines`.
 
 Requirements:
 

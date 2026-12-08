@@ -78,12 +78,15 @@ fn tool(state: &mut State, id: &str, title: &str, kind: ToolKind, status: ToolSt
     }))));
 }
 
+/// A completed tool call with the text content `text` and then 5 more lines.
+/// Compact detail shows only the last 5 lines, so `text` shows only in full detail.
 fn tool_text(state: &mut State, id: &str, title: &str, text: &str) {
+    let text = format!("{text}\nf1\nf2\nf3\nf4\nf5");
     state.update(update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
         id: ToolCallId::from(id),
         title: Field::Value(title.into()),
         status: Field::Value(ToolStatus::Completed),
-        content: Field::Value(vec![ToolContent::Content(ContentBlock::Text(text.into()))]),
+        content: Field::Value(vec![ToolContent::Content(ContentBlock::Text(text))]),
         ..ToolCallUpdate::default()
     }))));
 }
@@ -255,7 +258,7 @@ fn the_next_tool_key_moves_to_the_tool_call_below() {
 
     assert!(status(&state, 40, 20).ends_with("Transcript · item 4 of 4"));
     let rows = screen(&state, 40, 20);
-    assert!(rows.iter().any(|row| row.starts_with("▌⊞  ran Run check")));
+    assert!(rows.iter().any(|row| row.starts_with("▌▷  Run check")));
 }
 
 // Scenario: transcript > Jumps in the viewer > No earlier prompt
@@ -324,11 +327,7 @@ fn one_tool_call_opened_in_the_viewer() -> State {
     let before = screen(&state, 40, 20).join("\n");
     assert!(!before.contains("out two") && !before.contains("out four"));
     press(&mut state, "f3");
-    // The cursor is on the run row. `Enter` opens the run, and the cursor goes
-    // down to the tool row of `t2`.
-    press(&mut state, "enter");
-    press(&mut state, "down");
-    press(&mut state, "down");
+    // The cursor is on the tool row of `t2`. `Enter` opens it.
     press(&mut state, "enter");
     press(&mut state, "q");
     state
@@ -634,9 +633,9 @@ fn c_on_a_note_shows_no_code_block_here() {
     assert_eq!(state.footer_message(), Some("No code block here"));
 }
 
-// Scenario: tool-calls > Group in the viewer > Open a group
+// Scenario: tool-calls > Tool rows in the viewer > Open an Explored row
 #[test]
-fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads() {
+fn open_an_explored_row() {
     let mut state = sized(40, 12);
     tool(
         &mut state,
@@ -655,7 +654,7 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-        "▌⊞  explored 2 files                  ✓ "
+        "▌⌕  Explored 2 files                  ✓ "
         "                                        "
         "                                        "
         "                                        "
@@ -672,7 +671,7 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     press(&mut state, "enter");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-        "▌▾  explored 2 files                  ✓ "
+        "▌▾  Explored 2 files                  ✓ "
         "▌   ≡ Read a                          ✓ "
         "▌   ≡ Read b                          ✓ "
         "                                        "
@@ -730,9 +729,9 @@ fn c_copies_an_indented_code_block() {
     assert!(copy.label.starts_with("Copied 2 lines"));
 }
 
-// Scenario: tool-calls > Opened run > Run opened with Enter
+// Requirement: tool-calls > Tool rows in the viewer: the child rows of an opened Explored row are items.
 #[test]
-fn the_selected_run_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
+fn the_selected_explored_row_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
     let mut state = state_with(60, 12, |settings| {
         settings.ui.theme = Some(rgb_theme::NAME.into());
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
@@ -764,7 +763,7 @@ fn the_selected_run_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
             "accent, row {y}"
         );
     }
-    // The cursor moves to the first tool row: the run row has no bar.
+    // The cursor moves to the first child row: the Explored row has no bar.
     press(&mut state, "down");
     let terminal = draw(&state, 60, 12);
     let buffer = terminal.backend().buffer();
@@ -785,7 +784,7 @@ fn run_in_viewer() -> State {
 
 // Scenario: transcript > Hints of the viewer > Hint of a folded item
 #[test]
-fn the_status_row_of_the_viewer_offers_open_on_a_folded_run() {
+fn the_status_row_of_the_viewer_offers_open_on_a_folded_tool_row() {
     let state = run_in_viewer();
     let row = status(&state, 80, 20);
     assert!(row.starts_with("Enter open"), "{row}");
@@ -793,10 +792,9 @@ fn the_status_row_of_the_viewer_offers_open_on_a_folded_run() {
 
 // Scenario: transcript > Hints of the viewer > Hints of the viewer
 #[test]
-fn the_status_row_of_the_viewer_shows_its_hints_on_an_opened_run() {
+fn the_status_row_of_the_viewer_shows_its_hints_on_an_opened_tool_row() {
     let mut state = run_in_viewer();
     press(&mut state, "enter");
-    press(&mut state, "up");
     let row = status(&state, 80, 20);
     assert!(
         row.starts_with("Enter fold  [ ] tool  a all  Esc close"),
@@ -899,41 +897,9 @@ fn sketch_run(state: &mut State) {
     );
 }
 
-// Scenario: tool-calls > Body of a tool call > Opened run with two bodies
+// Requirement: tool-calls > Opened Explored row: one child row for each tool call, with no body.
 #[test]
-fn the_opened_run_matches_the_sketch() {
-    let mut state = state_with(52, 24, |s| {
-        s.ui.icons = lott_core::settings::Icons::Unicode;
-        s.transcript.detail = Detail::Full;
-    });
-    sketch_run(&mut state);
-    press(&mut state, "f3");
-    let rows = screen(&state, 52, 24);
-    assert_eq!(
-        rows[..15],
-        [
-            " ▾  4 tool calls +1 −1                       ✗ 6.1s",
-            "    ≡ Read src/lib.rs                             ✓",
-            "    ≡ Read src/main.rs                            ✓",
-            "    ✎ Edit src/main.rs · +1 −1               ✓ 1.9s",
-            "",
-            "      src/main.rs",
-            "      1 1   let a = 1;",
-            "      2   - let b = 2;",
-            "        2 + let b = 3;",
-            "",
-            "▌   ▷ Run cargo test · exit 1                ✗ 4.0s",
-            "▌",
-            "▌     $ cargo test",
-            "▌     test parser::column ... FAILED",
-            "▌     exit 1",
-        ]
-    );
-}
-
-// Scenario: tool-calls > Body of a tool call > Tool rows that touch
-#[test]
-fn the_tool_rows_without_a_body_touch() {
+fn the_child_rows_of_an_opened_explored_row_touch() {
     let mut state = state_with(52, 12, |s| {
         s.ui.icons = lott_core::settings::Icons::Unicode;
         s.transcript.detail = Detail::Full;
@@ -952,7 +918,7 @@ fn the_tool_rows_without_a_body_touch() {
     assert_eq!(
         rows[..4],
         [
-            " ▾  explored 3 files                              ✓",
+            " ▾  Explored 3 files                              ✓",
             "    ≡ Read a                                      ✓",
             "    ≡ Read b                                      ✓",
             "▌   ≡ Read c                                      ✓",
@@ -960,9 +926,9 @@ fn the_tool_rows_without_a_body_touch() {
     );
 }
 
-// Scenario: tool-calls > Opened run > Opened run at the smallest screen
+// Scenario: tool-calls > Opened Explored row > Child row at the smallest screen
 #[test]
-fn the_opened_run_fits_the_smallest_screen() {
+fn child_row_at_the_smallest_screen() {
     use std::time::{Duration, Instant};
     let mut state = state_with(40, 10, |s| {
         s.ui.icons = lott_core::settings::Icons::Unicode;
@@ -989,22 +955,133 @@ fn the_opened_run_fits_the_smallest_screen() {
     assert_eq!(row.get(39), None, "column 39 is empty");
 }
 
-// Scenario: tool-calls > Opened run > Run opened with Enter
+// Requirement: tool-calls > Tool rows in the viewer: each tool row is one item, with its body.
 #[test]
-fn the_bar_marks_each_row_of_a_selected_run_with_bodies() {
+fn the_bar_marks_each_row_of_a_selected_tool_row_with_its_body() {
     let mut state = state_with(52, 24, |s| {
         s.ui.icons = lott_core::settings::Icons::Unicode;
         s.transcript.detail = Detail::Full;
     });
     sketch_run(&mut state);
     press(&mut state, "f3");
-    press(&mut state, "home");
     let rows = screen(&state, 52, 24);
+    let first = rows
+        .iter()
+        .position(|row| row.contains("Run cargo test"))
+        .expect("the tool row");
     let last = rows
         .iter()
         .position(|row| row.contains("exit 1"))
         .expect("the last body row");
-    for row in &rows[..=last] {
+    for row in &rows[..first] {
+        assert!(!row.starts_with('▌'), "{row:?}");
+    }
+    for row in &rows[first..=last] {
         assert!(row.starts_with('▌'), "{row:?}");
     }
+}
+
+// Scenario: tool-calls > Opened Explored row > Explored row opened with Enter
+#[test]
+fn explored_row_opened_with_enter() {
+    let mut state = state_with(60, 12, |s| s.ui.icons = lott_core::settings::Icons::Unicode);
+    tool(
+        &mut state,
+        "a",
+        "Read src/parser.rs",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    tool(
+        &mut state,
+        "b",
+        "Search for parse",
+        ToolKind::Search,
+        ToolStatus::Completed,
+    );
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    let rows = screen(&state, 60, 12);
+    assert_eq!(rows[0].chars().nth(1), Some('▾'));
+    let from_column_4 = |row: &str| row.chars().skip(4).collect::<String>();
+    assert!(
+        from_column_4(&rows[1]).starts_with("≡ Read src/parser.rs"),
+        "{rows:?}"
+    );
+    assert!(
+        from_column_4(&rows[2]).starts_with("⌕ Search for parse"),
+        "{rows:?}"
+    );
+}
+
+// Scenario: tool-calls > Tool rows in the viewer > Count of the items
+#[test]
+fn count_of_the_items() {
+    let mut state = sized(60, 20);
+    user(&mut state, "u1", "fix it");
+    agent(&mut state, "a1", "looking");
+    tool(
+        &mut state,
+        "r1",
+        "Read a",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    tool(
+        &mut state,
+        "r2",
+        "Read b",
+        ToolKind::Read,
+        ToolStatus::Completed,
+    );
+    tool(
+        &mut state,
+        "e1",
+        "Edit a",
+        ToolKind::Edit,
+        ToolStatus::Completed,
+    );
+    agent(&mut state, "a2", "done");
+    press(&mut state, "f3");
+    press(&mut state, "up");
+    assert!(
+        status(&state, 60, 20).ends_with("Transcript · item 4 of 5"),
+        "{}",
+        status(&state, 60, 20)
+    );
+}
+
+fn think_call(state: &mut State) {
+    state.update(update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from("k"),
+        title: Field::Value("Plan the steps".into()),
+        kind: Field::Value(ToolKind::Think),
+        status: Field::Value(ToolStatus::Completed),
+        ..ToolCallUpdate::default()
+    }))));
+}
+
+// Scenario: tool-calls > Kinds > Think tool call with hidden thoughts
+#[test]
+fn the_search_does_not_read_a_hidden_think_call() {
+    let mut state = state_with(60, 12, |s| s.transcript.thoughts = Thoughts::Hidden);
+    agent(&mut state, "a1", "hello");
+    think_call(&mut state);
+    searched(&mut state, "steps");
+    assert!(
+        status(&state, 60, 12).ends_with("No match"),
+        "{}",
+        status(&state, 60, 12)
+    );
+}
+
+// Requirement: tool-calls > Think tool call: a think call follows the thoughts mode.
+// Scenario: transcript > Hints of the viewer > Hints of the viewer
+#[test]
+fn a_shown_think_call_has_no_toggle_hint() {
+    let mut state = state_with(80, 20, |s| s.transcript.thoughts = Thoughts::Shown);
+    think_call(&mut state);
+    press(&mut state, "f3");
+    let row = status(&state, 80, 20);
+    assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
 }

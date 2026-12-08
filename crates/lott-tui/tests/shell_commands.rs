@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use lott_core::model::SessionEvent;
-use lott_core::settings::{Transcript, Ui};
+use lott_core::settings::Ui;
 use lott_core::{
     AgentEvent, Event, Key, KeyCode, Settings, ShellEvent, ShellExit, ShellRequest, State, action,
 };
@@ -291,9 +291,9 @@ fn twelve_lines() -> String {
 fn compact_detail_shows_the_last_lines_and_counts_the_earlier_ones() {
     let t0 = Instant::now();
     let mut state = state_with(Settings {
-        transcript: Transcript {
-            tool_output_lines: 5,
-            ..Transcript::default()
+        shell: lott_core::settings::Shell {
+            output_lines: 5,
+            ..lott_core::settings::Shell::default()
         },
         ..Settings::default()
     });
@@ -434,4 +434,44 @@ fn a_private_use_character_in_the_output_is_not_a_spinner() {
     let row = row_with(&rows, "a");
     assert!(row.contains('b'));
     assert!(!has_spinner(row), "{row}");
+}
+
+/// The rows of the output of a command that wrote 12 lines and ended, with
+/// `edit` on the settings.
+fn twelve_lines_with(edit: impl FnOnce(&mut Settings)) -> Vec<String> {
+    let t0 = Instant::now();
+    let mut settings = Settings::default();
+    edit(&mut settings);
+    let mut state = state_with(settings);
+    let id = run_command(&mut state, "seq", t0);
+    output(&mut state, id, twelve_lines().as_bytes());
+    ended(&mut state, id, ShellExit::Code(0), 0.0);
+    let rows = screen_rows(&state, t0);
+    let trimmed: Vec<String> = rows.iter().map(|row| row.trim().to_owned()).collect();
+    let at = trimmed
+        .iter()
+        .position(|row| row.starts_with("$ seq"))
+        .expect("the row of the command");
+    trimmed[at + 1..]
+        .iter()
+        .take_while(|row| !row.is_empty())
+        .cloned()
+        .collect()
+}
+
+// Scenario: shell-commands > Output of a command > Setting for the output of a command
+#[test]
+fn setting_for_the_output_of_a_command() {
+    let rows = twelve_lines_with(|settings| settings.shell.output_lines = 3);
+    assert_eq!(rows, ["\u{2026} +9 lines", "l10", "l11", "l12"]);
+}
+
+// Scenario: shell-commands > Output of a command > Setting of the tool calls at zero
+#[test]
+fn setting_of_the_tool_calls_at_zero() {
+    let rows = twelve_lines_with(|settings| {
+        settings.transcript.tool_output_lines = 0;
+        settings.shell.output_lines = 5;
+    });
+    assert_eq!(rows, ["\u{2026} +7 lines", "l8", "l9", "l10", "l11", "l12"]);
 }

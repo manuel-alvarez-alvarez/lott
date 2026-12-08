@@ -514,3 +514,146 @@ fn the_more_row_is_on_the_plane() {
     let buffer = cells(&state, 80, 24, base);
     assert_plane(&buffer, row_with(&rows, "+2 more"), 78);
 }
+
+// ---- The act of a turn ----
+
+use lott_core::model::{
+    Diff, Field, MessageKind, ToolCallId, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
+};
+
+fn act(state: &State) -> String {
+    state
+        .visible()
+        .expect("the session")
+        .act(lott_core::safety::DisplayOptions::unicode())
+}
+
+fn session_update(state: &mut State, update: SessionUpdate) {
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(std::time::SystemTime::UNIX_EPOCH),
+        update,
+    })));
+}
+
+fn open_call(state: &mut State, id: &str, kind: ToolKind, edit: impl FnOnce(&mut ToolCallUpdate)) {
+    let mut call = ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value("Work".into()),
+        kind: Field::Value(kind),
+        status: Field::Value(ToolStatus::InProgress),
+        ..ToolCallUpdate::default()
+    };
+    edit(&mut call);
+    session_update(state, SessionUpdate::ToolCall(Box::new(call)));
+}
+
+fn chunk(state: &mut State, kind: MessageKind, text: &str) {
+    session_update(
+        state,
+        SessionUpdate::MessageChunk {
+            kind,
+            id: None,
+            block: lott_core::model::ContentBlock::Text(text.into()),
+        },
+    );
+}
+
+// Scenario: prompt-turn > Act of a turn > Act table
+#[test]
+fn act_table() {
+    let base = Instant::now();
+    let fresh = || running_state(Settings::default(), base);
+    // The user interrupted the turn.
+    let mut state = fresh();
+    state.update(Event::Run(action::action("app.interrupt").unwrap()));
+    assert_eq!(act(&state), "Interrupting");
+    // A request waits for the user.
+    let mut state = fresh();
+    session_update(
+        &mut state,
+        SessionUpdate::State(StateReport {
+            state: ReportedState::RequiresAction,
+            stop_reason: None,
+            background: None,
+        }),
+    );
+    assert_eq!(act(&state), "Waiting for you");
+    // A thought streams.
+    let mut state = fresh();
+    open_call(&mut state, "t1", ToolKind::Execute, |_| {});
+    chunk(&mut state, MessageKind::Thought, "hmm");
+    assert_eq!(act(&state), "Thinking");
+    // An agent message streams.
+    let mut state = fresh();
+    open_call(&mut state, "t1", ToolKind::Execute, |_| {});
+    chunk(&mut state, MessageKind::Agent, "ok");
+    assert_eq!(act(&state), "Writing");
+    // The kinds of the newest open tool call.
+    for (kind, verb) in [
+        (ToolKind::Read, "Exploring"),
+        (ToolKind::Search, "Exploring"),
+        (ToolKind::Fetch, "Exploring"),
+        (ToolKind::Edit, "Editing"),
+        (ToolKind::Delete, "Editing"),
+        (ToolKind::Move, "Editing"),
+        (ToolKind::Execute, "Running"),
+    ] {
+        let mut state = fresh();
+        open_call(&mut state, "t1", ToolKind::Other, |_| {});
+        open_call(&mut state, "t2", kind.clone(), |_| {});
+        assert_eq!(act(&state), format!("{verb} Work"), "{kind:?}");
+    }
+    // Each other case.
+    assert_eq!(act(&fresh()), "Working");
+}
+
+// Scenario: prompt-turn > Act of a turn > Command that runs
+#[test]
+fn command_that_runs() {
+    let mut state = running_state(Settings::default(), Instant::now());
+    open_call(&mut state, "t1", ToolKind::Execute, |call| {
+        call.content = Field::Value(vec![ToolContent::Terminal("term1".into())]);
+    });
+    session_update(
+        &mut state,
+        SessionUpdate::Terminal(lott_core::model::TerminalUpdate {
+            id: "term1".into(),
+            command: Field::Value("cargo test".into()),
+            ..lott_core::model::TerminalUpdate::default()
+        }),
+    );
+    assert_eq!(act(&state), "Running cargo test");
+}
+
+// Scenario: prompt-turn > Act of a turn > Edit of a file
+#[test]
+fn edit_of_a_file() {
+    let mut state = running_state(Settings::default(), Instant::now());
+    open_call(&mut state, "t1", ToolKind::Edit, |call| {
+        call.content = Field::Value(vec![ToolContent::Diff(Diff {
+            path: "/work/src/parser.rs".into(),
+            old_text: Some("a".into()),
+            new_text: "b".into(),
+        })]);
+    });
+    assert_eq!(act(&state), "Editing parser.rs");
+}
+
+// Scenario: prompt-turn > Act of a turn > Open tool call of a different kind
+#[test]
+fn open_tool_call_of_a_different_kind() {
+    let mut state = running_state(Settings::default(), Instant::now());
+    open_call(&mut state, "t1", ToolKind::Other, |_| {});
+    assert_eq!(act(&state), "Working");
+}
+
+// Scenario: prompt-turn > Act of a turn > Act table
+// Requirement: tool-calls > Think tool call: the thought streams while the tool call is open.
+#[test]
+fn an_open_think_call_is_a_thought_that_streams() {
+    let mut state = running_state(Settings::default(), Instant::now());
+    open_call(&mut state, "t1", ToolKind::Execute, |_| {});
+    open_call(&mut state, "k", ToolKind::Think, |_| {});
+    assert_eq!(act(&state), "Thinking");
+}
