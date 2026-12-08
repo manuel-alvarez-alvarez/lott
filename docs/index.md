@@ -23,9 +23,10 @@
 | [0008-shape-of-the-tui.md](decisions/0008-shape-of-the-tui.md) | Records the shape of the terminal UI. Record 0011 replaces it. |
 | [0009-scope-of-the-first-tui.md](decisions/0009-scope-of-the-first-tui.md) | Records the scope of the first terminal UI. Record 0010 replaces it. |
 | [0010-signature-default-theme.md](decisions/0010-signature-default-theme.md) | Records the scope of the first terminal UI, with the signature theme `duet` as the default on truecolor terminals. Record 0012 replaces it. |
-| [0011-shape-of-the-tui-with-duet.md](decisions/0011-shape-of-the-tui-with-duet.md) | Records the shape of the terminal UI with the structure of Duet: icon gutter, run rows, request bands and sheets. |
+| [0011-shape-of-the-tui-with-duet.md](decisions/0011-shape-of-the-tui-with-duet.md) | Records the shape of the terminal UI with the structure of Duet: icon gutter, run rows, request bands and sheets. Record 0014 replaces it. |
 | [0012-terminal-default-theme-and-live-background.md](decisions/0012-terminal-default-theme-and-live-background.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and a live light and dark change. Record 0013 replaces it. |
 | [0013-remove-the-duet-theme.md](decisions/0013-remove-the-duet-theme.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and no theme `duet`. |
+| [0014-shape-of-the-tui-with-tool-rows.md](decisions/0014-shape-of-the-tui-with-tool-rows.md) | Records the shape of the terminal UI with tool rows: one `Explored` row for reads, searches and fetches, and one tool row for each other tool call. |
 
 ## Research
 
