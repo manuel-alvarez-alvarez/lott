@@ -13,12 +13,17 @@ use lott_core::settings::{
     NotifyMethod, NotifyWhen, Protocol, Registry, Sessions, Shell, Switch, Terminal, Thoughts,
     Transcript, Ui,
 };
-use lott_core::{Note, Settings};
+use lott_core::{McpServer, McpTransport, Note, Settings};
 use toml::{Table, Value};
 
+use crate::Environment;
+
 /// Read `table` into settings. Return the notes for the settings that are not valid.
-pub(crate) fn settings(table: &Table) -> (Settings, Vec<Note>) {
-    let mut reader = Reader::default();
+pub(crate) fn settings(table: &Table, environment: &Environment) -> (Settings, Vec<Note>) {
+    let mut reader = Reader {
+        environment: environment.clone(),
+        ..Reader::default()
+    };
     let mut settings = Settings::default();
     for (key, value) in table {
         reader.top(key, value, &mut settings);
@@ -108,6 +113,11 @@ const ANY: RangeInclusive<i64> = 0..=u32::MAX as i64;
 #[derive(Default)]
 struct Reader {
     notes: Vec<Note>,
+    environment: Environment,
+    /// The first variable of a header that is not set, since the last reset.
+    unset: Option<String>,
+    /// A header value had a wrong type, since the last reset.
+    malformed: bool,
 }
 
 impl Reader {
@@ -134,6 +144,7 @@ impl Reader {
             }
             "agents" => self.agents(value, &mut s.agents),
             "keys" => self.keys(value, &mut s.keys),
+            "mcp_servers" => self.mcp_servers(value, &mut s.mcp_servers),
             "registry" => self.section(key, value, &mut s.registry, Self::registry),
             "sessions" => self.section(key, value, &mut s.sessions, Self::sessions),
             "ui" => self.section(key, value, &mut s.ui, Self::ui),
@@ -343,6 +354,127 @@ impl Reader {
         true
     }
 
+    /// Read the tables `[mcp_servers.<name>]`, in the order of the file. A
+    /// table that is not valid gives one note and is dropped.
+    fn mcp_servers(&mut self, value: &Value, servers: &mut Vec<McpServer>) {
+        let Some(table) = self.table("mcp_servers", value) else {
+            return;
+        };
+        for (name, value) in table {
+            let path = format!("mcp_servers.{name}");
+            let Some(entries) = self.table(&path, value) else {
+                continue;
+            };
+            if let Some(server) = self.mcp_server(name, &path, entries) {
+                servers.push(server);
+            }
+        }
+    }
+
+    fn mcp_server(&mut self, name: &str, path: &str, table: &Table) -> Option<McpServer> {
+        let kind = match table.get("type") {
+            None => "stdio".to_owned(),
+            Some(value) => self.string(&format!("{path}.type"), value)?,
+        };
+        let known: &[&str] = match kind.as_str() {
+            "stdio" => &["type", "command", "args", "env"],
+            "http" | "sse" => &["type", "url", "headers"],
+            _ => {
+                self.note(
+                    &format!("{path}.type"),
+                    format!("unknown type {kind}, expected stdio, http or sse"),
+                );
+                return None;
+            }
+        };
+        // Read each field, so that one note can name each fault.
+        let mut valid = true;
+        let mut text = |reader: &mut Self, key: &str| match table.get(key) {
+            Some(value) => {
+                let read = reader.string(&format!("{path}.{key}"), value);
+                valid &= read.is_some();
+                read
+            }
+            None => None,
+        };
+        let (command, url) = if kind == "stdio" {
+            (text(self, "command"), None)
+        } else {
+            (None, text(self, "url"))
+        };
+        let list = match table.get("args") {
+            Some(value) if kind == "stdio" => self.strings(&format!("{path}.args"), value),
+            _ => None,
+        };
+        let pairs = |reader: &mut Self, key: &str| match table.get(key) {
+            Some(value) => reader.string_pairs(&format!("{path}.{key}"), value),
+            None => None,
+        };
+        self.unset = None;
+        self.malformed = false;
+        let entries = if kind == "stdio" {
+            pairs(self, "env")
+        } else {
+            match table.get("headers") {
+                Some(value) => self
+                    .headers(&format!("{path}.headers"), value)
+                    .map(|headers| headers.into_iter().collect()),
+                None => None,
+            }
+        };
+        // A variable that is not set skips the server and keeps it.
+        let unset_variable = if kind != "stdio" && !self.malformed {
+            self.unset.take()
+        } else {
+            None
+        };
+        for (key, _) in table {
+            if !known.contains(&key.as_str()) {
+                self.unknown(&format!("{path}.{key}"));
+            }
+        }
+        let bad_field = (table.contains_key("args") && kind == "stdio" && list.is_none())
+            || (table.contains_key(if kind == "stdio" { "env" } else { "headers" })
+                && entries.is_none()
+                && unset_variable.is_none());
+        if !valid || bad_field {
+            return None;
+        }
+        let entries = entries.unwrap_or_default();
+        let transport = match kind.as_str() {
+            "stdio" => McpTransport::Stdio {
+                command: command.or_else(|| {
+                    self.note(path, "stdio server with no command");
+                    None
+                })?,
+                args: list.unwrap_or_default(),
+                env: entries,
+            },
+            other => {
+                let url = url.or_else(|| {
+                    self.note(path, format!("{other} server with no url"));
+                    None
+                })?;
+                if other == "http" {
+                    McpTransport::Http {
+                        url,
+                        headers: entries,
+                    }
+                } else {
+                    McpTransport::Sse {
+                        url,
+                        headers: entries,
+                    }
+                }
+            }
+        };
+        Some(McpServer {
+            name: name.to_owned(),
+            transport,
+            unset_variable,
+        })
+    }
+
     /// Read the raw entries of the key map. The `keymap` capability checks
     /// the contexts, the actions and the key names.
     fn keys(&mut self, value: &Value, keys: &mut BTreeMap<String, KeyEntries>) {
@@ -480,6 +612,71 @@ impl Reader {
             self.note(path, "expected a list of strings");
         }
         strings
+    }
+
+    /// A header value: a string, or `{ env = "NAME", prefix = "<text>" }`.
+    /// The table gives the prefix and the value of the variable.
+    fn header_value(&mut self, path: &str, value: &Value) -> Option<String> {
+        if let Some(text) = value.as_str() {
+            return Some(text.to_owned());
+        }
+        let table = value.as_table().filter(|table| {
+            table.get("env").is_some_and(Value::is_str)
+                && table.get("prefix").is_none_or(Value::is_str)
+                && table.keys().all(|key| key == "env" || key == "prefix")
+        });
+        let Some(table) = table else {
+            self.malformed = true;
+            self.note(
+                path,
+                "expected a string or a table with env and prefix strings",
+            );
+            return None;
+        };
+        let name = table["env"].as_str().unwrap_or_default();
+        let prefix = table.get("prefix").and_then(Value::as_str).unwrap_or("");
+        match self.environment.get(name) {
+            Some(variable) => Some(format!("{prefix}{}", variable.to_string_lossy())),
+            None => {
+                self.unset.get_or_insert_with(|| name.to_owned());
+                self.note(path, format!("unset variable {name}"));
+                None
+            }
+        }
+    }
+
+    /// A table of header values. It gives `None` when one value fails.
+    fn headers(&mut self, path: &str, value: &Value) -> Option<BTreeMap<String, String>> {
+        let Some(table) = value.as_table() else {
+            self.malformed = true;
+            self.note(path, "expected a table of header values");
+            return None;
+        };
+        let mut headers = BTreeMap::new();
+        let mut valid = true;
+        for (name, value) in table {
+            match self.header_value(&format!("{path}.{name}"), value) {
+                Some(text) => {
+                    headers.insert(name.clone(), text);
+                }
+                None => valid = false,
+            }
+        }
+        valid.then_some(headers)
+    }
+
+    /// A table of strings, in the order of the file.
+    fn string_pairs(&mut self, path: &str, value: &Value) -> Option<Vec<(String, String)>> {
+        let pairs = value.as_table().and_then(|table| {
+            table
+                .iter()
+                .map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+                .collect::<Option<Vec<_>>>()
+        });
+        if pairs.is_none() {
+            self.note(path, "expected a table of strings");
+        }
+        pairs
     }
 
     fn string_table(&mut self, path: &str, value: &Value) -> Option<BTreeMap<String, String>> {

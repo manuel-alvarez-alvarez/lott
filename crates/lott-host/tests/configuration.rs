@@ -11,7 +11,7 @@ use lott_core::settings::{
     Background, Clipboard, Colors, Detail, Distribution, Embed, Icons, Mouse, NotifyEvent,
     NotifyMethod, NotifyWhen, Overrides, Protocol, Switch, Thoughts,
 };
-use lott_core::{Note, Settings};
+use lott_core::{McpServer, McpTransport, Note, Settings};
 use lott_host::{Config, ConfigError, Dirs, Environment, Loaded, LottFile, Place};
 use tempfile::TempDir;
 
@@ -666,4 +666,215 @@ fn the_file_sets_the_icon_form() {
             .iter()
             .any(|note| note.contains("ui.icons"))
     );
+}
+
+fn servers(home: &Home) -> (Vec<McpServer>, Vec<String>) {
+    let loaded = home.load();
+    let notes = loaded.notes.iter().map(|note| note.text.clone()).collect();
+    (loaded.config.settings().mcp_servers.clone(), notes)
+}
+
+fn names(servers: &[McpServer]) -> Vec<(&str, &str)> {
+    servers
+        .iter()
+        .map(|server| (server.name.as_str(), server.transport_name()))
+        .collect()
+}
+
+// Scenario: mcp-servers > Servers in the configuration file > Server of each transport
+#[test]
+fn server_of_each_transport() {
+    let home = Home::with_file(
+        r#"
+[mcp_servers.fs]
+command = "/usr/bin/mcp-fs"
+args = ["--ro"]
+env = { ZED = "1", LOG = "2" }
+
+[mcp_servers.docs]
+type = "http"
+url = "https://docs.example/mcp"
+headers = { X-Key = "k1" }
+
+[mcp_servers.old]
+type = "sse"
+url = "https://old.example/sse"
+"#,
+    );
+
+    let (servers, notes) = servers(&home);
+
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        names(&servers),
+        [("fs", "stdio"), ("docs", "http"), ("old", "sse")]
+    );
+    assert_eq!(
+        servers[0].transport,
+        McpTransport::Stdio {
+            command: "/usr/bin/mcp-fs".into(),
+            args: vec!["--ro".into()],
+            env: vec![("ZED".into(), "1".into()), ("LOG".into(), "2".into())],
+        }
+    );
+    assert_eq!(
+        servers[1].transport,
+        McpTransport::Http {
+            url: "https://docs.example/mcp".into(),
+            headers: vec![("X-Key".into(), "k1".into())],
+        }
+    );
+}
+
+// Scenario: mcp-servers > Servers in the configuration file > Type left out
+#[test]
+fn type_left_out() {
+    let home = Home::with_file("[mcp_servers.fs]\ncommand = \"/usr/bin/mcp-fs\"\n");
+
+    let (servers, notes) = servers(&home);
+
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(names(&servers), [("fs", "stdio")]);
+}
+
+// Scenario: mcp-servers > Servers that are not valid > Stdio server with no command
+#[test]
+fn stdio_server_with_no_command() {
+    let home = Home::with_file(
+        "[mcp_servers.fs]\ntype = \"stdio\"\n[mcp_servers.docs]\ntype = \"http\"\nurl = \"https://d.example\"\n",
+    );
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("mcp_servers.fs"), "{notes:?}");
+    assert_eq!(names(&servers), [("docs", "http")]);
+}
+
+// Scenario: mcp-servers > Servers that are not valid > Unknown type
+#[test]
+fn unknown_type() {
+    let home = Home::with_file("[mcp_servers.x]\ntype = \"acp\"\n");
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("mcp_servers.x"), "{notes:?}");
+    assert!(servers.is_empty());
+}
+
+#[test]
+fn a_server_with_a_field_of_a_wrong_type_is_dropped() {
+    let home = Home::with_file(
+        "[mcp_servers.a]\ncommand = \"/a\"\nargs = \"x\"\n[mcp_servers.b]\ncommand = \"/b\"\n",
+    );
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("mcp_servers.a.args"), "{notes:?}");
+    assert_eq!(names(&servers), [("b", "stdio")]);
+}
+
+// Scenario: configuration > Tables of servers and providers > Reload of a server
+#[test]
+fn reload_of_a_server() {
+    let home = Home::with_file("");
+    let mut config = home.load().config;
+
+    home.write("[mcp_servers.docs]\ntype = \"http\"\nurl = \"https://d.example\"\n");
+    let notes = config.reload();
+
+    assert_eq!(names(&config.settings().mcp_servers), [("docs", "http")]);
+    let notes = texts(&notes);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("next session"), "{notes:?}");
+}
+
+// Scenario: configuration > Tables of servers and providers > Unknown field of a server
+#[test]
+fn unknown_field_of_a_server() {
+    let home =
+        Home::with_file("[mcp_servers.fs]\ncommand = \"/usr/bin/mcp-fs\"\ncolor = \"red\"\n");
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(notes, ["unknown setting mcp_servers.fs.color"]);
+    assert_eq!(names(&servers), [("fs", "stdio")]);
+}
+
+// Scenario: configuration > Tables of servers and providers > Unknown field of a server
+#[test]
+fn an_unknown_field_of_another_transport_keeps_the_server() {
+    let home = Home::with_file(
+        "[mcp_servers.fs]\ncommand = \"/usr/bin/mcp-fs\"\nurl = 123\n[mcp_servers.docs]\ntype = \"http\"\nurl = \"https://d.example\"\ncommand = 123\n",
+    );
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(
+        notes,
+        [
+            "unknown setting mcp_servers.fs.url",
+            "unknown setting mcp_servers.docs.command"
+        ]
+    );
+    assert_eq!(names(&servers), [("fs", "stdio"), ("docs", "http")]);
+}
+
+fn load_with(home: &Home, variables: &[(&str, &str)]) -> Loaded {
+    let environment: Environment = std::iter::once(("HOME", home.root().as_os_str()))
+        .chain(variables.iter().map(|(k, v)| (*k, OsStr::new(*v))))
+        .collect();
+    Config::load(None, Overrides::default(), &environment).expect("the configuration loads")
+}
+
+const DOCS_WITH_VARIABLE: &str = "[mcp_servers.docs]\ntype = \"http\"\nurl = \"https://d.example\"\nheaders = { Authorization = { env = \"DOCS_KEY\", prefix = \"Bearer \" } }\n";
+
+// Scenario: providers > Header values from the environment > Variable of a server
+#[test]
+fn variable_of_a_server() {
+    let home = Home::with_file(DOCS_WITH_VARIABLE);
+
+    let loaded = load_with(&home, &[("DOCS_KEY", "k1")]);
+
+    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+    let server = &loaded.config.settings().mcp_servers[0];
+    assert_eq!(
+        server.transport,
+        McpTransport::Http {
+            url: "https://d.example".into(),
+            headers: vec![("Authorization".into(), "Bearer k1".into())],
+        }
+    );
+    assert_eq!(server.unset_variable, None);
+}
+
+// Scenario: providers > Header values from the environment > Variable of a server
+#[test]
+fn variable_of_a_server_that_is_not_set() {
+    let home = Home::with_file(DOCS_WITH_VARIABLE);
+
+    let loaded = load_with(&home, &[]);
+
+    let notes = texts(&loaded.notes);
+    assert_eq!(
+        notes,
+        ["mcp_servers.docs.headers.Authorization: unset variable DOCS_KEY"]
+    );
+    let servers = &loaded.config.settings().mcp_servers;
+    assert_eq!(names(servers), [("docs", "http")]);
+    assert_eq!(servers[0].unset_variable.as_deref(), Some("DOCS_KEY"));
+}
+
+#[test]
+fn a_header_value_of_a_wrong_type_drops_the_server() {
+    let home = Home::with_file(
+        "[mcp_servers.docs]\ntype = \"http\"\nurl = \"https://d.example\"\nheaders = { A = 5 }\n",
+    );
+
+    let (servers, notes) = servers(&home);
+
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(servers.is_empty());
 }

@@ -16,8 +16,8 @@ use lott_core::model::{
     ToolCallUpdate, ToolContent, TurnError, timeline_prompt_content,
 };
 use lott_core::{
-    Abilities, AgentEvent, AuthKind, AuthMethod, HandshakeInfo, ModelCommand, OptionValue,
-    QuestionAnswer, StoredSession,
+    Abilities, AgentEvent, AuthKind, AuthMethod, HandshakeInfo, McpServer, ModelCommand,
+    OptionValue, QuestionAnswer, StoredSession,
 };
 use serde_json::{Value, json};
 
@@ -78,6 +78,10 @@ pub struct Machine {
     /// Session whose failed prompt or steering request triggered login, so
     /// the post-login retry runs before draining other held prompts of it.
     login_retry_session: Option<SessionId>,
+    /// The MCP servers of the configuration, in the order of the file.
+    mcp_servers: Vec<McpServer>,
+    /// The note for the setup request in work: the agent rejected the servers.
+    rejection: Option<String>,
 }
 
 /// One pending request of `lott` waiting for a JSON-RPC response.
@@ -89,6 +93,11 @@ struct InFlight {
     command: Option<ModelCommand>,
     /// `true` when this request is already a post-login retry.
     retry: bool,
+    /// The names of the servers in a setup request, and its `params`.
+    servers: Vec<String>,
+    params: Option<Value>,
+    /// The note of a request that follows a rejection of the servers.
+    rejection: Option<String>,
 }
 
 #[derive(Debug)]
@@ -236,6 +245,8 @@ impl Machine {
             login_hold: false,
             state_hold: false,
             login_retry_session: None,
+            mcp_servers: Vec::new(),
+            rejection: None,
         }
     }
 
@@ -398,7 +409,7 @@ impl Machine {
             session_update: None,
             request_id,
             size: line.len(),
-            text: line.to_owned(),
+            text: crate::redact_sent_line(line),
             ignored: None,
         });
     }
@@ -433,9 +444,30 @@ impl Machine {
                 kind,
                 command,
                 retry,
+                servers: Vec::new(),
+                params: None,
+                rejection: None,
             },
         );
         id
+    }
+
+    /// Send a setup request with the servers that the agent accepts.
+    fn request_setup(
+        &mut self,
+        method: &str,
+        params: impl FnOnce(&Abilities, &[Value]) -> Value,
+        kind: Pending,
+        command: ModelCommand,
+        retry: bool,
+    ) {
+        let (wire, names) = write::mcp_servers(1, &self.abilities, &self.mcp_servers);
+        let params = params(&self.abilities, &wire);
+        let id = self.request_tracked(method, params.clone(), kind, Some(command), retry);
+        if let Some(in_flight) = self.pending.get_mut(&id) {
+            in_flight.servers = names;
+            in_flight.params = Some(params);
+        }
     }
 
     fn notify(&mut self, method: &str, params: Value) {
@@ -536,6 +568,9 @@ impl Machine {
             kind: pending,
             command,
             retry,
+            servers,
+            params,
+            rejection,
         } = in_flight;
         let cancelled = self.cancelled.remove(&id);
         // A response for a session that is no longer live changes no state.
@@ -567,6 +602,26 @@ impl Machine {
             self.session_event(SessionEvent::Lost { id });
             return (Some(method), None);
         }
+        // The agent rejects the servers: send the request again with none.
+        if let Err(error) = &outcome
+            && error.code == code(ErrorCode::INVALID_PARAMS)
+            && !servers.is_empty()
+            && matches!(pending, Pending::Setup { .. } | Pending::Open(_))
+            && let Some(mut params) = params
+        {
+            params["mcpServers"] = json!([]);
+            let text = format!(
+                "The agent rejected the MCP servers: {}. {}",
+                servers.join(", "),
+                write::error_text(error.code, &error.message)
+            );
+            let again = self.request_tracked(&method, params, pending, command, retry);
+            if let Some(in_flight) = self.pending.get_mut(&again) {
+                in_flight.rejection = Some(lott_core::safe_text(&text));
+            }
+            return (Some(method), None);
+        }
+        self.rejection = rejection;
         let applied = match pending {
             Pending::Initialize => {
                 self.handshake(outcome);
@@ -851,7 +906,7 @@ impl Machine {
             Some(local) => {
                 self.session_event(SessionEvent::Started {
                     local,
-                    id,
+                    id: id.clone(),
                     cwd,
                     additional_directories: additional,
                     config_options,
@@ -865,12 +920,27 @@ impl Machine {
                 });
                 if !config_options.is_empty() {
                     self.session_event(SessionEvent::Update {
-                        session: id,
+                        session: id.clone(),
                         time: None,
                         update: SessionUpdate::ConfigOptions(config_options),
                     });
                 }
             }
+        }
+        self.rejection_note(&id);
+    }
+
+    /// Write the note of a setup request that followed a rejection of the
+    /// servers, in the session that the second request made.
+    fn rejection_note(&mut self, session: &SessionId) {
+        if let Some(text) = self.rejection.take() {
+            self.update(
+                session,
+                SessionUpdate::Note(Note {
+                    kind: NoteKind::Warning,
+                    text,
+                }),
+            );
         }
     }
 
@@ -909,6 +979,7 @@ impl Machine {
                 self.session_event(SessionEvent::Ready {
                     id: session.clone(),
                 });
+                self.rejection_note(session);
             }
             Err(error) => {
                 let replayed = self.sessions.get(session).is_some_and(|k| k.replayed);
@@ -1246,13 +1317,20 @@ impl Machine {
                     cwd: cwd.clone(),
                     additional_directories: additional_directories.clone(),
                 };
-                let params = write::setup(&self.abilities, None, &cwd, &additional_directories);
                 let pending = Pending::Setup {
                     local: Some(local),
-                    cwd,
-                    additional: additional_directories,
+                    cwd: cwd.clone(),
+                    additional: additional_directories.clone(),
                 };
-                self.request_tracked("session/new", params, pending, Some(tracked), retry);
+                self.request_setup(
+                    "session/new",
+                    |abilities, servers| {
+                        write::setup(abilities, None, &cwd, &additional_directories, servers)
+                    },
+                    pending,
+                    tracked,
+                    retry,
+                );
             }
             ModelCommand::OpenSession {
                 id,
@@ -1277,14 +1355,26 @@ impl Machine {
                         cwd: cwd.clone(),
                         additional_directories: additional_directories.clone(),
                     };
-                    let params =
-                        write::setup(&self.abilities, Some(&id.0), &cwd, &additional_directories);
                     let pending = Pending::Setup {
                         local: Some(local),
-                        cwd,
-                        additional: additional_directories,
+                        cwd: cwd.clone(),
+                        additional: additional_directories.clone(),
                     };
-                    self.request_tracked("session/fork", params, pending, Some(tracked), retry);
+                    self.request_setup(
+                        "session/fork",
+                        |abilities, servers| {
+                            write::setup(
+                                abilities,
+                                Some(&id.0),
+                                &cwd,
+                                &additional_directories,
+                                servers,
+                            )
+                        },
+                        pending,
+                        tracked,
+                        retry,
+                    );
                 }
             }
             ModelCommand::CloseSession(id) => self.close(&id, retry),
@@ -1444,6 +1534,7 @@ impl Machine {
                     self.request("logout", json!({}), Pending::Logout);
                 }
             }
+            ModelCommand::SetMcpServers(servers) => self.mcp_servers = servers,
             ModelCommand::SetLoginHold { active, resume } => {
                 self.login_hold = active;
                 self.state_hold = active;
@@ -1499,12 +1590,11 @@ impl Machine {
                 additional_directories: additional.clone(),
             }
         };
-        let params = write::setup(&self.abilities, Some(&id.0), &cwd, &additional);
-        self.request_tracked(
+        self.request_setup(
             method,
-            params,
+            |abilities, servers| write::setup(abilities, Some(&id.0), &cwd, &additional, servers),
             Pending::Open(id.clone()),
-            Some(tracked),
+            tracked,
             retry,
         );
         let known = Known {
@@ -2284,6 +2374,10 @@ fn abilities(result: &Object) -> Abilities {
         audio_prompt: is_true(prompt, "audio"),
         embedded_context: is_true(prompt, "embeddedContext"),
         steering,
+        // Every v1 agent accepts `stdio` servers.
+        mcp_stdio: true,
+        mcp_http: object(agent, "mcpCapabilities").is_some_and(|mcp| is_true(mcp, "http")),
+        mcp_sse: object(agent, "mcpCapabilities").is_some_and(|mcp| is_true(mcp, "sse")),
         no_sessions: false,
     }
 }

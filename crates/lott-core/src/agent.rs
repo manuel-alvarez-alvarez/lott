@@ -86,6 +86,10 @@ pub enum ModelCommand {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
     },
+    /// Replace the MCP servers that the adapter sends in each setup request.
+    /// The model sends it before the first setup request of a connection and
+    /// after a change of the servers.
+    SetMcpServers(Vec<crate::mcp::McpServer>),
     /// Close a live session. Its waiting requests get a cancel first.
     ///
     /// When the agent can close sessions, the session leaves at the result.
@@ -200,6 +204,12 @@ pub struct Abilities {
     pub audio_prompt: bool,
     pub embedded_context: bool,
     pub steering: bool,
+    /// The agent accepts `stdio` MCP servers. In v1 every agent does.
+    pub mcp_stdio: bool,
+    /// The agent accepts `http` MCP servers.
+    pub mcp_http: bool,
+    /// The agent accepts `sse` MCP servers. Only in v1.
+    pub mcp_sse: bool,
     /// The agent offers no sessions. `lott` then starts none.
     pub no_sessions: bool,
 }

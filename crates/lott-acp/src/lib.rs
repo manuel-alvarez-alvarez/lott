@@ -6,6 +6,8 @@
 //! selects the version.
 
 mod process;
+mod providers;
+pub use providers::redact_sent_line;
 pub mod v1;
 pub mod v2;
 

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use agent_client_protocol::ErrorCode;
 use lott_core::model::{ContentBlock, ResourceBody};
-use lott_core::{Abilities, FormValue, QuestionAnswer};
+use lott_core::{Abilities, FormValue, McpServer, McpTransport, QuestionAnswer};
 use serde_json::{Map, Value, json};
 
 /// The `params` of the `initialize` request.
@@ -30,6 +30,50 @@ pub(crate) fn initialize() -> Value {
     })
 }
 
+/// The servers that the agent accepts, in their wire form for ACP `version`,
+/// and the names of the servers.
+pub(crate) fn mcp_servers(
+    version: u8,
+    abilities: &Abilities,
+    servers: &[McpServer],
+) -> (Vec<Value>, Vec<String>) {
+    let entries = |pairs: &[(String, String)]| -> Vec<Value> {
+        pairs
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect()
+    };
+    let mut wire = Vec::new();
+    let mut names = Vec::new();
+    for server in servers {
+        if server.gate(version, abilities).is_err() {
+            continue;
+        }
+        let name = &server.name;
+        wire.push(match &server.transport {
+            McpTransport::Stdio { command, args, env } => {
+                let mut value = Map::new();
+                if version == 2 {
+                    value.insert("type".into(), json!("stdio"));
+                }
+                value.insert("name".into(), json!(name));
+                value.insert("command".into(), json!(command));
+                value.insert("args".into(), json!(args));
+                value.insert("env".into(), Value::Array(entries(env)));
+                Value::Object(value)
+            }
+            McpTransport::Http { url, headers } => {
+                json!({ "type": "http", "name": name, "url": url, "headers": entries(headers) })
+            }
+            McpTransport::Sse { url, headers } => {
+                json!({ "type": "sse", "name": name, "url": url, "headers": entries(headers) })
+            }
+        });
+        names.push(name.clone());
+    }
+    (wire, names)
+}
+
 /// The `params` of a session setup request: `cwd`, `mcpServers`, and
 /// `additionalDirectories` when the agent can take them and the run has some.
 pub(crate) fn setup(
@@ -37,13 +81,14 @@ pub(crate) fn setup(
     session: Option<&str>,
     cwd: &Path,
     additional: &[PathBuf],
+    servers: &[Value],
 ) -> Value {
     let mut params = Map::new();
     if let Some(session) = session {
         params.insert("sessionId".into(), json!(session));
     }
     params.insert("cwd".into(), json!(cwd.to_string_lossy()));
-    params.insert("mcpServers".into(), json!([]));
+    params.insert("mcpServers".into(), json!(servers));
     if abilities.additional_directories && !additional.is_empty() {
         let directories: Vec<_> = additional.iter().map(|d| d.to_string_lossy()).collect();
         params.insert("additionalDirectories".into(), json!(directories));

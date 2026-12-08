@@ -446,6 +446,8 @@ pub struct Settings {
     pub log: Log,
     /// The key entries by context.
     pub keys: BTreeMap<String, KeyEntries>,
+    /// The MCP servers, in the order of the file.
+    pub mcp_servers: Vec<crate::mcp::McpServer>,
 }
 
 /// Values from a source that comes before the configuration file: the
@@ -504,12 +506,17 @@ impl Settings {
             self.agents != new.agents,
             self.ui.screen_reader != new.ui.screen_reader,
         ];
-        let notes = RESTART_ONLY
+        let mut notes: Vec<Note> = RESTART_ONLY
             .iter()
             .zip(changed)
             .filter(|(_, changed)| *changed)
             .map(|(name, _)| Note::warning(format!("{name} changed: it applies at the next start")))
             .collect();
+        if self.mcp_servers != new.mcp_servers {
+            notes.push(Note::warning(
+                "mcp_servers changed: it applies to the next session",
+            ));
+        }
         let mut settings = new;
         settings.default_agent = self.default_agent.clone();
         settings.protocol = self.protocol;

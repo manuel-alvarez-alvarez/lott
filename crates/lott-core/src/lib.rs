@@ -19,6 +19,7 @@ mod key;
 mod keymap;
 pub mod look;
 pub mod look_ops;
+pub mod mcp;
 pub mod model;
 pub mod mouse;
 pub mod permission;
@@ -73,6 +74,7 @@ pub use editor::{EditorOutcome, HostPort};
 pub use elicitation::{OpenOutcome, OpenRequest};
 pub use key::{InvalidKeyName, Key, KeyCode, Modifiers};
 pub use keymap::{Dispatch, Hint, Keymap, join_hints};
+pub use mcp::{McpServer, McpTransport};
 use model::{
     Activity, ContentBlock, DeferredTurnEnd, LocalId, NoteKind, PendingRequest, PromptContent,
     PromptId, ReportedState, SendingPrompt, Session, SessionEvent, SessionId, SessionUpdate,
@@ -265,6 +267,8 @@ pub struct State {
     home: Option<PathBuf>,
     /// The commands for the agent that the loop has not taken.
     commands: Vec<ModelCommand>,
+    /// The MCP servers that the adapter of this agent process has.
+    mcp_sent: Vec<McpServer>,
     /// The error text of the last setup failure with no live session.
     setup_failure: Option<String>,
     /// The last terminal size reported to the state.
@@ -1045,6 +1049,8 @@ impl State {
             Event::Agent(event) => self.agent(event),
             Event::AgentStarting => {
                 self.pending_starts = self.pending_starts.saturating_sub(1);
+                // The new adapter has no servers yet.
+                self.mcp_sent.clear();
             }
             Event::Index(event) => self.apply_index_event(event, now),
             Event::ClipboardImage(outcome) => self.apply_clipboard_image(outcome),
@@ -1701,7 +1707,16 @@ impl State {
 
     /// Take the commands for the agent. The loop sends them in order.
     pub fn take_commands(&mut self) -> Vec<ModelCommand> {
-        std::mem::take(&mut self.commands)
+        let mut commands = std::mem::take(&mut self.commands);
+        // The adapter gets the servers before the first setup request that
+        // follows a change, so a reload applies to the next setup request.
+        if self.settings.mcp_servers != self.mcp_sent
+            && let Some(first) = commands.iter().position(is_setup)
+        {
+            self.mcp_sent.clone_from(&self.settings.mcp_servers);
+            commands.insert(first, ModelCommand::SetMcpServers(self.mcp_sent.clone()));
+        }
+        commands
     }
 
     /// The error of the last session setup that failed while no session was
@@ -5762,6 +5777,7 @@ impl State {
             additional_directories: additional,
             live_sessions: self.sessions.live().count(),
             ascii: self.settings.ui.ascii,
+            mcp_servers: &self.settings.mcp_servers,
         });
         // The messages end the view, after the capabilities.
         lines.push("Messages".to_owned());
@@ -6255,6 +6271,20 @@ fn submitted_text(content: &[ContentBlock], draft: Option<&Draft>) -> String {
     }
 }
 
+/// `true` for a command that sends a session setup request.
+fn is_setup(command: &ModelCommand) -> bool {
+    match command {
+        ModelCommand::Retry(inner) => is_setup(inner),
+        _ => matches!(
+            command,
+            ModelCommand::NewSession { .. }
+                | ModelCommand::OpenSession { .. }
+                | ModelCommand::ReopenSession { .. }
+                | ModelCommand::ForkSession { .. }
+        ),
+    }
+}
+
 /// The live session that `command` targets, if any.
 fn command_session(command: &ModelCommand) -> Option<&SessionId> {
     match command {
@@ -6278,6 +6308,7 @@ fn command_session(command: &ModelCommand) -> Option<&SessionId> {
         | ModelCommand::Authenticate { .. }
         | ModelCommand::CancelAuthenticate
         | ModelCommand::Logout
+        | ModelCommand::SetMcpServers(_)
         | ModelCommand::SetLoginHold { .. } => None,
     }
 }

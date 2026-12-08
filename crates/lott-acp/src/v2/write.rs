@@ -29,8 +29,9 @@ pub(crate) fn resume(
     session: &str,
     cwd: &Path,
     additional: &[PathBuf],
+    servers: &[Value],
 ) -> Value {
-    let mut params = shared::setup(abilities, Some(session), cwd, additional);
+    let mut params = shared::setup(abilities, Some(session), cwd, additional, servers);
     params["replayFrom"] = json!({ "type": "start" });
     params
 }

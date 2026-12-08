@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use insta::assert_snapshot;
 use lott_core::model::SessionEvent;
 use lott_core::{
-    Abilities, AgentCommand, AgentEvent, AuthKind, AuthMethod, Event, HandshakeInfo, Key, Settings,
-    State, StatusContext,
+    Abilities, AgentCommand, AgentEvent, AuthKind, AuthMethod, Event, HandshakeInfo, Key,
+    McpServer, McpTransport, Settings, State, StatusContext,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -47,7 +47,12 @@ fn context() -> StatusContext {
 
 /// A connected state with a visible session and the status view open.
 fn connected(info: HandshakeInfo, abilities: Abilities) -> State {
-    let mut state = State::new(Settings::default(), Vec::new());
+    connected_with(Settings::default(), info, abilities)
+}
+
+/// Like [`connected`], with these settings.
+fn connected_with(settings: Settings, info: HandshakeInfo, abilities: Abilities) -> State {
+    let mut state = State::new(settings, Vec::new());
     state.set_directory(PathBuf::from("/start"));
     state.set_status_context(context());
     state.update(Event::Agent(AgentEvent::Handshake(info)));
@@ -87,7 +92,7 @@ fn open_status(state: &mut State) {
 }
 
 fn backend(state: &State) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(60, 36)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(60, 44)).unwrap();
     terminal.draw(|frame| lott_tui::view(state, frame)).unwrap();
     terminal
 }
@@ -95,7 +100,7 @@ fn backend(state: &State) -> Terminal<TestBackend> {
 fn screen(state: &State) -> String {
     let terminal = backend(state);
     let buffer = terminal.backend().buffer();
-    (0..36)
+    (0..44)
         .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
@@ -117,6 +122,7 @@ fn all_abilities() -> Abilities {
         embedded_context: true,
         steering: true,
         no_sessions: false,
+        ..Abilities::default()
     }
 }
 
@@ -148,6 +154,9 @@ fn the_status_view_shows_each_row_in_order() {
         "    Additional directories: /extra                          "
         "    Live sessions: 1                                        "
         "                                                            "
+        "    MCP servers                                             "
+        "    none                                                    "
+        "                                                            "
         "    Terminal                                                "
         "    Terminal: synchronized output                           "
         "                                                            "
@@ -163,6 +172,11 @@ fn the_status_view_shows_each_row_in_order() {
         "    image: yes                                              "
         "    audio: yes                                              "
         "    embedded context: yes                                   "
+        "    logout: yes                                             "
+        "    steering: yes                                           "
+        "                                                            "
+        "    Messages                                                "
+        "    No messages                                             "
         " Esc close                                                  "
     "#);
 }
@@ -376,5 +390,137 @@ fn a_tall_draft_does_not_hide_the_last_rows() {
     assert!(
         rows.iter().any(|row| row.contains("steering: yes")),
         "{rows:#?}"
+    );
+}
+
+fn servers(list: Vec<McpServer>) -> Settings {
+    Settings {
+        mcp_servers: list,
+        ..Settings::default()
+    }
+}
+
+fn stdio(name: &str) -> McpServer {
+    McpServer {
+        name: name.into(),
+        unset_variable: None,
+        transport: McpTransport::Stdio {
+            command: "/usr/bin/mcp-fs".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+    }
+}
+
+fn http(name: &str, headers: Vec<(String, String)>) -> McpServer {
+    McpServer {
+        name: name.into(),
+        unset_variable: None,
+        transport: McpTransport::Http {
+            url: "https://docs.example/mcp".into(),
+            headers,
+        },
+    }
+}
+
+/// The lines of the status view under the heading `MCP servers`.
+fn server_lines(state: &State) -> Vec<String> {
+    state
+        .status_lines()
+        .into_iter()
+        .skip_while(|line| line != "MCP servers")
+        .skip(1)
+        .take_while(|line| line != "Terminal")
+        .collect()
+}
+
+// Scenario: mcp-servers > Servers in the status view > Sent and skipped
+#[test]
+fn sent_and_skipped() {
+    let settings = servers(vec![stdio("fs"), http("docs", Vec::new())]);
+    let mut state = connected_with(settings, info(), Abilities::default());
+    open_status(&mut state);
+
+    assert_eq!(
+        server_lines(&state),
+        [
+            "fs: stdio, sent",
+            "docs: http, skipped: the agent does not accept http"
+        ]
+    );
+    let screen = screen(&state);
+    assert!(screen.contains("    docs: http, skipped: the agent does not accept http"));
+}
+
+// Scenario: mcp-servers > Servers in the status view > Sent and skipped
+#[test]
+fn a_server_before_the_handshake_shows_not_connected() {
+    let state = State::new(servers(vec![stdio("fs")]), Vec::new());
+
+    assert_eq!(server_lines(&state), ["fs: stdio, not connected"]);
+}
+
+// Scenario: mcp-servers > Servers in the status view > No server
+#[test]
+fn no_server() {
+    let state = connected(info(), Abilities::default());
+
+    assert_eq!(server_lines(&state), ["none"]);
+}
+
+// Scenario: mcp-servers > Servers in the status view > Secret in a header
+#[test]
+fn secret_in_a_header() {
+    let headers = vec![("Authorization".to_owned(), "s3cret".to_owned())];
+    let settings = servers(vec![http("docs", headers)]);
+    let mut state = connected_with(settings, info(), all_abilities());
+    open_status(&mut state);
+
+    let lines = state.status_lines().join("\n");
+    assert!(!lines.contains("s3cret"), "{lines}");
+    assert!(!screen(&state).contains("s3cret"));
+    state.update(key("y"));
+    let copy = state.take_copy().expect("the status is copied");
+    assert!(!copy.text.contains("s3cret"), "{}", copy.text);
+}
+
+// Scenario: diagnostics > Headings of the status view > Headings in order
+#[test]
+fn headings_in_order() {
+    let mut state = connected(info(), all_abilities());
+    state.set_footer_message("one message");
+    let names = [
+        "lott",
+        "Agent",
+        "Session",
+        "MCP servers",
+        "Terminal",
+        "Capabilities",
+        "Messages",
+    ];
+
+    let headings: Vec<String> = state
+        .status_lines()
+        .into_iter()
+        .filter(|line| names.contains(&line.as_str()))
+        .collect();
+
+    assert_eq!(headings, names);
+}
+
+// Scenario: providers > Header values from the environment > Variable of a server
+#[test]
+fn a_server_with_an_unset_variable_shows_the_skip() {
+    let mut docs = http("docs", Vec::new());
+    docs.unset_variable = Some("DOCS_KEY".into());
+    let abilities = Abilities {
+        mcp_http: true,
+        ..Abilities::default()
+    };
+    let state = connected_with(servers(vec![docs]), info(), abilities);
+
+    assert_eq!(
+        server_lines(&state),
+        ["docs: http, skipped: unset variable DOCS_KEY"]
     );
 }

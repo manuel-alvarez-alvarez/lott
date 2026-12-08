@@ -95,6 +95,7 @@ pub struct Config {
     file: Option<ConfigFile>,
     environment: Overrides,
     command_line: Overrides,
+    variables: Environment,
     settings: Settings,
 }
 
@@ -121,10 +122,11 @@ impl Config {
         environment: &Environment,
     ) -> Result<Loaded, ConfigError> {
         let file = ConfigFile::locate(config_option, environment);
-        let (from_file, notes) = read(file.as_ref())?;
+        let (from_file, notes) = read(file.as_ref(), environment)?;
         let config = Config {
             file,
             environment: overrides(environment),
+            variables: environment.clone(),
             command_line,
             settings: Settings::default(),
         };
@@ -150,7 +152,7 @@ impl Config {
     /// After a fault of the file, the settings in effect stay. Return the
     /// notes for the user.
     pub fn reload(&mut self) -> Vec<Note> {
-        let (from_file, mut notes) = match read(self.file.as_ref()) {
+        let (from_file, mut notes) = match read(self.file.as_ref(), &self.variables) {
             Ok(read) => read,
             Err(error) => {
                 return vec![Note::warning(format!(
@@ -183,7 +185,10 @@ fn overrides(environment: &Environment) -> Overrides {
     }
 }
 
-fn read(file: Option<&ConfigFile>) -> Result<(Settings, Vec<Note>), ConfigError> {
+fn read(
+    file: Option<&ConfigFile>,
+    environment: &Environment,
+) -> Result<(Settings, Vec<Note>), ConfigError> {
     let Some(file) = file else {
         return Ok((Settings::default(), Vec::new()));
     };
@@ -210,7 +215,7 @@ fn read(file: Option<&ConfigFile>) -> Result<(Settings, Vec<Note>), ConfigError>
             line: error.span().map_or(1, |span| line_of(&text, span.start)),
             cause: error.message().trim().to_string(),
         })?;
-    Ok(parse::settings(&table))
+    Ok(parse::settings(&table, environment))
 }
 
 /// The line number of the byte `offset`, from 1.

@@ -11,10 +11,10 @@ The groups are independent, with two links. The group `providers` owns the gate 
 
 Part `MCP servers`.
 
-- [ ] 1.1 Read the tables `mcp_servers` and drop the tables that are not valid.
-- [ ] 1.2 Send the servers that the agent accepts in each setup request, by the gates of version 1 and version 2, in their wire form.
-- [ ] 1.3 Show the servers in the status view.
-- [ ] 1.4 Send the setup request again with no server when the agent rejects the servers, and write the warning note.
+- [x] 1.1 Read the tables `mcp_servers` and drop the tables that are not valid.
+- [x] 1.2 Send the servers that the agent accepts in each setup request, by the gates of version 1 and version 2, in their wire form.
+- [x] 1.3 Show the servers in the status view.
+- [x] 1.4 Send the setup request again with no server when the agent rejects the servers, and write the warning note.
 
 Requirements:
 

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agent::{Abilities, AgentCommand};
+use crate::mcp::McpServer;
 use crate::safety::{TextPlace, clean_single_line};
 
 /// What the agent told in the `initialize` result.
@@ -49,13 +50,15 @@ pub(crate) struct StatusInput<'a> {
     pub additional_directories: &'a [PathBuf],
     pub live_sessions: usize,
     pub ascii: bool,
+    pub mcp_servers: &'a [McpServer],
 }
 
 /// The headings of the status view. A heading is a line with no value.
-pub const HEADINGS: [&str; 6] = [
+pub const HEADINGS: [&str; 7] = [
     "lott",
     "Agent",
     "Session",
+    "MCP servers",
     "Terminal",
     "Capabilities",
     "Messages",
@@ -134,9 +137,10 @@ pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
         line("Directory", input.directory.display().to_string()),
         line("Additional directories", additional),
         line("Live sessions", input.live_sessions.to_string()),
-        "Terminal".to_owned(),
-        line("Terminal", terminal),
+        "MCP servers".to_owned(),
     ];
+    lines.extend(server_lines(input));
+    lines.extend(["Terminal".to_owned(), line("Terminal", terminal)]);
     if handshake.is_some() {
         let a = input.abilities;
         lines.push("Capabilities".to_owned());
@@ -160,6 +164,32 @@ pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
         }
     }
     lines
+}
+
+/// One line for each server of the configuration, or `none`. A line never
+/// shows a header value or an environment value.
+fn server_lines(input: &StatusInput<'_>) -> Vec<String> {
+    if input.mcp_servers.is_empty() {
+        return vec!["none".to_owned()];
+    }
+    input
+        .mcp_servers
+        .iter()
+        .map(|server| {
+            let state = match input.handshake {
+                None => "not connected".to_owned(),
+                Some(info) => match server.gate(info.protocol, input.abilities) {
+                    Ok(()) => "sent".to_owned(),
+                    Err(reason) => format!("skipped: {reason}"),
+                },
+            };
+            clean(&format!(
+                "{}: {}, {state}",
+                server.name,
+                server.transport_name()
+            ))
+        })
+        .collect()
 }
 
 /// A list with `, ` between the items, or `none`.
