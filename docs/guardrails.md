@@ -22,7 +22,6 @@ mise exec -- just check
 ```
 
 If your shell activates mise, run `just check` directly.
-`mise.toml` also sets `RUSTC_WRAPPER=sccache`, so each worktree shares one cache. See [Testing](testing.md#shared-build-cache).
 The dependency check downloads the advisory database, so it needs a network connection.
 
 ## Checks

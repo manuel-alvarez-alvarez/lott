@@ -39,10 +39,16 @@ In `tests/agent/`, the protocol version follows: `sessions::v1::a_failed_first_s
 
 ## Shared build cache
 
-`mise.toml` sets `RUSTC_WRAPPER` to `sccache`.
-So each worktree takes the compiled dependencies from one cache, and a new worktree does not build them again.
+Each worktree has its own `target/`. [sccache](https://github.com/mozilla/sccache) gives them one cache of compiled dependencies, so a new worktree does not build them again.
+Set it once for each machine, in `~/.cargo/config.toml`:
+
+```toml
+[build]
+rustc-wrapper = "sccache"
+```
+
+The setting is not in the repository, because one sccache server serves each project of the machine, and a client of another version cannot use it.
 `sccache --show-stats` shows the hits.
-A shell that does not activate mise needs `export RUSTC_WRAPPER=sccache`.
 The cache does not hold the workspace crates of an incremental build. Cargo builds them in each worktree.
 
 ## Waits

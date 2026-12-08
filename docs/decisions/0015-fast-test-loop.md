@@ -13,7 +13,7 @@ On 2026-12-08 the user accepted these changes, which make each task spend less t
 3. `just test` runs the tests with [cargo-nextest](https://nexte.st), which runs each test in its own process, in parallel.
 4. A test waits for an event, never for a fixed time.
 5. Each crate builds its integration tests as one binary, or as two when some tests need their own `main`.
-6. Each worktree shares one cache of compiled dependencies through [sccache](https://github.com/mozilla/sccache).
+6. Each worktree shares one cache of compiled dependencies through [sccache](https://github.com/mozilla/sccache), which each machine sets in its Cargo configuration.
 
 [Testing](../testing.md) tells how the tests are laid out and run. [Guardrails](../guardrails.md) tells what `just check-once` does.
 
@@ -28,4 +28,5 @@ On 2026-12-08 the user accepted these changes, which make each task spend less t
 | Option | Reason |
 | --- | --- |
 | A shared `CARGO_TARGET_DIR` for each worktree | Cargo locks the directory, so parallel worktrees wait for each other, and two branches rebuild each other's crates. |
+| sccache in `mise.toml` | Its version can differ from the sccache server of the machine, and a client of another version cannot use that server. |
 | One binary for each crate, with the standard tests in `libtest-mimic` | The standard tests would lose `#[test]`. Two binaries keep it. |

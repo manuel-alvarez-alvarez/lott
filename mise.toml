@@ -7,9 +7,3 @@ just = "1.59.0"
 lychee = "0.24.2"
 node = "24.21.0"
 "npm:@fission-ai/openspec" = "2.3.0"
-sccache = "0.21.0"
-
-# Each worktree shares one cache of compiled dependencies.
-# `docs/guardrails.md` describes it.
-[env]
-RUSTC_WRAPPER = "sccache"
