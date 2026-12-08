@@ -22,7 +22,6 @@ use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result,
     initialize_result_with_auth, permission_request, request, session_info_update,
 };
-use portable_pty::CommandBuilder;
 use serde_json::json;
 
 /// The answer of a terminal that has no feature but the device attributes.
@@ -331,7 +330,7 @@ impl Fixture {
             "--".as_ref(),
             agent.as_os_str(),
         ];
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());

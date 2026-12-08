@@ -58,6 +58,32 @@ pub const QUIT: &[u8] = b"\x03\x03";
 /// The name and the version of `lott`, as the start view shows them.
 pub const NAME_AND_VERSION: &str = concat!("lott ", env!("CARGO_PKG_VERSION"));
 
+/// The variables that name the terminal that runs the tests. They change the
+/// icons, the colors and the notification method of `lott`.
+const TERMINAL_VARIABLES: &[&str] = &[
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "KITTY_WINDOW_ID",
+    "TMUX",
+    "WEZTERM_EXECUTABLE",
+    "GHOSTTY_RESOURCES_DIR",
+];
+
+/// A command for `program` in the terminal of a test.
+///
+/// The terminal of the test is not the terminal that runs the tests, so the
+/// command has none of [`TERMINAL_VARIABLES`], and `TERM` names an xterm of
+/// 256 colors. A test sets a variable after this call to name a terminal.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandBuilder {
+    let mut command = CommandBuilder::new(program);
+    for name in TERMINAL_VARIABLES {
+        command.env_remove(name);
+    }
+    command.env("TERM", "xterm-256color");
+    command
+}
+
 pub struct Terminal {
     // `None` after `close`.
     master: Option<Box<dyn MasterPty + Send>>,

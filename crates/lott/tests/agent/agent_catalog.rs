@@ -159,7 +159,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> CommandBuilder {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args.iter().map(OsStr::new));
         command.cwd(self.dir.path());

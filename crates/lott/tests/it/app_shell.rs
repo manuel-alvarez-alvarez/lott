@@ -11,12 +11,11 @@ use crate::common::{
     ENTER_ALTERNATE_SCREEN, LEAVE_ALTERNATE_SCREEN, NAME_AND_VERSION, QUIT, Terminal, screen_of,
 };
 use lott_tui::QUIT_HINT;
-use portable_pty::CommandBuilder;
 
 const CTRL_C: &[u8] = b"\x03";
 
 fn lott() -> Terminal {
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+    let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
     command.args(["--", "fake-agent"]);
     let terminal = Terminal::start(command);
     terminal.wait_for_first_screen();

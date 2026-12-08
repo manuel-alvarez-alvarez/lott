@@ -18,7 +18,6 @@ use crate::common::{
 };
 use libtest_mimic::Trial;
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step, initialize_result};
-use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 /// The trials of this module.
@@ -207,7 +206,7 @@ impl Fixture {
     }
 
     fn lott_without_wait(&self, args: &[&OsStr]) -> Terminal {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
@@ -340,7 +339,7 @@ fn one_run_starts_the_agent_once_with_the_cwd_and_env_of_lott(version: Version) 
             .then(record("start.jsonl"))
             .handshake(connected_agent()),
     );
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+    let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
     version.select(&mut command);
     command.args(["--".as_ref(), fixture.agent().as_os_str()]);
     command.cwd(fixture.dir.path());

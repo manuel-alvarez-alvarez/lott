@@ -15,7 +15,6 @@ use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, compaction_summary_chunk, compaction_update, initialize_result,
     notice_update,
 };
-use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 /// The trials of this module.
@@ -73,7 +72,7 @@ impl Fixture {
 
     fn lott_with(&self, extra: &[&OsStr]) -> Terminal {
         let agent = self.path("bin/fake-agent");
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(extra);
         command.args(["--".as_ref(), agent.as_os_str()]);

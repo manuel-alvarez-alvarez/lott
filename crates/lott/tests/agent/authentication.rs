@@ -117,7 +117,7 @@ impl Fixture {
     }
 
     fn command_builder(&self, extra_args: &[&OsStr], config: Option<&Path>) -> CommandBuilder {
-        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut cmd = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut cmd);
         cmd.env(SCRIPT_VARIABLE, self.path("script.json"));
         cmd.env("PATH", self.search_path());

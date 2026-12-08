@@ -17,7 +17,6 @@ use lott_core::model::{Item, LocalId};
 use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State, WireTap};
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result, notification};
 use lott_host::{LogFile, SharedLogFile};
-use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 const F12: &[u8] = b"\x1b[24~";
@@ -113,7 +112,7 @@ impl Fixture {
     }
 
     fn lott_with_env(&self, args: &[&OsStr], extra_env: &[(&str, &OsStr)]) -> Terminal {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());
@@ -374,9 +373,14 @@ fn missing_log_directory_still_completes_handshake_and_shows_note(version: Versi
     ]);
 
     wait_for_text(&terminal, "Fake Agent");
-    let expected_prefix = format!("Cannot write the log file {}:", bad_log.display());
-    wait_for_text(&terminal, &expected_prefix);
-    let screen = flowing_text(&terminal.screen());
+    // A long temporary path, as macOS gives, wraps inside a word: compare
+    // the text without its white space.
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    let expected_prefix = compact(&format!("Cannot write the log file {}:", bad_log.display()));
+    terminal.wait_until("the screen shows the note", |t| {
+        compact(&t.screen().contents()).contains(&expected_prefix)
+    });
+    let screen = compact(&terminal.screen().contents());
     assert_eq!(screen.matches(&expected_prefix).count(), 1, "{screen}");
     assert!(!fixture.path("no").exists());
 

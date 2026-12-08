@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use crate::common::{Terminal, Version, VersionTest, in_both_versions};
 use libtest_mimic::Trial;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step};
-use portable_pty::CommandBuilder;
 
 /// The trials of this module.
 pub fn trials() -> Vec<Trial> {
@@ -68,7 +67,7 @@ impl Fixture {
     fn lott(&self) -> Terminal {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.path("work"));

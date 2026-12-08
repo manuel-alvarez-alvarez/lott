@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use crate::common::{QUIT, Terminal};
 use libtest_mimic::Trial;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, Step, initialize_result_v2};
-use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 /// The trials of this module.
@@ -93,7 +92,7 @@ impl Fixture {
     }
 
     fn lott(&self, args: &[&str]) -> Terminal {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         command.args(args.iter().map(OsStr::new));
         command.cwd(self.dir.path());
         command.env(SCRIPT_VARIABLE, self.path("script.json"));

@@ -25,6 +25,13 @@ Only `lott` and `lott-acp` have an `agent` binary.
    They put the module name before the name of the trial.
 4. A helper mode of the binary, such as the fake agent, goes at the start of `main` in `tests/agent/main.rs`.
 
+### Start a process in a test terminal
+
+In `lott`, make the command with `common::command`, not `CommandBuilder::new`.
+It removes the variables that name the terminal that runs the tests, such as `TERM_PROGRAM=ghostty`, and sets `TERM=xterm-256color`.
+Without it, a test sees the icons and the methods of that terminal, and fails in one terminal and passes in CI.
+A test that names a terminal sets the variable after the call.
+
 ## Run a part of the tests
 
 The name of a test starts with its module: `keymap::a_changed_key_is_the_key_of_its_hint`.

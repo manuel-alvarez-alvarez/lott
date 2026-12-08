@@ -34,7 +34,7 @@ impl Setup {
     }
 
     fn command(&self) -> CommandBuilder {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         command.env("XDG_CONFIG_HOME", self.dir.path());
         command.env_remove("LOTT_CONFIG");
         let start = format!("touch '{}'; sleep 5", self.marker().display());

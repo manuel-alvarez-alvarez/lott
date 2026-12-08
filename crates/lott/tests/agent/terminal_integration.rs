@@ -277,7 +277,7 @@ impl Env {
 
     fn lott_command(&self, script: &Script, config: Option<&Path>) -> CommandBuilder {
         let script_path = self.write_script(script);
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.env(SCRIPT_VARIABLE, script_path);
         command.env_remove("LOTT_CONFIG");
@@ -294,7 +294,7 @@ impl Env {
     fn job_control_command(&self, script: &Script) -> CommandBuilder {
         let script_path = self.write_script(script);
         let self_exe = std::env::current_exe().expect("test binary path");
-        let mut command = CommandBuilder::new(self_exe);
+        let mut command = crate::common::command(self_exe);
         command.env(JOB_CONTROL_VAR, self.dir.path());
         command.env(SCRIPT_VARIABLE, script_path);
         command.env("XDG_CONFIG_HOME", self.dir.path());
@@ -1065,7 +1065,7 @@ fn restore_table_on_exit_and_crash(version: Version) {
 
     // Crash with modes enabled restores them before printing the panic message.
     let self_exe = std::env::current_exe().expect("test binary path");
-    let mut crash_cmd = CommandBuilder::new(self_exe);
+    let mut crash_cmd = crate::common::command(self_exe);
     crash_cmd.env(CRASH_MODES_VAR, "1");
     let mut crashed = Terminal::start(crash_cmd);
     assert_ne!(crashed.wait_for_exit().exit_code(), 0);

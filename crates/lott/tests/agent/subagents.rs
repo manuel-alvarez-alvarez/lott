@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use crate::common::{QUIT, Terminal, Version, VersionTest, in_both_versions};
 use libtest_mimic::Trial;
 use lott_fake_agent::{SCRIPT_VARIABLE, Script, initialize_result};
-use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 /// The trials of this module.
@@ -67,7 +66,7 @@ impl Fixture {
     fn lott(&self) -> Terminal {
         let agent = self.path("bin/fake-agent");
         let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());

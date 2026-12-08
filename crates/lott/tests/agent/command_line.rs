@@ -22,7 +22,6 @@ use lott_core::AgentCommand;
 use lott_core::settings::Protocol;
 use lott_fake_agent::{Record, SCRIPT_VARIABLE, Script, Step};
 use lott_host::{Config, Environment};
-use portable_pty::CommandBuilder;
 
 const USAGE_LINE: &str =
     "usage: lott [options] [<agent>] | lott [options] -- <program> [<argument>...]";
@@ -246,7 +245,7 @@ impl Fixture {
     }
 
     fn lott_without_wait(&self, args: &[&OsStr]) -> Terminal {
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_lott"));
+        let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);
         command.cwd(self.dir.path());

@@ -4,7 +4,6 @@
 use crate::common::{LEAVE_ALTERNATE_SCREEN, Terminal};
 use libtest_mimic::Trial;
 use lott_core::State;
-use portable_pty::CommandBuilder;
 
 const CRASH: &str = "LOTT_TEST_CRASH";
 const MESSAGE: &str = "an internal error for the test";
@@ -37,7 +36,7 @@ fn crash() {
 // Scenario: app-shell > Terminal restore > Restore after a crash
 fn a_crash_restores_the_terminal_and_then_shows_the_error() {
     let test = std::env::current_exe().expect("the test has a path");
-    let mut command = CommandBuilder::new(test);
+    let mut command = crate::common::command(test);
     command.env(CRASH, "1");
     let mut terminal = Terminal::start(command);
 
