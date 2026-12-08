@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use common::{QUIT, Terminal, Version, VersionTest, flowing_text, in_both_versions, in_v1_only};
+use common::{
+    LEAVE_ALTERNATE_SCREEN, QUIT, Terminal, Version, VersionTest, flowing_text, in_both_versions,
+    in_v1_only,
+};
 use libtest_mimic::Arguments;
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, agent_message_chunk, initialize_result,
@@ -403,19 +406,17 @@ fn wait_for_output_after(terminal: &Terminal, mark: usize, bytes: &str) {
 /// Quit `lott`. In a busy session, `Ctrl+C` closes a dialog and interrupts
 /// the turn, so `/quit` then asks to quit, and `y` confirms.
 fn quit(terminal: &mut Terminal) {
+    let mark = terminal.mark();
     terminal.press(QUIT);
-    let start = Instant::now();
-    let mut asked = false;
-    while terminal.is_running() && start.elapsed() < Duration::from_secs(10) {
-        if terminal.screen().contents().contains("Sessions that") {
-            terminal.press(b"y");
-            break;
-        }
-        if !asked && start.elapsed() > Duration::from_millis(500) {
-            terminal.press(b"/quit\r");
-            asked = true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let asks = |t: &Terminal| t.screen().contents().contains("Sessions that");
+    // The keys quit at once, or open the question, or do neither in a busy
+    // session. The exit leaves the alternate screen.
+    let ends = |t: &Terminal| asks(t) || t.output_since(mark).contains(LEAVE_ALTERNATE_SCREEN);
+    if !terminal.wait_at_most(Duration::from_millis(500), ends) {
+        terminal.press(b"/quit\r");
+    }
+    if terminal.wait_at_most(Duration::from_secs(10), ends) && asks(terminal) {
+        terminal.press(b"y");
     }
     terminal.wait_for_exit();
 }
@@ -1765,6 +1766,29 @@ fn click(terminal: &mut Terminal, column: u16, row: u16) {
     terminal.press(&report(0, true, column, row));
 }
 
+/// The wait for an answer before the next click on a dialog in its key guard.
+const GUARD_RETRY: Duration = Duration::from_millis(50);
+
+/// Click on a dialog until `answered` is true. A click during the key guard
+/// of the dialog does nothing, so the first click after the guard answers.
+fn click_after_the_key_guard(
+    terminal: &mut Terminal,
+    column: u16,
+    row: u16,
+    claim: &str,
+    answered: impl Fn() -> bool,
+) {
+    let start = Instant::now();
+    while !answered() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timeout: {claim}"
+        );
+        click(terminal, column, row);
+        terminal.wait_at_most(GUARD_RETRY, |_| answered());
+    }
+}
+
 /// Drag with the left button from one 0-based cell to another.
 fn drag(terminal: &mut Terminal, from: (u16, u16), to: (u16, u16)) {
     terminal.press(&report(0, false, from.0, from.1));
@@ -1951,12 +1975,9 @@ fn the_click_table_has_its_effects(version: Version) {
     }));
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "Permission · Run test");
-    // The click waits for the key guard of the dialog.
-    std::thread::sleep(Duration::from_millis(600));
     // The second option is not the selected one: the click selects it too.
     let row = row_of(&terminal, "n  Deny");
-    click(&mut terminal, 6, row);
-    terminal.wait_until("the agent got the answer", |_| {
+    click_after_the_key_guard(&mut terminal, 6, row, "the agent got the answer", || {
         std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"deny\""))
     });
     drop(terminal);
@@ -2104,7 +2125,6 @@ fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Ver
         all.iter().any(|row| row.contains("a  wrapping"))
             && !all.iter().any(|row| row.contains("n  Deny"))
     });
-    std::thread::sleep(Duration::from_millis(600));
     // The last visible row of the long option is a wrapped row without its number.
     let all = rows(&terminal);
     let first = all
@@ -2116,10 +2136,14 @@ fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Ver
         .rposition(|row| row.contains("wrapping"))
         .unwrap();
     assert!(last >= first);
-    click(&mut terminal, 20, u16::try_from(last).unwrap());
-    terminal.wait_until("the agent got the cut option", |_| {
-        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"long\""))
-    });
+    let last = u16::try_from(last).unwrap();
+    click_after_the_key_guard(
+        &mut terminal,
+        20,
+        last,
+        "the agent got the cut option",
+        || std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"long\"")),
+    );
 }
 
 // Scenario: terminal-integration > Mouse click > Click during the key guard
@@ -2133,10 +2157,22 @@ fn a_click_during_the_key_guard_sends_no_answer(version: Version) {
     wait_for_text(&terminal, "Permission · Run test");
     let row = row_of(&terminal, "y  Allow");
     click(&mut terminal, 4, row);
-    // The dialog is still there, and the agent got no answer.
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(flowing_text(&terminal.screen()).contains("Permission · Run test"));
-    assert!(!saved.exists(), "the agent got an answer");
+    // `lott` reads its input in order. After the guard, the key `n` answers
+    // "deny". So the first answer is "deny" only if the click sent none.
+    let answered = || saved.exists();
+    while !answered() {
+        terminal.press(b"n");
+        terminal.wait_at_most(GUARD_RETRY, |_| answered());
+    }
+    terminal.wait_until("the agent got the answer", |_| {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.ends_with('\n'))
+    });
+    let answer = std::fs::read_to_string(&saved).unwrap();
+    assert!(answer.contains("\"deny\""), "{answer}");
+    assert!(
+        !answer.contains("\"allow\""),
+        "the click answered: {answer}"
+    );
 }
 
 // Scenario: terminal-integration > Mouse click > Click on plain text

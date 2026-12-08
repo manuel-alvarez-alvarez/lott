@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -13,10 +13,43 @@ use portable_pty::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// The time between two checks of a condition.
+/// The longest wait between two checks of a condition. New output wakes a
+/// wait at once; this bound is for a condition outside the output, such as a
+/// file.
 const POLL: Duration = Duration::from_millis(10);
-/// The time between two checks of a condition that a test times closely.
+/// The longest wait between two checks of a condition that a test times closely.
 const FAST_POLL: Duration = Duration::from_millis(1);
+/// The quiet time after which the output of a process that exited is complete.
+const SETTLE: Duration = Duration::from_millis(30);
+
+/// The count of the reads of the output. The reader thread counts each read
+/// and wakes each wait.
+#[derive(Default)]
+struct Reads {
+    count: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Reads {
+    fn count(&self) -> u64 {
+        *self.count.lock().unwrap()
+    }
+
+    fn add(&self) {
+        *self.count.lock().unwrap() += 1;
+        self.changed.notify_all();
+    }
+
+    /// Wait until a read after `seen`, or until `timeout`. True for a read.
+    fn wait_after(&self, seen: u64, timeout: Duration) -> bool {
+        let count = self.count.lock().unwrap();
+        let (count, _) = self
+            .changed
+            .wait_timeout_while(count, timeout, |count| *count == seen)
+            .unwrap();
+        *count != seen
+    }
+}
 
 pub const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 pub const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
@@ -35,6 +68,7 @@ pub struct Terminal {
     _slave: Box<dyn SlavePty + Send>,
     child: Box<dyn Child + Send + Sync>,
     output: Arc<Mutex<Vec<u8>>>,
+    reads: Arc<Reads>,
     modes_before_start: String,
     // The state directory of a test that names none, so that no test
     // writes the state files of the user.
@@ -65,12 +99,15 @@ impl Terminal {
             .expect("the process starts");
         let output = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&output);
+        let reads = Arc::new(Reads::default());
+        let counter = Arc::clone(&reads);
         let closing = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closing);
         let reader = thread::spawn(move || {
             let mut buffer = [0; 4096];
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 sink.lock().unwrap().extend_from_slice(&buffer[..count]);
+                counter.add();
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
@@ -84,6 +121,7 @@ impl Terminal {
             _slave: pty.slave,
             child,
             output,
+            reads,
             modes_before_start,
             _state: state,
         }
@@ -139,14 +177,37 @@ impl Terminal {
         claim: &str,
         holds: impl Fn(&Self) -> bool,
     ) {
+        assert!(
+            self.holds_within(poll, timeout, holds),
+            "timeout: {claim}\noutput: {:?}",
+            self.output()
+        );
+    }
+
+    /// Wait until `holds` is true, or until `timeout`. True when it holds.
+    /// For a test that acts when a wait ends without the condition.
+    pub fn wait_at_most(&self, timeout: Duration, holds: impl Fn(&Self) -> bool) -> bool {
+        self.holds_within(POLL, timeout, holds)
+    }
+
+    /// Check `holds` at each new output, and at least once per `poll`.
+    fn holds_within(
+        &self,
+        poll: Duration,
+        timeout: Duration,
+        holds: impl Fn(&Self) -> bool,
+    ) -> bool {
         let start = Instant::now();
-        while !holds(self) {
-            assert!(
-                start.elapsed() < timeout,
-                "timeout: {claim}\noutput: {:?}",
-                self.output()
-            );
-            thread::sleep(poll);
+        loop {
+            let seen = self.reads.count();
+            if holds(self) {
+                return true;
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            self.reads.wait_after(seen, poll.min(left));
         }
     }
 
@@ -201,21 +262,15 @@ impl Terminal {
                 "timeout: the process exits\noutput: {:?}",
                 self.output()
             );
-            thread::sleep(POLL);
+            // The exit is not an event of the output: check it at each bound.
+            self.reads.wait_after(self.reads.count(), POLL);
         }
     }
 
     /// The reader thread can still hold the last output of a process that
     /// exited. Wait until the output stops growing.
     fn wait_for_output_to_settle(&self) {
-        let mut length = self.output.lock().unwrap().len();
-        let mut steady = 0;
-        while steady < 3 {
-            thread::sleep(POLL);
-            let now = self.output.lock().unwrap().len();
-            steady = if now == length { steady + 1 } else { 0 };
-            length = now;
-        }
+        while self.reads.wait_after(self.reads.count(), SETTLE) {}
     }
 
     /// Close the terminal, as a closed window does.
