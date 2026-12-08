@@ -35,7 +35,7 @@ The capability in the last column owns the effect of the setting.
 | `ui.max_width` | integer | 0 | The largest width of the transcript in columns. 0 is no limit. | `transcript` |
 | `transcript.detail` | `compact`, `full` | `compact` | The detail of a new session view | `transcript` |
 | `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
-| `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call in compact detail. 0 shows output only while a tool call runs and after it fails. | `tool-calls` |
+| `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent in compact detail. 0 shows output only while a tool call runs and after it fails. It does not apply to `!` commands. | `tool-calls` |
 | `transcript.failed_output_lines` | integer, 1 to 100 | 20 | The output lines of a failed tool call in compact detail | `tool-calls` |
 | `transcript.diff_lines` | integer, 1 to 1000 | 40 | The diff lines of a tool call in compact detail | `tool-calls` |
 | `transcript.syntax_highlight` | boolean | true | Colour the code in code blocks and diffs | `transcript` |
@@ -48,6 +48,7 @@ The capability in the last column owns the effect of the setting.
 | `attachments.embed_max_bytes` | integer | 262144 | The largest file that `lott` sends as text | `prompt-attachments` |
 | `attachments.image_max_bytes` | integer | 5242880 | The largest image that `lott` sends | `prompt-attachments` |
 | `shell.enabled` | boolean | true | Permit `!` commands | `shell-commands` |
+| `shell.output_lines` | integer, 1 to 100 | 5 | The output lines of a `!` command in compact detail | `shell-commands` |
 | `shell.attach_output` | boolean | true | Put the output of `!` commands in the next prompt | `shell-commands` |
 | `shell.attach_max_chars` | integer | 30000 | The largest output of one command in a prompt | `shell-commands` |
 | `footer.items` | list of item names | `["mode", "model", "thought_level", "context", "cost", "sessions"]` | The items of the footer, in order | `status-line` |
@@ -78,6 +79,10 @@ The capability in the last column owns the effect of the setting.
 #### Scenario: Setting of zero
 - **WHEN** the configuration file sets `transcript.tool_output_lines = 0`
 - **THEN** `lott` takes the value with no note
+
+#### Scenario: Output lines of a command
+- **WHEN** the configuration file is empty
+- **THEN** `shell.output_lines` is 5
 
 ### Requirement: State and cache directories
 `lott` SHALL write its state files in `$XDG_STATE_HOME/lott/`, or `~/.local/state/lott/` when the variable is not set.

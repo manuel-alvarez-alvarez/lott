@@ -11,14 +11,16 @@ The first group adds the icons that its rows draw. The third group proves the fu
 Part `tool rows`.
 
 - [ ] 1.1 Group the reads, the searches and the fetches into one Explored row, and give each other tool call its own tool row.
-- [ ] 1.2 Show the output, the failed output and the diff under a tool row, with the new caps and the setting `transcript.failed_output_lines`.
+- [ ] 1.2 Show the output, the failed output and the diff under a tool row, with the new caps and the setting `transcript.failed_output_lines`. Start the body in column 6. Show the fact `new file` on the row of a new file.
 - [ ] 1.3 Show a `think` call as a thought, a `switch_mode` call as a mode switch row, the input as `key: value` rows, and the permission fact.
 - [ ] 1.4 Show the Subagent item as a tool-shaped row with its act row, its count and its duration.
 - [ ] 1.5 Add the icons of the new rows to the icon table of the code, by the table of the `icons` delta.
+- [ ] 1.6 Show the output of a `!` command by the new setting `shell.output_lines`.
 
 Requirements:
 
-- `tool-calls`: Explored row, Words of an Explored row, Status of an Explored row, Output of an Explored row, Opened Explored row, Updates of an Explored row, Tool row that waits for the user, Tool rows in the viewer, Name of a tool call, Body of a tool row, Body in compact detail, Output of a tool call, Output of a failed tool call, Think tool call, Mode switch tool call, Permission fact, Row of a tool call, Title, Kinds, Diff in compact detail, Full detail, Raw input and raw output, Content blocks of a tool call, Header of a diff, Session content, Permission outcome
+- `tool-calls`: Explored row, Words of an Explored row, Status of an Explored row, Output of an Explored row, Opened Explored row, Updates of an Explored row, Tool row that waits for the user, Tool rows in the viewer, Name of a tool call, Body of a tool row, Body in compact detail, Output of a tool call, Output of a failed tool call, Think tool call, Mode switch tool call, Permission fact, New file fact, Row of a tool call, Title, Kinds, Diff in compact detail, Full detail, Raw input and raw output, Content blocks of a tool call, Header of a diff, Session content, Permission outcome
+- `shell-commands`: Output of a command
 - `permissions`: Permission request, Diff only in the band, Full view
 - `subagents`: Act row of a subagent, Duration of a subagent, Subagent item, Child session that stops
 - `prompt-turn`: Act of a turn, Spinner
@@ -84,6 +86,8 @@ Removed: `tool-calls`: Compact detail, Failed tool call in compact detail, Runni
 | `tool-calls` > Mode switch tool call > Mode switch in ASCII | `crates/lott-tui/tests/accessibility.rs` | `mode_switch_in_ascii` (new) |
 | `tool-calls` > Permission fact > Permission table | `crates/lott-tui/tests/transcript.rs` | `permission_table` (new) |
 | `tool-calls` > Permission fact > Fact of a read | `crates/lott-tui/tests/transcript.rs` | `fact_of_a_read` (new) |
+| `tool-calls` > New file fact > New file named by the title | `crates/lott-tui/tests/transcript.rs` | `new_file_named_by_the_title` (new) |
+| `tool-calls` > New file fact > New file with a path row | `crates/lott-tui/tests/transcript.rs` | `new_file_with_a_path_row` (new) |
 | `tool-calls` > Row of a tool call > Row with a permission fact | `crates/lott-tui/tests/transcript.rs` | `row_with_a_permission_fact` (new) |
 | `tool-calls` > Row of a tool call > Row at the smallest screen | `crates/lott-tui/tests/transcript.rs` | `row_at_the_smallest_screen` (new) |
 | `tool-calls` > Full detail > Long output in full detail | `crates/lott-tui/tests/transcript.rs` | `long_output_in_full_detail` (new) |
@@ -106,6 +110,9 @@ Removed: `tool-calls`: Compact detail, Failed tool call in compact detail, Runni
 | `prompt-turn` > Act of a turn > Edit of a file | `crates/lott-tui/tests/prompt_turn.rs` | `edit_of_a_file` (new) |
 | `prompt-turn` > Act of a turn > Open tool call of a different kind | `crates/lott-tui/tests/prompt_turn.rs` | `open_tool_call_of_a_different_kind` (new) |
 | `configuration` > Settings > Setting of zero | `crates/lott-host/tests/configuration.rs` | `setting_of_zero` (new) |
+| `configuration` > Settings > Output lines of a command | `crates/lott-host/tests/configuration.rs` | `output_lines_of_a_command` (new) |
+| `shell-commands` > Output of a command > Setting for the output of a command | `crates/lott-tui/tests/shell_commands.rs` | `setting_for_the_output_of_a_command` (new) |
+| `shell-commands` > Output of a command > Setting of the tool calls at zero | `crates/lott-tui/tests/shell_commands.rs` | `setting_of_the_tool_calls_at_zero` (new) |
 
 ## 2. Show the new transcript items
 

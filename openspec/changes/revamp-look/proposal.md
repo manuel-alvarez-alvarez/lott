@@ -13,8 +13,9 @@ The change has three parts. Each part is one code task in [tasks.md](tasks.md). 
 
 - Reads, searches and fetches that follow each other make one `Explored` row, such as `Explored 2 files, 1 search`. It reads `Exploring <name>` while a call is open.
 - Each other tool call has its own tool row: the kind icon in column 1, the title and the facts from column 4, and the status and the duration at the right edge. No run row remains.
-- The last 5 rows of text content and terminal output show live and stay. A failed call shows up to 20 rows, by the new setting `transcript.failed_output_lines`. The value 0 of `transcript.tool_output_lines` shows output only while a call runs and after a failure.
-- An edit row shows its diff by default, cut with `… +N lines · F4 review`. The path row goes when the title names the file.
+- The last 5 rows of text content and terminal output show live and stay. A failed call shows up to 20 rows, by the new setting `transcript.failed_output_lines`. The value 0 of `transcript.tool_output_lines` shows output only while a call runs and after a failure. That setting applies to the calls of the agent only. The new setting `shell.output_lines`, default 5, sets the output rows of a `!` command.
+- An edit row shows its diff by default, cut with `… +N lines · F4 review`. The path row goes when the title names the file. For a new file the row then shows the fact `new file` after the counts, such as `Write src/lexer.rs · +3 −0 · new file`. A path row that shows keeps its mark `(new file)`.
+- A body under a tool row starts in column 6, two columns right of the title. A child row of an opened `Explored` row has its icon in column 4 and its title in column 6.
 - A `think` call is a thought. A `switch_mode` call shows `Plan → Code`. The input shows as `key: value` rows. The permission answer is a fact of the row, such as `allowed once`.
 - The Subagent item is a tool-shaped row with an act row while it runs, the count of its tool calls after it ends, and a duration.
 
@@ -36,6 +37,7 @@ The change has three parts. Each part is one code task in [tasks.md](tasks.md). 
 | `tool-calls` | Think tool call | Added |
 | `tool-calls` | Mode switch tool call | Added |
 | `tool-calls` | Permission fact | Added |
+| `tool-calls` | New file fact | Added |
 | `tool-calls` | Row of a tool call | Modified |
 | `tool-calls` | Title | Modified |
 | `tool-calls` | Kinds | Modified |
@@ -46,6 +48,7 @@ The change has three parts. Each part is one code task in [tasks.md](tasks.md). 
 | `tool-calls` | Header of a diff | Modified |
 | `tool-calls` | Session content | Modified |
 | `tool-calls` | Permission outcome | Modified |
+| `shell-commands` | Output of a command | Modified |
 | `permissions` | Permission request | Modified |
 | `permissions` | Diff only in the band | Modified |
 | `permissions` | Full view | Modified |
@@ -167,6 +170,7 @@ None.
 - `transcript`: the user message, the thoughts, the media, the resource link, the audience, the request error note, the viewer and the space between items.
 - `prompt-turn`: the act, the status row, the interrupt, the turn end row and the plane of the prompt rows.
 - `subagents`: the Subagent row, its act row, its duration and its stop.
+- `shell-commands`: the setting `shell.output_lines` for the output of a `!` command.
 - `permissions`: the tool row that waits, the diff after the answer, and the input rows of the full view. The band does not change.
 - `elicitation`: the Question note.
 - `app-shell`: the last column, the welcome text, the live area words, the dialog hints, the viewer overlay, and the removal of the fade-in.

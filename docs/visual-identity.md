@@ -42,7 +42,7 @@ The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role
 - Text starts in column 4. A time, a duration or a status ends at the right edge, in the column before the last.
 - One empty row separates two items. A tool row has no hairline, and tool rows with no body touch.
 - A user message is a block: a plane that covers column 0 to the last column, with a half row `▄` above it and `▀` below it. The half rows take the place of the empty rows next to it.
-- A tool row has its kind icon in column 1 and its title from column 4. Its body starts in column 4, with one empty row above it and one below it. An opened `Explored` row shows one child row for each call, with the kind icon in column 4.
+- A tool row has its kind icon in column 1 and its title from column 4. Its body starts in column 6, two columns right of the title, with one empty row above it and one below it. An opened `Explored` row shows one child row for each call, with the kind icon in column 4 and the title from column 6.
 - The status row shows what the agent does now and the turn time, such as `Running cargo test · 48s`. Each turn end writes one row, such as `Done in 1m 02s · 12.3k in · 950 out`.
 - A hairline rule is above the composer. The composer row has the user icon on the left and the send icon on the right.
 - Each overlay is a sheet with a title rule, such as `── Commands ──── 9 of 54 ──`. It opens above the composer, or on the full screen.

@@ -88,7 +88,7 @@ While a tool call of the row is open, the duration SHALL be the elapsed time sin
 #### Scenario: Failed read in an Explored row
 - **WHEN** the agent sends 2 completed reads, 1 failed read with the text content `No such file` and 2 completed reads
 - **THEN** the transcript shows the one row `Explored 5 files` with the status icon `✗`
-- **AND** the row under it is empty, and the row under that row shows `No such file` from column 4
+- **AND** the row under it is empty, and the row under that row shows `No such file` from column 6
 
 ### Requirement: Output of an Explored row
 An Explored row SHALL show no content, no diff and no output of its tool calls.
@@ -174,12 +174,12 @@ With none of them, the name SHALL be the title of the tool call. `lott` MUST NOT
 
 ### Requirement: Body of a tool row
 A body SHALL be the rows that show under one tool row or under one Explored row: its content, diffs, display terminals, `… +N lines` rows, locations, raw data and `session` line.
-No cell of a body SHALL be left of column 4 (reason: it aligns with the title of the row).
+No cell of a body SHALL be left of column 6 (reason: it is two columns right of the title, which starts in column 4).
 One empty row SHALL be above a body and one below it. Rows without a body SHALL touch. A body at the end of the rows SHALL also give the space to the next item.
 
 #### Scenario: Body table
 - **WHEN** a tool call shows a part of this table under its tool row
-- **THEN** each row of that part is a row of the body, from column 4
+- **THEN** each row of that part is a row of the body, from column 6
 
 | Part |
 | --- |
@@ -208,15 +208,15 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
     ≡ Read src/main.rs                            ✓
  ✎  Edit src/main.rs · +1 −1                 ✓ 1.9s
 
-    1 1   let a = 1;
-    2   - let b = 2;
-      2 + let b = 3;
+      1 1   let a = 1;
+      2   - let b = 2;
+        2 + let b = 3;
 
  ▷  Run cargo test · exit 1                  ✗ 4.0s
 
-    $ cargo test
-    test parser::column ... FAILED
-    exit 1
+      $ cargo test
+      test parser::column ... FAILED
+      exit 1
 ```
 
 #### Scenario: Rows that touch
@@ -229,12 +229,12 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
 
 #### Scenario: Body at the smallest screen
 - **WHEN** the terminal has 40 columns and 10 rows and a display terminal runs with the output line `compiling lott-core`
-- **THEN** the row of the output has `compiling lott-core` from column 4
+- **THEN** the row of the output has `compiling lott-core` from column 6
 - **AND** column 39 of the row is empty
 
 #### Scenario: Body at 16 colours
 - **WHEN** `ui.theme` is `terminal`, `ui.colors` is `16`, and the transcript shows an edit with a diff of 3 lines
-- **THEN** each row of the diff starts in column 4 or deeper
+- **THEN** each row of the diff starts in column 6 or deeper
 - **AND** the terminal receives no sequence that starts with `CSI 38 ; 2`, `CSI 48 ; 2`, `CSI 38 ; 5` or `CSI 48 ; 5`
 
 #### Scenario: Body in the screen reader mode
@@ -363,12 +363,26 @@ For a tool call of an Explored row, the fact SHALL show on its child row, and no
 - **THEN** the child row of the read shows `allowed once`
 - **AND** the Explored row does not show `allowed once`
 
+### Requirement: New file fact
+A tool row SHALL show the fact `new file` after the diff counts when the file of its diff is new and the path row of that diff does not show, by the rule `Header of a diff`.
+When the path row shows, it SHALL keep its mark `(new file)`, and the tool row SHALL NOT show the fact.
+
+#### Scenario: New file named by the title
+- **WHEN** the icon form is `unicode`, the session directory is `/work`, and a completed tool call of kind `edit` has the title `Write src/lexer.rs` and a diff with the `path` `/work/src/lexer.rs`, `oldText` `null` and 3 added lines
+- **THEN** the tool row shows `Write src/lexer.rs · +3 −0 · new file` from column 4
+- **AND** the diff shows no path row
+
+#### Scenario: New file with a path row
+- **WHEN** the session directory is `/work` and a completed tool call of kind `edit` has the title `Write` and a diff with the `path` `/work/notes.txt`, `oldText` `null` and 2 added lines
+- **THEN** the diff shows the path row `notes.txt (new file)`
+- **AND** the tool row does not show `new file`
+
 ## MODIFIED Requirements
 
 ### Requirement: Row of a tool call
 Each tool call that is not in an Explored row and not a thought SHALL show as its own tool row: the kind icon in column 1, and the title and its facts from column 4.
 The status icon and the duration SHALL be at the right edge. The title and the facts SHALL have the role `tool_text`.
-The facts SHALL be, in this order: the diff counts, the exit status and the permission fact. ` · ` SHALL be before each fact. A fact that does not apply SHALL NOT show.
+The facts SHALL be, in this order: the diff counts, the new file fact, the exit status and the permission fact. ` · ` SHALL be before each fact. A fact that does not apply SHALL NOT show.
 
 #### Scenario: Row with two facts
 - **WHEN** the icon form is `unicode`, and a completed tool call of kind `edit` has the title `Edit src/main.rs`, one diff with 3 added lines and 1 removed line, and a duration of 2.1 seconds
@@ -612,5 +626,5 @@ The row of the tool call SHALL show the outcome as the permission fact. `lott` S
 **Migration**: Cite the scenarios of `Title` and `Words of an Explored row`.
 
 ### Requirement: Body of a tool call
-**Reason**: The body now aligns with the title of a tool row in column 4.
+**Reason**: The body now starts in column 6, two columns right of the title of a tool row.
 **Migration**: Cite the scenarios of `Body of a tool row`.
