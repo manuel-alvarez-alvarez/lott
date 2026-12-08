@@ -2090,15 +2090,12 @@ fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
     );
 
     let terminal = draw(&state, 80, 24);
-    // The run row comes first, and the tool row is behind the hairline.
+    // The run row comes first, and the tool row follows it.
     let run = row_text(terminal.backend().buffer(), 0);
     assert!(run.starts_with(" ▾  edited main.rs +3 −2"), "{run:?}");
     assert!(run.trim_end().ends_with("✓ 2.1s"), "{run:?}");
     let row = row_text(terminal.backend().buffer(), 1);
-    assert!(
-        row.starts_with("    │ ✎ Edit src/main.rs · +3 −2"),
-        "{row:?}"
-    );
+    assert!(row.starts_with("    ✎ Edit src/main.rs · +3 −2"), "{row:?}");
     // The fact ends in column 78, and column 79 stays empty.
     let cells: Vec<char> = row.chars().collect();
     assert_eq!(cells[73..79].iter().collect::<String>(), "✓ 2.1s");
@@ -2125,7 +2122,7 @@ fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
 
     let terminal = draw(&state, 80, 12);
     let row = row_text(terminal.backend().buffer(), 1);
-    assert!(row.starts_with("    │ ≡ Read a.txt "), "{row:?}");
+    assert!(row.starts_with("    ≡ Read a.txt "), "{row:?}");
     let cells: Vec<char> = row.chars().collect();
     assert_eq!(cells[78], '✓');
     assert_eq!(cells[79], ' ');
@@ -2512,7 +2509,7 @@ fn a_run_row_that_waits_has_the_bar_and_the_words_in_the_role_attention() {
 
 // Scenario: tool-calls > Opened run > Run opened with Enter
 #[test]
-fn an_opened_run_has_the_open_icon_in_the_accent_and_the_hairline_in_the_role_border() {
+fn an_opened_run_has_the_open_icon_in_the_accent_and_the_tool_row_has_no_hairline() {
     let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Full);
     state.update(call_of(
         "a",
@@ -2524,10 +2521,12 @@ fn an_opened_run_has_the_open_icon_in_the_accent_and_the_hairline_in_the_role_bo
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(1, 0)].symbol(), "▾");
     assert_eq!(buffer[(1, 0)].fg, JADE, "accent");
-    assert_eq!(buffer[(4, 1)].symbol(), "│");
-    assert_eq!(buffer[(4, 1)].fg, DIM, "border");
-    assert_eq!(buffer[(6, 1)].symbol(), "≡", "the kind icon in column 6");
-    assert_eq!(buffer[(8, 1)].symbol(), "R", "the title from column 8");
+    assert_eq!(buffer[(4, 1)].symbol(), "≡", "the kind icon in column 4");
+    assert_eq!(buffer[(6, 1)].symbol(), "R", "the title from column 6");
+    assert!(
+        (0..80).all(|x| buffer[(x, 1)].symbol() != "│"),
+        "no hairline"
+    );
 }
 
 // Requirement: icons > Icon set: the icons of a run row in each form.
@@ -2537,20 +2536,20 @@ fn the_icons_of_a_run_row_have_their_nerd_font_unicode_and_ascii_forms() {
         (
             lott_core::settings::Icons::Nerd,
             false,
-            ("\u{F09FE}", "\u{F0140}", "\u{F09EE}", "\u{F05E1}", "│"),
+            ("\u{F09FE}", "\u{F0140}", "\u{F09EE}", "\u{F05E1}"),
         ),
         (
             lott_core::settings::Icons::Unicode,
             false,
-            ("⊞", "▾", "≡", "✓", "│"),
+            ("⊞", "▾", "≡", "✓"),
         ),
         (
             lott_core::settings::Icons::Unicode,
             true,
-            ("#", "v", "r", "+", "|"),
+            ("#", "v", "r", "+"),
         ),
     ];
-    for (icons, ascii, (run, open, kind, status, hairline)) in table {
+    for (icons, ascii, (run, open, kind, status)) in table {
         let settings = |detail| {
             let mut settings = Settings::default();
             settings.ui.icons = icons;
@@ -2582,8 +2581,7 @@ fn the_icons_of_a_run_row_have_their_nerd_font_unicode_and_ascii_forms() {
         let terminal = draw(&state, 80, 12);
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(1, 0)].symbol(), open, "the open item icon");
-        assert_eq!(buffer[(4, 1)].symbol(), hairline, "the hairline");
-        assert_eq!(buffer[(6, 1)].symbol(), kind, "the kind icon");
+        assert_eq!(buffer[(4, 1)].symbol(), kind, "the kind icon");
     }
 }
 
@@ -2605,4 +2603,227 @@ fn the_bar_of_a_run_that_waits_has_an_ascii_form() {
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 0)].symbol(), "|");
     assert!(row_text(buffer, 0).trim_end().ends_with("o waits for you"));
+}
+
+fn call_with(
+    id: &str,
+    title: &str,
+    status: ToolStatus,
+    edit: impl FnOnce(&mut ToolCallUpdate),
+) -> Event {
+    let mut call = ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(title.into()),
+        kind: Field::Value(lott_core::model::ToolKind::Execute),
+        status: Field::Value(status),
+        ..ToolCallUpdate::default()
+    };
+    edit(&mut call);
+    update("s1", SessionUpdate::ToolCall(Box::new(call)))
+}
+
+fn text_content(text: &str) -> Field<Vec<lott_core::model::ToolContent>> {
+    Field::Value(vec![lott_core::model::ToolContent::Content(
+        ContentBlock::Text(text.into()),
+    )])
+}
+
+fn settings_of(detail: Detail) -> Settings {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    settings.ui.icons = lott_core::settings::Icons::Unicode;
+    settings.transcript.detail = detail;
+    settings
+}
+
+// Scenario: tool-calls > Body of a tool call > Body table
+#[test]
+fn each_part_of_the_body_table_starts_in_column_6() {
+    let mut state = State::new(settings_of(Detail::Full), Vec::new());
+    state.update(opened("s1"));
+    state.update(call_with("t1", "Run all", ToolStatus::Failed, |call| {
+        call.content = Field::Value(vec![
+            lott_core::model::ToolContent::Content(ContentBlock::Text("a content line".into())),
+            lott_core::model::ToolContent::Diff(lott_core::model::Diff {
+                path: "/work/a.txt".into(),
+                old_text: Some("old".into()),
+                new_text: "new".into(),
+            }),
+            lott_core::model::ToolContent::Terminal("term1".into()),
+            lott_core::model::ToolContent::Session("child".into()),
+        ]);
+        call.locations = Field::Value(vec![lott_core::model::Location {
+            path: "/work/a.txt".into(),
+            line: Some(3),
+        }]);
+        call.raw_input = Field::Value("{\"a\":1}".into());
+        call.raw_output = Field::Value("{\"b\":2}".into());
+    }));
+    state.update(update(
+        "s1",
+        SessionUpdate::PermissionAnswered {
+            tool_call: "t1".into(),
+            outcome: lott_core::model::PermissionOutcome::Selected {
+                name: "Yes".into(),
+                kind: lott_core::model::OptionKind::AllowOnce,
+            },
+        },
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::Terminal(lott_core::model::TerminalUpdate {
+            id: "term1".into(),
+            command: Field::Value("make".into()),
+            output: Field::Value(b"built\n".to_vec()),
+            exit: Field::Value(lott_core::model::TerminalExit {
+                code: Some(2),
+                signal: None,
+            }),
+            ..lott_core::model::TerminalUpdate::default()
+        }),
+    ));
+    let rows = transcript_rows(&state, 80, 40);
+    let tool_row = rows
+        .iter()
+        .position(|row| row.starts_with("    ▷ Run all"))
+        .unwrap_or_else(|| panic!("no tool row in {rows:?}"));
+    assert_eq!(rows[tool_row + 1], "", "an empty row above the body");
+    let body: Vec<&String> = rows[tool_row + 1..]
+        .iter()
+        .filter(|row| !row.is_empty())
+        .collect();
+    for needle in [
+        "a content line",
+        "$ make",
+        "built",
+        "exit 2",
+        "Subagent",
+        "a.txt:3",
+        "Input",
+        "Output",
+        "\"a\"",
+        "\"b\"",
+        "new",
+        "Permission: Yes",
+    ] {
+        assert!(
+            body.iter().any(|row| row.contains(needle)),
+            "no {needle:?} in {body:?}"
+        );
+    }
+    for row in body {
+        assert!(row.starts_with("      "), "{row:?}");
+    }
+}
+
+// Scenario: tool-calls > Body of a tool call > Body under a folded run
+#[test]
+fn the_body_under_a_folded_run_has_empty_rows_around_it() {
+    let mut state = State::new(settings_of(Detail::Compact), Vec::new());
+    state.update(opened("s1"));
+    state.update(call_with("t1", "Run", ToolStatus::Failed, |call| {
+        call.content = text_content("Permission denied: rm");
+    }));
+    state.update(update("s1", agent_chunk(Some("m1"), "done")));
+    let rows = transcript_rows(&state, 80, 12);
+    assert!(rows[0].starts_with(" ⊞  ran Run"), "{rows:?}");
+    assert_eq!(rows[1], "");
+    assert_eq!(rows[2], "      Permission denied: rm");
+    assert_eq!(rows[3], "");
+    assert!(rows[4].contains("done"), "{rows:?}");
+}
+
+// Scenario: tool-calls > Body of a tool call > Body at the end of a run
+#[test]
+fn one_empty_row_follows_the_body_at_the_end_of_a_run() {
+    let mut state = State::new(settings_of(Detail::Full), Vec::new());
+    state.update(opened("s1"));
+    state.update(call_with("t1", "Run", ToolStatus::Failed, |call| {
+        call.content = text_content("boom");
+    }));
+    state.update(update("s1", agent_chunk(Some("m1"), "done")));
+    let rows = transcript_rows(&state, 80, 12);
+    let message = rows
+        .iter()
+        .position(|row| row.contains("done"))
+        .unwrap_or_else(|| panic!("no message in {rows:?}"));
+    assert_eq!(rows[message - 2], "      boom", "{rows:?}");
+    assert_eq!(rows[message - 1], "", "{rows:?}");
+}
+
+// Scenario: tool-calls > Body of a tool call > Body at the smallest screen
+#[test]
+fn the_body_fits_the_smallest_screen() {
+    let mut state = State::new(settings_of(Detail::Compact), Vec::new());
+    state.update(opened("s1"));
+    state.update(call_with("t1", "make", ToolStatus::InProgress, |call| {
+        call.content = Field::Value(vec![lott_core::model::ToolContent::Terminal(
+            "term1".into(),
+        )]);
+    }));
+    state.update(update(
+        "s1",
+        SessionUpdate::Terminal(lott_core::model::TerminalUpdate {
+            id: "term1".into(),
+            output: Field::Value(b"compiling lott-core\n".to_vec()),
+            ..lott_core::model::TerminalUpdate::default()
+        }),
+    ));
+    let rows = transcript_rows(&state, 40, 10);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("compiling lott-core"))
+        .unwrap_or_else(|| panic!("no output row in {rows:?}"));
+    assert_eq!(row, "      compiling lott-core");
+    assert!(row.chars().count() <= 39, "column 39 is empty");
+}
+
+// Scenario: tool-calls > Body of a tool call > Body table
+#[test]
+fn the_line_with_the_count_of_the_rest_starts_in_column_6() {
+    let mut state = State::new(settings_of(Detail::Compact), Vec::new());
+    state.update(opened("s1"));
+    let lines: Vec<String> = (1..=12).map(|n| format!("e{n}")).collect();
+    state.update(call_with("t1", "Run", ToolStatus::Failed, |call| {
+        call.content = text_content(&lines.join("\n"));
+    }));
+    let rows = transcript_rows(&state, 80, 20);
+    assert_eq!(rows[1], "");
+    assert_eq!(rows[2], "      e1");
+    assert!(rows.contains(&"      … +7 lines".to_owned()), "{rows:?}");
+}
+
+// Scenario: tool-calls > Body of a tool call > Body table
+#[test]
+fn the_background_of_a_diff_row_starts_in_column_6() {
+    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Full);
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Edit a.txt".into()),
+            kind: Field::Value(lott_core::model::ToolKind::Edit),
+            status: Field::Value(ToolStatus::Completed),
+            content: Field::Value(vec![lott_core::model::ToolContent::Diff(
+                lott_core::model::Diff {
+                    path: "/work/a.txt".into(),
+                    old_text: Some("a\nb\nc".into()),
+                    new_text: "a\nB\nc".into(),
+                },
+            )]),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+    let terminal = draw(&state, 80, 20);
+    let buffer = terminal.backend().buffer();
+    let y = (0..20)
+        .find(|&y| row_text(buffer, y).contains("+ B") || row_text(buffer, y).contains("2 + "))
+        .expect("an added row");
+    assert_ne!(buffer[(60, y)].bg, buffer[(4, y)].bg, "the plane is on");
+    assert_eq!(buffer[(4, y)].bg, buffer[(5, y)].bg);
+    assert_eq!(
+        buffer[(4, y)].bg,
+        buffer[(2, y)].bg,
+        "columns 4 and 5 are on the canvas"
+    );
 }

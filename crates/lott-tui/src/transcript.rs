@@ -120,7 +120,12 @@ fn draw_row(
         .collect();
     let fact_width: usize = fact.iter().map(Span::width).sum();
     if let Some(role) = row_bg {
-        let plane = plane(row.bg, text_cells.max(row.plane_width), parts.text_width);
+        let plane = plane(
+            row.bg,
+            row.body,
+            text_cells.max(row.plane_width),
+            parts.text_width,
+        );
         let across = row.bg == RowBg::User;
         let from = rect.x.saturating_add(plane.0);
         let limit = rect.x.saturating_add(rect.width.saturating_sub(1));
@@ -190,12 +195,14 @@ fn draw_row(
 /// The columns of the plane of a row, from the start of the row: a user
 /// message covers column 1 to the column before the last. A thought covers
 /// the text and one cell before and after it. A code block and a diff cover
-/// the text column.
-fn plane(bg: RowBg, text_cells: usize, text_width: usize) -> (u16, u16) {
+/// the text column, and from column 6 for a row of a body.
+fn plane(bg: RowBg, body: bool, text_cells: usize, text_width: usize) -> (u16, u16) {
     let column = usize::from(TEXT_COLUMN);
     let (from, to) = match bg {
         RowBg::User => (1, usize::MAX),
         RowBg::Thought => (column - 1, column + text_cells + 1),
+        // A body starts 2 columns deeper than its tool row.
+        _ if body => (column + 2, column + text_width),
         _ => (column, column + text_width),
     };
     (
@@ -473,11 +480,15 @@ fn to_ratatui_line(
     spinner: &str,
 ) -> Line<'static> {
     let dimmed = row.dimmed;
+    let body = row.body;
     let spans: Vec<Span<'static>> = row
         .spans
         .into_iter()
-        .map(|s| {
-            let style = span_style(s.style, dimmed, row_bg, theme);
+        .enumerate()
+        .map(|(at, s)| {
+            // The indent of a body, in columns 4 and 5, stays on the canvas.
+            let bg = if body && at == 0 { None } else { row_bg };
+            let style = span_style(s.style, dimmed, bg, theme);
             let text = if s.style.spinner {
                 spinner.to_owned()
             } else {

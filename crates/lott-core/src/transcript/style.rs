@@ -269,6 +269,8 @@ pub struct TranscriptRow {
     pub run: bool,
     /// The row is a half row of a user message. It has no span.
     pub half: Option<HalfRow>,
+    /// The row is a row of the body of a tool call.
+    pub body: bool,
 }
 
 impl TranscriptRow {
@@ -293,6 +295,7 @@ impl TranscriptRow {
             bar: None,
             run: false,
             half: None,
+            body: false,
         }
     }
 

@@ -40,7 +40,9 @@ The [themes spec](../openspec/specs/themes/spec.md) holds the value of each role
 
 - Columns 0 to 2 of each row are the gutter. Column 0 holds a bar. Column 1 holds the icon of the row.
 - Text starts in column 4. A time, a duration or a status ends at the right edge, in the column before the last.
-- One empty row separates two items. The rows of an opened run touch.
+- One empty row separates two items. A tool row has no hairline, and tool rows with no body touch.
+- A user message is a block: a plane that covers column 1 to the column before the last, with a half row `▄` above it and `▀` below it. The half rows take the place of the empty rows next to it.
+- An opened run has the Indent look. A tool row has its kind icon in column 4 and its title from column 6. A body starts in column 6, with one empty row above it and one below it.
 - A hairline rule is above the composer. The composer row has the user icon on the left and the send icon on the right.
 - Each overlay is a sheet with a title rule, such as `── Commands ──── 9 of 54 ──`. It opens above the composer, or on the full screen.
 - Each hint is a key and a verb, such as `Enter send`. The key is the key that the key map binds.

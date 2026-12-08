@@ -1473,3 +1473,30 @@ fn the_screen_reader_mode_prints_no_half_row_for_the_queue() {
         "{lines:?}"
     );
 }
+
+// Scenario: tool-calls > Body of a tool call > Body in the screen reader mode
+#[test]
+fn the_screen_reader_mode_prints_the_body_with_no_indent() {
+    let (mut state, mut printer) = start();
+    running(&mut state, "s1");
+    printed(&mut printer, &state);
+    tool(
+        &mut state,
+        "t1",
+        Field::Value("cargo test".into()),
+        ToolCallUpdate {
+            status: Field::Value(ToolStatus::Failed),
+            content: Field::Value(vec![ToolContent::Content(ContentBlock::Text(
+                "error: 2 tests failed".into(),
+            ))]),
+            ..ToolCallUpdate::default()
+        },
+    );
+
+    let lines = printer.lines(&state);
+    let at = lines
+        .iter()
+        .position(|line| line == "Tool: cargo test \u{2014} failed")
+        .expect("the status line");
+    assert_eq!(lines[at + 1], "error: 2 tests failed");
+}

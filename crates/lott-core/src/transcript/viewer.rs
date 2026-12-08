@@ -488,7 +488,8 @@ pub(crate) fn frame(
         if sep && start > top && out.rows.len() < rows_room {
             out.rows.push(ViewerRow {
                 row: TranscriptRow::empty(),
-                marked: false,
+                // An empty row inside the selected run keeps the bar.
+                marked: marked_run.is_some_and(|(first, last)| idx > first && idx <= last),
                 highlights: Vec::new(),
             });
         }
@@ -517,7 +518,6 @@ pub(crate) fn frame(
                     &item_matches,
                     needle,
                     current,
-                    roles[idx],
                 )
             }
             None => vec![Vec::new(); rendered.len()],
@@ -713,7 +713,6 @@ pub(crate) fn match_row(
         &item_matches,
         text,
         Some(found),
-        roles[found.item],
     );
     if let Some(r) = lights
         .iter()
@@ -723,9 +722,6 @@ pub(crate) fn match_row(
     }
     Some(start)
 }
-
-/// The columns of the hairline of an opened run and the space after it.
-const HAIRLINE_COLUMNS: usize = 2;
 
 /// Where a displayed row is in the unwrapped lines: the line, the offset of the
 /// text of the row in the line and its length, and the offset of the text in the row.
@@ -795,27 +791,15 @@ fn row_highlights(
     matches: &[Match],
     needle: &str,
     current: Option<Match>,
-    role: RunRole,
 ) -> Vec<Vec<Highlight>> {
     let length = needle.chars().count();
     let ignore = ignores_case(needle);
     let line_chars: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
-    // The hairline of an opened run and its space come before the text of a row.
-    let prefix = |r: usize| match role {
-        RunRole::Lead { open: true, .. } if r > 0 => HAIRLINE_COLUMNS,
-        RunRole::Member { open: true } => HAIRLINE_COLUMNS,
-        _ => 0,
-    };
-    let row_chars: Vec<Vec<char>> = rows
-        .iter()
-        .enumerate()
-        .map(|(r, row)| row.chars().skip(prefix(r)).collect())
-        .collect();
+    let row_chars: Vec<Vec<char>> = rows.iter().map(|row| row.chars().collect()).collect();
     place_rows(&line_chars, &row_chars)
         .into_iter()
         .zip(rows)
-        .enumerate()
-        .map(|(r, (placed, row))| match placed {
+        .map(|(placed, row)| match placed {
             Some(place) => matches
                 .iter()
                 .filter(|m| m.line == place.line)
@@ -823,8 +807,8 @@ fn row_highlights(
                     let from = m.col.max(place.start);
                     let to = (m.col + length).min(place.start + place.len);
                     (from < to).then(|| Highlight {
-                        start: prefix(r) + place.lead + from - place.start,
-                        end: prefix(r) + place.lead + to - place.start,
+                        start: place.lead + from - place.start,
+                        end: place.lead + to - place.start,
                         current: Some(*m) == current,
                     })
                 })

@@ -546,72 +546,48 @@ pub(crate) fn render_tool_call(
         RunRole::Member { open } => open,
         RunRole::Outside => true,
     };
-    let hairline = open && role != RunRole::Outside;
     if open {
         let facts = facts(call, ctx);
         if detail == Detail::Full {
-            rows.extend(full_row(call, &facts, hairline, options));
+            rows.extend(full_row(call, &facts, options));
         } else {
-            rows.push(compact_row(call, &facts, hairline, options));
+            rows.push(compact_row(call, &facts, options));
         }
     }
-    rows.extend(render_content(call, ctx, detail, open, hairline, options));
+    let mut body = render_content(call, ctx, detail, open, options);
+    for row in &mut body {
+        row.body = true;
+    }
+    // One empty row is above a body. A body with no row before it in this item
+    // gets it from the space between the items.
+    if !rows.is_empty() && !body.is_empty() {
+        rows.push(TranscriptRow::empty());
+    }
+    rows.extend(body);
     rows
 }
 
-/// The hairline of an opened run, with the role `border`. It is not content.
-fn hairline_span(options: RenderOptions) -> TranscriptSpan {
-    TranscriptSpan::new(
-        if options.ascii { "|" } else { "│" },
-        SpanStyle::role(SpanRole::Border).as_chrome(),
-    )
-}
-
-/// The start of a tool row: the hairline of an opened run when `hairline`,
-/// the icon of the kind of the tool call and a space.
-fn kind_spans(call: &ToolCall, hairline: bool, options: RenderOptions) -> Vec<TranscriptSpan> {
+/// The start of a tool row: the icon of the kind of the tool call and a space.
+fn kind_spans(call: &ToolCall, options: RenderOptions) -> Vec<TranscriptSpan> {
     let text = SpanStyle::role(SpanRole::ToolText);
-    let mut spans = Vec::new();
-    if hairline {
-        spans.push(hairline_span(options));
-        spans.push(TranscriptSpan::new(" ", text.as_chrome()));
-    }
-    spans.push(TranscriptSpan::new(
-        Icon::of_kind(&call.kind).glyph(options.icons),
-        text,
-    ));
-    spans.push(TranscriptSpan::new(" ", text));
-    spans
+    vec![
+        TranscriptSpan::new(Icon::of_kind(&call.kind).glyph(options.icons), text),
+        TranscriptSpan::new(" ", text),
+    ]
 }
 
-/// The start of a later row of a tool row or of its detail: the hairline of
-/// an opened run, and then `indent` spaces.
-fn indent_spans(hairline: bool, indent: usize, options: RenderOptions) -> Vec<TranscriptSpan> {
-    let mut spans = Vec::new();
-    if hairline {
-        spans.push(hairline_span(options));
-        spans.push(TranscriptSpan::new(
-            " ".repeat(indent.saturating_sub(1)),
-            SpanStyle::default().as_chrome(),
-        ));
-    } else {
-        spans.push(TranscriptSpan::new(
-            " ".repeat(indent),
-            SpanStyle::default().as_chrome(),
-        ));
-    }
-    spans
+/// The start of a later row of a tool row or of its body: `indent` spaces.
+fn indent_spans(indent: usize) -> Vec<TranscriptSpan> {
+    vec![TranscriptSpan::new(
+        " ".repeat(indent),
+        SpanStyle::default().as_chrome(),
+    )]
 }
 
 /// The tool row in one line: the kind icon, the title and the facts. A title
 /// that does not fit ends with `…`, and the facts stay. The status and the
 /// duration are at the right edge.
-fn compact_row(
-    call: &ToolCall,
-    facts: &[Fact],
-    hairline: bool,
-    options: RenderOptions,
-) -> TranscriptRow {
+fn compact_row(call: &ToolCall, facts: &[Fact], options: RenderOptions) -> TranscriptRow {
     let display = options.display();
     let title = clean_single_line_with(
         call.label(),
@@ -620,7 +596,7 @@ fn compact_row(
     );
     let fact = status_fact(call, options);
     let facts = fact_spans(facts, options);
-    let mut spans = kind_spans(call, hairline, options);
+    let mut spans = kind_spans(call, options);
     let taken = spans_width(&spans) + spans_width(&facts) + fact_room(&fact);
     let title =
         truncate_to_width_ellipsis(&title, options.width.saturating_sub(taken).max(1), display);
@@ -636,12 +612,7 @@ fn compact_row(
 
 /// The tool row in full detail: the full title, wrapped, and the facts after
 /// its last line.
-fn full_row(
-    call: &ToolCall,
-    facts: &[Fact],
-    hairline: bool,
-    options: RenderOptions,
-) -> Vec<TranscriptRow> {
+fn full_row(call: &ToolCall, facts: &[Fact], options: RenderOptions) -> Vec<TranscriptRow> {
     let display = options.display();
     let title = clean_multiline_with(
         call.label(),
@@ -653,10 +624,10 @@ fn full_row(
     let text = SpanStyle::role(SpanRole::ToolText);
     let mut lines: Vec<&str> = title.split('\n').collect();
     let last = lines.pop().unwrap_or("");
-    let rest_prefix = indent_spans(hairline, if hairline { 4 } else { 2 }, options);
+    let rest_prefix = indent_spans(2);
     let mut rows = Vec::new();
     let mut cursor = 0;
-    let first_prefix = kind_spans(call, hairline, options);
+    let first_prefix = kind_spans(call, options);
     let fact_spans = fact_spans(facts, options);
     let mut push_line = |line: &str, extra: Vec<TranscriptSpan>, first: bool| {
         let mut spans = vec![TranscriptSpan::new(line, text)];
@@ -685,8 +656,8 @@ fn full_row(
     rows
 }
 
-/// Rows of the content of a tool call, behind the hairline of its tool row
-/// in an opened run, or in column 6 under a folded run row.
+/// Rows of the body of a tool call, from column 6, under its tool row or
+/// under a folded run row.
 ///
 /// A folded run shows only the exceptions: the content of a failed tool call,
 /// the output of a terminal that runs and the line of a session. An opened
@@ -696,7 +667,6 @@ fn render_content(
     ctx: ItemContext<'_>,
     detail: Detail,
     open: bool,
-    hairline: bool,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     let inner = RenderOptions {
@@ -773,7 +743,7 @@ fn render_content(
         out.extend(full_extras(call, ctx, inner));
     }
     // The unsupported item shows its line in a failed tool call too.
-    let lead = indent_spans(hairline, 2, options);
+    let lead = indent_spans(2);
     for row in &mut out {
         row.spans.splice(0..0, lead.iter().cloned());
     }

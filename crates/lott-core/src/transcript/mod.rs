@@ -136,19 +136,27 @@ struct RowAnchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpacingKind {
     Hidden,
-    ToolCall,
+    /// A tool call. Its first row or its last row can be a row of a body: the
+    /// body has one empty row above it and one below it.
+    ToolCall {
+        starts_body: bool,
+        ends_body: bool,
+    },
     Note,
     /// A user message: its half rows are its space to the next item.
     User,
     Other,
 }
 
-fn spacing_kind(item: &Item, row_count: usize) -> SpacingKind {
-    if row_count == 0 {
+fn spacing_kind(item: &Item, rows: &[TranscriptRow]) -> SpacingKind {
+    if rows.is_empty() {
         return SpacingKind::Hidden;
     }
     match item {
-        Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall,
+        Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall {
+            starts_body: rows.first().is_some_and(|row| row.body),
+            ends_body: rows.last().is_some_and(|row| row.body),
+        },
         Item::Note(_) => SpacingKind::Note,
         Item::Message(message) if message.kind == MessageKind::User => SpacingKind::User,
         _ => SpacingKind::Other,
@@ -163,10 +171,13 @@ fn needs_separator(prev: SpacingKind, curr: SpacingKind) -> bool {
     if prev == SpacingKind::User || curr == SpacingKind::User {
         return false;
     }
-    !matches!(
-        (prev, curr),
-        (SpacingKind::ToolCall, SpacingKind::ToolCall) | (SpacingKind::Note, SpacingKind::Note)
-    )
+    match (prev, curr) {
+        (SpacingKind::ToolCall { ends_body, .. }, SpacingKind::ToolCall { starts_body, .. }) => {
+            ends_body || starts_body
+        }
+        (SpacingKind::Note, SpacingKind::Note) => false,
+        _ => true,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,7 +284,7 @@ impl LayoutCache {
                     ..*ctx
                 };
                 let rows = render_item(item, item_ctx);
-                let spacing = spacing_kind(item, rows.len());
+                let spacing = spacing_kind(item, &rows);
                 let row_offsets = rows.iter().map(|r| r.source_offset).collect();
                 let entry = CachedItem {
                     revision: rev,
@@ -654,7 +665,7 @@ fn render_following(
         if item_rows.is_empty() {
             continue;
         }
-        let sp = spacing_kind(item, item_rows.len());
+        let sp = spacing_kind(item, &item_rows);
         let sep_after = needs_separator(sp, next_spacing);
         if sep_after {
             chunks_rev.push((idx, vec![TranscriptRow::empty()]));

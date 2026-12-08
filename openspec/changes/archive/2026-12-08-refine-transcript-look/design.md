@@ -1,7 +1,7 @@
 ## Context
 
 On 2026-12-08 the user selected two looks from sketches: the Block look of a user message and the Indent look of an opened run.
-The archived design [add-visual-identity](../archive/2026-12-07-add-visual-identity/design.md#terms) gives the terms gutter, text column, right edge, plane, card, run and hairline.
+The archived design [add-visual-identity](../2026-12-07-add-visual-identity/design.md#terms) gives the terms gutter, text column, right edge, plane, card, run and hairline.
 On the same day the user answered the open points D2, D3, D4 and the words of a run row, and accepted the change. After the review fixes, the user accepted the change again on the same day.
 This page changes two of these terms and adds three. The delta specs are the claims. When this page and a delta spec disagree, the delta spec is correct.
 

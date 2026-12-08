@@ -1253,3 +1253,38 @@ fn the_half_rows_are_empty_rows_in_ascii() {
         );
     }
 }
+
+// Scenario: tool-calls > Opened run > Opened run in ASCII
+#[test]
+fn the_opened_run_has_no_hairline_in_ascii() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    settings.ui.animations = false;
+    settings.transcript.detail = lott_core::settings::Detail::Full;
+    let mut state = State::new(settings, Vec::new());
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+    })));
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: SessionUpdate::ToolCall(Box::new(lott_core::model::ToolCallUpdate {
+            id: lott_core::model::ToolCallId::from("t1"),
+            title: lott_core::model::Field::Value("Read a.txt".into()),
+            kind: lott_core::model::Field::Value(lott_core::model::ToolKind::Read),
+            status: lott_core::model::Field::Value(lott_core::model::ToolStatus::Completed),
+            ..lott_core::model::ToolCallUpdate::default()
+        })),
+    })));
+    let buffer = frame_at(&state, Instant::now());
+    let y = row_of(&buffer, "Read a.txt");
+    assert_eq!(buffer[(4, y)].symbol(), "r");
+    let title: String = (6..16).map(|x| buffer[(x, y)].symbol()).collect();
+    assert_eq!(title, "Read a.txt");
+    assert!(
+        (0..buffer.area.width).all(|x| buffer[(x, y)].symbol() != "|"),
+        "no hairline"
+    );
+}

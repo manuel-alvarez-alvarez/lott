@@ -950,3 +950,33 @@ fn the_user_icon_has_the_contrast_of_the_text_on_the_plane() {
     assert_eq!(buffer[(1, y)].fg, buffer[(x, y)].fg);
     assert_eq!(buffer[(1, y)].bg, Color::Rgb(0x88, 0x88, 0x88));
 }
+
+// Scenario: tool-calls > Body of a tool call > Body at 16 colours
+#[test]
+fn the_body_uses_only_ansi_colours_at_16_colours() {
+    let mut state = ansi16_on((0, 0, 0));
+    call(
+        &mut state,
+        "t1",
+        "Edit a.txt",
+        ToolStatus::Completed,
+        vec![diff("/work/a.txt", "a\nb\nc", "a\nB\nc\nd")],
+    );
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let all = rows(buffer);
+    let tool_row = all
+        .iter()
+        .position(|row| row.contains("Edit a.txt"))
+        .unwrap_or_else(|| panic!("no tool row in {all:?}"));
+    let body: Vec<&String> = all[tool_row + 1..]
+        .iter()
+        .take_while(|row| row.is_empty() || row.starts_with(' '))
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert!(body.len() >= 4, "{body:?}");
+    for row in body {
+        assert!(row.starts_with("      "), "column 6 or deeper: {row:?}");
+    }
+    ansi_only_bytes(&state);
+}

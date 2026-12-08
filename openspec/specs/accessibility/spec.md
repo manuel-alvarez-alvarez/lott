@@ -44,7 +44,6 @@ Agent text and the text of the user SHALL stay as they are.
 | The vertical line of a border | `\|` |
 | The line `─` of a rule | `-` |
 | The bar `▌` of a selection or of a band | `\|` |
-| The hairline `│` of an opened run | `\|` |
 | The minus `−` of the diff counts | `-` |
 | The focus mark `❯` | `>` |
 | The ellipsis `…` | `...` |

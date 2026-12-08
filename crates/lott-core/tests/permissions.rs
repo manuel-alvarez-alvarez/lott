@@ -1251,7 +1251,7 @@ fn an_interrupt_shows_cancelled_in_the_full_detail_of_the_tool_call() {
         .transcript_frame(80, 100)
         .rows
         .iter()
-        .map(|row| row.plain_text().trim_start_matches('│').trim().to_owned())
+        .map(|row| row.plain_text().trim().to_owned())
         .collect();
     assert!(
         rows.contains(&"Permission: cancelled".to_owned()),
@@ -1283,7 +1283,7 @@ fn a_v2_request_with_a_tool_call_records_the_outcome() {
         .transcript_frame(80, 100)
         .rows
         .iter()
-        .map(|row| row.plain_text().trim_start_matches('│').trim().to_owned())
+        .map(|row| row.plain_text().trim().to_owned())
         .collect();
     assert!(rows.contains(&"Permission: Yes".to_owned()), "{rows:?}");
 }

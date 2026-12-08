@@ -1,15 +1,15 @@
 # Tasks
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
-Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only.
 In the test tables, `(new)` marks a test that does not exist yet. A scenario that the table does not name keeps its present test, which the task updates.
 
 ## 1. Show the user message as a block
 
-- [ ] 1.1 Draw the plane of a user message from column 1 to the column before the last, with its icon, text, attachments and time on it.
-- [ ] 1.2 Draw the half rows, and their empty form in ASCII and with no colour.
-- [ ] 1.3 Draw the sticky prompt, the sending row and the queue rows on the plane, with no half row.
+- [x] 1.1 Draw the plane of a user message from column 1 to the column before the last, with its icon, text, attachments and time on it.
+- [x] 1.2 Draw the half rows, and their empty form in ASCII and with no colour.
+- [x] 1.3 Draw the sticky prompt, the sending row and the queue rows on the plane, with no half row.
 
 Requirements:
 
@@ -43,9 +43,9 @@ Requirements:
 
 ## 2. Show an opened run without the hairline, and archive the change
 
-- [ ] 2.1 Draw a tool row with its kind icon in column 4 and its title from column 6, with no hairline.
-- [ ] 2.2 Draw each body from column 6, with one empty row above it and one below it, under a tool row and under a folded run row.
-- [ ] 2.3 Archive the change and validate the tree.
+- [x] 2.1 Draw a tool row with its kind icon in column 4 and its title from column 6, with no hairline.
+- [x] 2.2 Draw each body from column 6, with one empty row above it and one below it, under a tool row and under a folded run row.
+- [x] 2.3 Archive the change and validate the tree.
 
 Requirements:
 

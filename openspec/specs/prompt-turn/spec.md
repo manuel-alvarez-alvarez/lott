@@ -331,7 +331,7 @@ The queue SHALL have no limit of length.
 
 ### Requirement: Queue rows
 The live area SHALL show the queue of the visible session in its last rows: one queue row for each of the first 3 queued prompts, oldest first.
-A row SHALL be the first line of the prompt text that is not blank, on the user plane from column 4, with the fact `queued`.
+A row SHALL be the first line of the prompt text that is not blank, from column 4, with the fact `queued`.
 The fact of the last queued prompt SHALL be `queued · <key> edit`, with the key of `queue.pull_last`.
 A prompt with no text SHALL show `(no text)`. With more than 3 queued prompts, one more row SHALL show `+<N> more`.
 
@@ -516,7 +516,7 @@ While the status row shows `Interrupting`, `prompt.send_now` on this path SHALL 
 
 ### Requirement: Prompt that waits for the agent
 A prompt that `lott` sent into a busy turn SHALL show as one row of the live area.
-This sending row SHALL be the first line of the prompt on the user plane from column 4, with the fact `sending`. It SHALL be above the queue rows.
+This sending row SHALL be the first line of the prompt from column 4, with the fact `sending`. It SHALL be above the queue rows.
 When the agent takes the prompt, the row SHALL go. The user message SHALL join the timeline at its end, or where `acp-v2` joins it.
 When the agent refuses the prompt, it SHALL go to the front of the queue, with the footer message `The agent did not take the message`.
 
@@ -675,3 +675,37 @@ A draft that is an agent command SHALL follow the rules of this capability with 
 - **WHEN** the agent offers the command `compact`, a turn runs, and the user sends the draft `/compact`
 - **THEN** `lott` sends no `session/prompt`
 - **AND** the live area shows the queue row `/compact`
+
+### Requirement: Plane of the prompt rows of the live area
+The sending row, each queue row and the row `+<N> more` SHALL be on the plane of a user message: the role `user_background` from column 1 to the column before the last.
+These rows SHALL have no half row (reason: the live area has at most 8 rows, and a half row would take one of them).
+At the colour depth `none` these rows SHALL show no plane.
+
+#### Scenario: Queue rows on the plane
+- **WHEN** the screen has 80 columns and the queue has the prompts `a` and `b`
+- **THEN** columns 1 to 78 of the two queue rows have the role `user_background`
+- **AND** the live area shows no `▄` and no `▀`
+
+#### Scenario: Sending row on the plane
+- **WHEN** the screen has 80 columns and the live area shows the sending row `use the other file`
+- **THEN** columns 1 to 78 of the sending row have the role `user_background`
+
+#### Scenario: Queue rows at the smallest screen
+- **WHEN** the terminal has 40 columns and 10 rows, the configuration changes no key, the session is busy, and the queue has the prompt `run the tests`
+- **THEN** the queue row has the user icon in column 1, `run the tests` in columns 4 to 16, and `queued · Alt+Up edit` in columns 19 to 38
+- **AND** columns 1 to 38 of the row have the role `user_background`
+
+#### Scenario: Queue rows at 16 colours
+- **WHEN** `ui.theme` is `terminal`, `ui.colors` is `16`, the background is `light` and the queue has the prompt `a`
+- **THEN** the cells of the queue row have the ANSI colour white as their background
+- **AND** the terminal receives no sequence that starts with `CSI 38 ; 2`, `CSI 48 ; 2`, `CSI 38 ; 5` or `CSI 48 ; 5`
+
+#### Scenario: Queue rows with no colour
+- **WHEN** `ui.colors` is `none` and the queue has the prompt `a`
+- **THEN** the live area shows `a` with the fact `queued`
+- **AND** the terminal receives no SGR parameter from 40 to 49 and none from 100 to 107
+
+#### Scenario: Queue in the screen reader mode
+- **WHEN** a turn runs in the screen reader mode and the user sends `then run it`
+- **THEN** the terminal shows `Queued. 1 in the queue.`
+- **AND** the terminal receives no `▄` and no `▀`

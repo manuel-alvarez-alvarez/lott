@@ -139,52 +139,24 @@ fn text(text: &str) -> ToolContent {
     ToolContent::Content(ContentBlock::Text(text.into()))
 }
 
-/// The rows of the transcript, with no run row and no hairline: the tool row of
-/// an opened run starts with its icon, and its detail starts with two spaces.
+/// The rows of the transcript with no run row and no empty row: the tool row
+/// of an opened run starts with its icon, and its body starts with two spaces.
 fn lines(state: &State, width: u16) -> Vec<String> {
-    let mut last_item = None;
-    let mut out = Vec::new();
-    for (row, line) in state
+    state
         .transcript_frame(width, 200)
         .rows
         .into_iter()
         .zip(raw_lines(state, width))
-    {
-        if row.run {
-            last_item = None;
-            continue;
-        }
-        match line.strip_prefix("│ ").or_else(|| line.strip_prefix("| ")) {
-            Some(rest) if row.item == last_item && row.item.is_some() => {
-                out.push(format!("  {rest}"))
-            }
-            Some(rest) => {
-                last_item = row.item;
-                out.push(rest.to_owned())
-            }
-            None => {
-                last_item = row.item;
-                out.push(line)
-            }
-        }
-    }
-    out
+        .filter(|(row, line)| !row.run && !line.is_empty())
+        .map(|(_, line)| line)
+        .collect()
 }
 
-/// The frame of the transcript with no run row and no hairline: the row of the
+/// The frame of the transcript with no run row and no empty row: the row of the
 /// first tool call comes first, as it does in an opened run.
 fn frame_of(state: &State, width: u16, height: u16) -> lott_core::transcript::TranscriptFrame {
     let mut frame = state.transcript_frame(width, height);
-    frame.rows.retain(|row| !row.run);
-    for row in &mut frame.rows {
-        if row
-            .spans
-            .first()
-            .is_some_and(|span| ["│", "|"].contains(&span.text.as_str()))
-        {
-            row.spans.drain(..2);
-        }
-    }
+    frame.rows.retain(|row| !row.run && !row.spans.is_empty());
     frame
 }
 
@@ -610,8 +582,8 @@ fn a_long_title_in_compact_detail_ends_with_an_ellipsis_before_the_facts() {
     let rows = lines(&state, 40);
     assert!(rows[0].ends_with("… · +2 −1  [✓]"), "{rows:?}");
     assert_eq!(rows.iter().filter(|row| row.ends_with("[✓]")).count(), 1);
-    // The text leaves room for the status icon: 35 columns less 3.
-    assert_eq!(rows[0].chars().count(), 30 + "  [✓]".chars().count());
+    // The row has 37 columns of text, and the status icon takes 3 of them.
+    assert_eq!(rows[0].chars().count(), 32 + "  [✓]".chars().count());
 }
 
 // Scenario: tool-calls > Title > Long title in full detail
@@ -1591,7 +1563,7 @@ fn a_session_content_item_shows_the_subagent_line_in_compact_detail() {
     );
     assert_eq!(
         &raw_lines(&state, 80)[1..],
-        ["uses Task  [●]", "  → Subagent Review the tests"]
+        ["uses Task  [●]", "", "  → Subagent Review the tests"]
     );
 }
 
@@ -1606,7 +1578,7 @@ fn a_child_session_with_no_title_shows_only_subagent() {
             ..titled("t1", "Task", ToolStatus::InProgress)
         },
     );
-    assert_eq!(raw_lines(&state, 80)[1], "  → Subagent");
+    assert_eq!(raw_lines(&state, 80)[2], "  → Subagent");
 }
 
 // Scenario: tool-calls > Locations > Location with a line
@@ -2114,6 +2086,7 @@ fn a_folded_run_shows_the_error_text_in_column_six_with_the_rest_count() {
         raw_lines(&state, 80),
         [
             "used Run  [✗]",
+            "",
             "  e1",
             "  e2",
             "  e3",
@@ -2141,7 +2114,15 @@ fn a_folded_run_shows_the_end_of_the_output_of_a_failed_command() {
     assert_eq!(rows[0], "used Run  [✗]");
     assert_eq!(
         &rows[1..],
-        ["  … +25 lines", "  l26", "  l27", "  l28", "  l29", "  l30"]
+        [
+            "",
+            "  … +25 lines",
+            "  l26",
+            "  l27",
+            "  l28",
+            "  l29",
+            "  l30"
+        ]
     );
 }
 
@@ -2158,7 +2139,7 @@ fn a_short_error_text_shows_under_the_run_row_with_no_count() {
     );
     assert_eq!(
         raw_lines(&state, 80),
-        ["used Run  [✗]", "  Permission denied: rm"]
+        ["used Run  [✗]", "", "  Permission denied: rm"]
     );
 }
 
@@ -2177,7 +2158,10 @@ fn a_folded_run_shows_the_last_lines_of_a_terminal_that_runs() {
     state.update(update(output("term1", &(numbered("l", 20) + "\n"))));
     let rows = raw_lines(&state, 80);
     assert_eq!(rows[0], "uses Run  [●]");
-    assert_eq!(&rows[1..], ["  l16", "  l17", "  l18", "  l19", "  l20"]);
+    assert_eq!(
+        &rows[1..],
+        ["", "  l16", "  l17", "  l18", "  l19", "  l20"]
+    );
 }
 
 // Scenario: tool-calls > Running terminal in compact detail > Command that ends well
@@ -2313,9 +2297,9 @@ fn full_detail_shows_the_run_row_and_each_tool_call_under_it() {
         raw_lines(&state, 80),
         [
             "explored 3 files  [✓]",
-            "│ ≡ Read a  [✓]",
-            "│ ≡ Read b  [✓]",
-            "│ ≡ Read c  [✓]"
+            "≡ Read a  [✓]",
+            "≡ Read b  [✓]",
+            "≡ Read c  [✓]"
         ]
     );
 }
@@ -2759,8 +2743,8 @@ fn enter_on_a_run_in_the_viewer_opens_it_in_place_and_marks_its_rows() {
         raw_lines(&state, 80),
         [
             "explored 2 files  [✓]",
-            "│ ≡ Read src/parser.rs  [✓]",
-            "│ ⌕ Search for parse  [✓]"
+            "≡ Read src/parser.rs  [✓]",
+            "⌕ Search for parse  [✓]"
         ]
     );
     let frame = state.viewer_frame(80, 20).expect("the viewer");
@@ -2774,7 +2758,7 @@ fn enter_on_a_run_in_the_viewer_opens_it_in_place_and_marks_its_rows() {
 
 // Scenario: tool-calls > Opened run > Run opened with Enter
 #[test]
-fn the_hairline_of_an_opened_run_has_the_role_border_and_the_detail_stays_behind_it() {
+fn a_tool_row_of_an_opened_run_has_no_hairline_and_its_body_follows_after_an_empty_row() {
     let mut state = compact();
     send_folded(
         &mut state,
@@ -2786,13 +2770,18 @@ fn the_hairline_of_an_opened_run_has_the_role_border_and_the_detail_stays_behind
     press(&mut state, "f3");
     press(&mut state, "enter");
     let frame = state.transcript_frame(80, 20);
-    // The run row, the tool row and then the rows of the diff: no empty row between.
-    assert!(frame.rows.iter().all(|row| !row.spans.is_empty()));
-    for row in &frame.rows[1..] {
-        let hairline = row.spans.first().expect("the hairline");
-        assert_eq!(hairline.text, "│");
-        assert_eq!(hairline.style.role, SpanRole::Border);
-    }
+    let rows: Vec<String> = frame.rows.iter().map(|row| row.plain_text()).collect();
+    assert!(rows[1].starts_with("✎ Write"), "{rows:?}");
+    assert!(rows[2].is_empty(), "{rows:?}");
+    assert!(
+        rows[3..].iter().all(|row| row.starts_with("  ")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains('│') && !row.contains('|')),
+        "{rows:?}"
+    );
 }
 
 // Scenario: tool-calls > Group in the viewer > Open a group

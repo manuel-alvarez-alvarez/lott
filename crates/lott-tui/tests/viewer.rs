@@ -673,8 +673,8 @@ fn the_viewer_draws_the_group_row_with_the_mark_and_then_the_rows_of_the_reads()
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
         "▌▾  explored 2 files                  ✓ "
-        "▌   │ ≡ Read a                        ✓ "
-        "▌   │ ≡ Read b                        ✓ "
+        "▌   ≡ Read a                          ✓ "
+        "▌   ≡ Read b                          ✓ "
         "                                        "
         "                                        "
         "                                        "
@@ -814,4 +814,197 @@ fn an_open_thought_that_cannot_fold_has_no_toggle_hint() {
     press(&mut state, "f3");
     let row = status(&state, 80, 20);
     assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
+}
+
+/// A run of four tool calls with two bodies, at the times of the sketch of the
+/// change `refine-transcript-look`.
+fn sketch_run(state: &mut State) {
+    use std::time::{Duration, Instant};
+    let base = Instant::now();
+    let at = |ms: u64| base + Duration::from_millis(ms);
+    let call = |id: &str, title: &str, kind, status, content: Field<Vec<ToolContent>>| {
+        update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from(id),
+            title: Field::Value(title.into()),
+            kind: Field::Value(kind),
+            status: Field::Value(status),
+            content,
+            ..ToolCallUpdate::default()
+        })))
+    };
+    let start = ToolStatus::InProgress;
+    let done = ToolStatus::Completed;
+    let none = || Field::Keep;
+    state.update_at(
+        call("1", "Read src/lib.rs", ToolKind::Read, start, none()),
+        at(0),
+    );
+    state.update_at(
+        call("1", "Read src/lib.rs", ToolKind::Read, done, none()),
+        at(100),
+    );
+    state.update_at(
+        call("2", "Read src/main.rs", ToolKind::Read, start, none()),
+        at(100),
+    );
+    state.update_at(
+        call("2", "Read src/main.rs", ToolKind::Read, done, none()),
+        at(200),
+    );
+    let edit = Field::Value(vec![ToolContent::Diff(lott_core::model::Diff {
+        path: "/work/src/main.rs".into(),
+        old_text: Some("let a = 1;\nlet b = 2;".into()),
+        new_text: "let a = 1;\nlet b = 3;".into(),
+    })]);
+    state.update_at(
+        call("3", "Edit src/main.rs", ToolKind::Edit, start, edit),
+        at(200),
+    );
+    state.update_at(
+        call("3", "Edit src/main.rs", ToolKind::Edit, done, none()),
+        at(2100),
+    );
+    state.update_at(
+        call(
+            "4",
+            "Run cargo test",
+            ToolKind::Execute,
+            start,
+            Field::Value(vec![ToolContent::Terminal("term1".into())]),
+        ),
+        at(2100),
+    );
+    state.update_at(
+        update(SessionUpdate::Terminal(lott_core::model::TerminalUpdate {
+            id: "term1".into(),
+            command: Field::Value("cargo test".into()),
+            output: Field::Value(b"test parser::column ... FAILED\n".to_vec()),
+            exit: Field::Value(lott_core::model::TerminalExit {
+                code: Some(1),
+                signal: None,
+            }),
+            ..lott_core::model::TerminalUpdate::default()
+        })),
+        at(2100),
+    );
+    state.update_at(
+        call(
+            "4",
+            "Run cargo test",
+            ToolKind::Execute,
+            ToolStatus::Failed,
+            none(),
+        ),
+        at(6100),
+    );
+}
+
+// Scenario: tool-calls > Body of a tool call > Opened run with two bodies
+#[test]
+fn the_opened_run_matches_the_sketch() {
+    let mut state = state_with(52, 24, |s| {
+        s.ui.icons = lott_core::settings::Icons::Unicode;
+        s.transcript.detail = Detail::Full;
+    });
+    sketch_run(&mut state);
+    press(&mut state, "f3");
+    let rows = screen(&state, 52, 24);
+    assert_eq!(
+        rows[..15],
+        [
+            " ▾  4 tool calls +1 −1                       ✗ 6.1s",
+            "    ≡ Read src/lib.rs                             ✓",
+            "    ≡ Read src/main.rs                            ✓",
+            "    ✎ Edit src/main.rs · +1 −1               ✓ 1.9s",
+            "",
+            "      src/main.rs",
+            "      1 1   let a = 1;",
+            "      2   - let b = 2;",
+            "        2 + let b = 3;",
+            "",
+            "▌   ▷ Run cargo test · exit 1                ✗ 4.0s",
+            "▌",
+            "▌     $ cargo test",
+            "▌     test parser::column ... FAILED",
+            "▌     exit 1",
+        ]
+    );
+}
+
+// Scenario: tool-calls > Body of a tool call > Tool rows that touch
+#[test]
+fn the_tool_rows_without_a_body_touch() {
+    let mut state = state_with(52, 12, |s| {
+        s.ui.icons = lott_core::settings::Icons::Unicode;
+        s.transcript.detail = Detail::Full;
+    });
+    for id in ["a", "b", "c"] {
+        tool(
+            &mut state,
+            id,
+            &format!("Read {id}"),
+            ToolKind::Read,
+            ToolStatus::Completed,
+        );
+    }
+    press(&mut state, "f3");
+    let rows = screen(&state, 52, 12);
+    assert_eq!(
+        rows[..4],
+        [
+            " ▾  explored 3 files                              ✓",
+            "    ≡ Read a                                      ✓",
+            "    ≡ Read b                                      ✓",
+            "▌   ≡ Read c                                      ✓",
+        ]
+    );
+}
+
+// Scenario: tool-calls > Opened run > Opened run at the smallest screen
+#[test]
+fn the_opened_run_fits_the_smallest_screen() {
+    use std::time::{Duration, Instant};
+    let mut state = state_with(40, 10, |s| {
+        s.ui.icons = lott_core::settings::Icons::Unicode;
+        s.transcript.detail = Detail::Full;
+    });
+    let base = Instant::now();
+    for (status, at) in [(ToolStatus::InProgress, 0), (ToolStatus::Completed, 1200)] {
+        state.update_at(
+            update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from("a"),
+                title: Field::Value("Read src/lib.rs".into()),
+                kind: Field::Value(ToolKind::Read),
+                status: Field::Value(status),
+                ..ToolCallUpdate::default()
+            }))),
+            base + Duration::from_millis(at),
+        );
+    }
+    press(&mut state, "f3");
+    let row: Vec<char> = screen(&state, 40, 10)[1].chars().collect();
+    assert_eq!(row[4], '≡');
+    assert_eq!(row[6..21].iter().collect::<String>(), "Read src/lib.rs");
+    assert_eq!(row[33..39].iter().collect::<String>(), "✓ 1.2s");
+    assert_eq!(row.get(39), None, "column 39 is empty");
+}
+
+// Scenario: tool-calls > Opened run > Run opened with Enter
+#[test]
+fn the_bar_marks_each_row_of_a_selected_run_with_bodies() {
+    let mut state = state_with(52, 24, |s| {
+        s.ui.icons = lott_core::settings::Icons::Unicode;
+        s.transcript.detail = Detail::Full;
+    });
+    sketch_run(&mut state);
+    press(&mut state, "f3");
+    press(&mut state, "home");
+    let rows = screen(&state, 52, 24);
+    let last = rows
+        .iter()
+        .position(|row| row.contains("exit 1"))
+        .expect("the last body row");
+    for row in &rows[..=last] {
+        assert!(row.starts_with('▌'), "{row:?}");
+    }
 }
