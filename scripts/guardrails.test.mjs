@@ -247,7 +247,7 @@ describe("commits", () => {
 });
 
 describe("check-once", () => {
-  // A clean branch whose tree passed `just check` before.
+  // A branch whose tree passed `just check` before. The worktree ignores each file.
   function checked(message) {
     const root = fixture();
     succeed(root, "git", "init", "--quiet", "--initial-branch=main");
@@ -265,6 +265,14 @@ describe("check-once", () => {
     const { status, output } = run(root, "just", "check-once");
     assert.equal(status, 0, output);
     assert.match(output, /Only the commit check runs/);
+  });
+
+  test("runs each check on a changed tree", () => {
+    const root = checked("feat: add a thing");
+    writeFileSync(join(root, ".gitignore"), "*\n!new.txt\n");
+    writeFileSync(join(root, "new.txt"), "a change\n");
+    const { output } = run(root, "just", "check-once");
+    assert.doesNotMatch(output, /Only the commit check runs/);
   });
 
   test("still fails on a bad commit message", () => {

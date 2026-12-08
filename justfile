@@ -6,7 +6,7 @@ guard := "scripts/guard.sh"
 # Run each local check. `docs/guardrails.md` describes them.
 check: fmt-check lint test spec layers deps links commits
 
-# Run `just check` once for each tree. A clean tree that passed before runs the commit check only.
+# Run `just check` once for each tree. A tree that passed before runs the commit check only.
 check-once:
     @scripts/check-once.sh
 

@@ -39,11 +39,12 @@ The dependency check downloads the advisory database, so it needs a network conn
 
 ## Check once for each tree
 
-`just check-once` runs `just check` and then records the tree of `HEAD` in `.git/lott-checked/`.
-Each worktree of the repository shares that directory.
-A clean tree that has a record runs only the commit check, because a squash changes the messages and keeps the tree.
-A worktree with changes runs each check and records nothing.
-A review or a merge runs `just check-once`. See [AGENTS.md](../AGENTS.md#test-loop).
+`just check-once` runs `just check` and then records the tree in `.git/lott-checked/`.
+The tree is the tree of the files in the worktree, with each change, as the next commit would hold it.
+So a check before a commit counts for that commit. Each worktree of the repository shares the records.
+A tree that has a record runs only the commit check, because a squash changes the messages and keeps the tree.
+A rebase onto a new base changes the tree, so each check runs again.
+See [AGENTS.md](../AGENTS.md#test-loop).
 
 ## Tests
 

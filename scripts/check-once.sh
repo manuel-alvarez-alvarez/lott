@@ -1,17 +1,18 @@
 #!/bin/sh
 # Run `just check` once for each tree.
 #
-# A clean tree that passed `just check` before, in any worktree of this
-# repository, runs only the commit check: the messages can change while the
-# tree stays the same, as a squash does. `docs/guardrails.md` describes it.
+# The tree is the tree of the files in the worktree, with each change, as the
+# next commit would hold it. A tree that passed `just check` before, in any
+# worktree of this repository, runs only the commit check: the messages can
+# change while the tree stays the same, as a squash does.
+# `docs/guardrails.md` describes it.
 set -eu
 
-if [ -n "$(git status --porcelain)" ]; then
-    echo "The worktree has changes, so each check runs."
-    exec just check
-fi
-
-tree=$(git rev-parse 'HEAD^{tree}')
+index=$(mktemp)
+trap 'rm -f "$index"' EXIT
+cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || :
+GIT_INDEX_FILE=$index git add --all
+tree=$(GIT_INDEX_FILE=$index git write-tree)
 marks="$(git rev-parse --path-format=absolute --git-common-dir)/lott-checked"
 
 if [ -e "$marks/$tree" ]; then

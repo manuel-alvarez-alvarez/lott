@@ -8,8 +8,8 @@
 On 2026-12-08 the user accepted these changes, which make each task spend less time on tests:
 
 1. An agent runs only the tests of the crate and module that it changes while it develops.
-   It runs `just check` once, before it commits.
-2. A review or a merge runs `just check-once`. A clean tree that passed `just check` before runs only the commit check.
+   It runs `just check-once` once, before it commits.
+2. A review or a merge also runs `just check-once`. A tree that passed `just check` before runs only the commit check.
 3. `just test` runs the tests with [cargo-nextest](https://nexte.st), which runs each test in its own process, in parallel.
 4. A test waits for an event, never for a fixed time.
 5. Each crate builds its integration tests as one binary, or as two when some tests need their own `main`.

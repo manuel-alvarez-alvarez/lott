@@ -35,7 +35,7 @@ In `tests/agent/`, the protocol version follows: `sessions::v1::a_failed_first_s
 | One module | `cargo nextest run -p <crate> <module>::` |
 | One test | `cargo nextest run -p <crate> <module>::<test>` |
 | The tests of one crate | `cargo nextest run -p <crate>` |
-| Each check, once before a commit | `just check` |
+| Each check, once before a commit | `just check-once` |
 
 ## Shared build cache
 

@@ -30,9 +30,9 @@ Follow [docs/spec-workflow.md](docs/spec-workflow.md).
 1. Run `mise install` to get the tools that `mise.toml` names.
 2. While you develop, run only the tests of the crate and the module that you change:
    `cargo nextest run -p <crate> <module>::`. [Testing](docs/testing.md) tells how.
-3. Run `just check` once, before you commit. Repair each failure.
-4. A review or a merge runs `just check-once`. It skips the checks of a tree that passed before.
-5. Push only after `just check` passes.
+3. Run `just check-once` once, before you commit. Repair each failure.
+4. A review or a merge also runs `just check-once`. It skips the checks of a tree that passed before.
+5. Push only after `just check` passes for the tree that you push.
 
 ### Tests wait for events
 
