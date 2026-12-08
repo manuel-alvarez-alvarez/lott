@@ -295,6 +295,25 @@ fn each_key_of_the_viewer_key_table_has_its_effect() {
     assert_eq!(commands(&mut state), [ModelCommand::Interrupt("c1".into())]);
     press(&mut state, &["o"]);
     assert!(state.child_view_open());
+    // view.open_media.
+    let mut state = base();
+    state.update(update_of(
+        "s1",
+        SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block: ContentBlock::Image {
+                mime_type: "image/png".into(),
+                size: 1,
+                data: Some(vec![1u8].into()),
+            },
+        },
+    ));
+    press(&mut state, &["f3", "shift+o"]);
+    assert_eq!(
+        state.take_media_request().map(|request| request.extension),
+        Some("png")
+    );
     // view.next_section.
     let mut state = base();
     press(&mut state, &["f12"]);

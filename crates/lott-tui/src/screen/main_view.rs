@@ -546,17 +546,16 @@ pub(super) fn live_lines(
                 if !planed {
                     return line;
                 }
-                // The plane covers column 1 to the column before the last.
-                let edge = usize::from(width).saturating_sub(1);
+                // The plane covers column 0 to the last column.
                 let plane = pal.fill(Role::UserBackground);
-                paint_columns(line, 1, edge, plane)
+                paint_columns(line, 0, usize::from(width), plane)
             }
         })
         .collect()
 }
 
 /// `line` with the background of `plane` on the columns `from` to `to`
-/// (the end is not included).
+/// (the end is not included). The plane goes on after the text up to `to`.
 fn paint_columns(line: Line<'static>, from: usize, to: usize, plane: Style) -> Line<'static> {
     let mut column = 0;
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -577,6 +576,12 @@ fn paint_columns(line: Line<'static>, from: usize, to: usize, plane: Style) -> L
                 _ => spans.push(Span::styled(character.to_string(), style)),
             }
         }
+    }
+    // The plane goes on past the end of the text.
+    if column < to
+        && let Some(bg) = plane.bg
+    {
+        spans.push(Span::styled(" ".repeat(to - column), Style::new().bg(bg)));
     }
     Line::from(spans)
 }

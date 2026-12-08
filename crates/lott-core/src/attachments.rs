@@ -679,6 +679,8 @@ pub fn build_prompt_content(draft: &Draft, resolutions: &[MentionResolution]) ->
                             flush_text(&mut blocks, &mut current_text);
                             blocks.push(ContentBlock::ResourceLink {
                                 name: name.clone(),
+                                title: None,
+                                description: None,
                                 uri: uri.clone(),
                                 size: *size,
                                 mime_type: mime_type.clone(),
@@ -688,6 +690,8 @@ pub fn build_prompt_content(draft: &Draft, resolutions: &[MentionResolution]) ->
                             flush_text(&mut blocks, &mut current_text);
                             blocks.push(ContentBlock::ResourceLink {
                                 name: name.clone(),
+                                title: None,
+                                description: None,
                                 uri: uri.clone(),
                                 size: None,
                                 mime_type: None,

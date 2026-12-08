@@ -315,6 +315,9 @@ pub enum AgentEvent {
     LogoutFailed(String),
     /// A request of `lott` failed. The text is for the user.
     Error(String),
+    /// A request of `lott` for a session failed. The text is for the user. The
+    /// timeline of a live session also gets an error note with it.
+    SessionError { session: SessionId, text: String },
     /// A short message for the user, such as a result of an action.
     Message(String),
     /// The stored sessions that the agent listed, and the cursor of the next page.

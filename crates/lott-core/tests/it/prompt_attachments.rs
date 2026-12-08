@@ -606,6 +606,8 @@ fn file_name_with_space_percent_encodes_uri_and_keeps_raw_chip_and_name() {
         take_prompt_blocks(&mut state),
         vec![ContentBlock::ResourceLink {
             name: "my notes.md".into(),
+            title: None,
+            description: None,
             uri,
             size: Some(42),
             mime_type: Some("text/markdown".into()),
@@ -692,12 +694,16 @@ fn whitespace_only_text_between_two_chips_is_omitted() {
         vec![
             ContentBlock::ResourceLink {
                 name: "a.rs".into(),
+                title: None,
+                description: None,
                 uri: "file:///work/app/a.rs".into(),
                 size: Some(10),
                 mime_type: None,
             },
             ContentBlock::ResourceLink {
                 name: "b.rs".into(),
+                title: None,
+                description: None,
                 uri: "file:///work/app/b.rs".into(),
                 size: Some(20),
                 mime_type: None,

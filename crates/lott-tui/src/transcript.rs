@@ -129,7 +129,13 @@ fn draw_row(
         let across = row.bg == RowBg::User;
         let from = rect.x.saturating_add(plane.0);
         let limit = rect.x.saturating_add(rect.width.saturating_sub(1));
-        let mut to = rect.x.saturating_add(plane.1).min(limit);
+        // The plane of a user message goes to the last column.
+        let edge = if across {
+            rect.x.saturating_add(rect.width)
+        } else {
+            limit
+        };
+        let mut to = rect.x.saturating_add(plane.1).min(edge);
         // The plane never reaches the gap before the fact, nor the fact.
         if fact_width > 0 && !across {
             let fact_at = limit.saturating_sub(u16::try_from(fact_width).unwrap_or(0));
@@ -193,13 +199,13 @@ fn draw_row(
 }
 
 /// The columns of the plane of a row, from the start of the row: a user
-/// message covers column 1 to the column before the last. A thought covers
+/// message covers column 0 to the last column. A thought covers
 /// the text and one cell before and after it. A code block and a diff cover
 /// the text column, and from column 6 for a row of a body.
 fn plane(bg: RowBg, body: bool, text_cells: usize, text_width: usize) -> (u16, u16) {
     let column = usize::from(TEXT_COLUMN);
     let (from, to) = match bg {
-        RowBg::User => (1, usize::MAX),
+        RowBg::User => (0, usize::MAX),
         RowBg::Thought => (column - 1, column + text_cells + 1),
         // A body starts 2 columns deeper than its tool row.
         _ if body => (column + 2, column + text_width),
@@ -211,11 +217,11 @@ fn plane(bg: RowBg, body: bool, text_cells: usize, text_width: usize) -> (u16, u
     )
 }
 
-/// Draw a half row of a user message: `▄` or `▀` from column 1 to the column
-/// before the last, in the colour of the plane. With no colour or in ASCII it
+/// Draw a half row of a user message: `▄` or `▀` from column 0 to the last
+/// column, in the colour of the plane. With no colour or in ASCII it
 /// is an empty row.
 fn draw_half_row(state: &State, frame: &mut Frame, half: HalfRow, rect: Rect, theme: &Palette) {
-    if state.settings().ui.ascii || !theme.colours() || rect.width < 3 {
+    if state.settings().ui.ascii || !theme.colours() || rect.width == 0 {
         return;
     }
     let Some(colour) = theme.fill(Role::UserBackground).bg else {
@@ -225,12 +231,9 @@ fn draw_half_row(state: &State, frame: &mut Frame, half: HalfRow, rect: Rect, th
         HalfRow::Lower => "\u{2584}",
         HalfRow::Upper => "\u{2580}",
     };
-    let count = usize::from(rect.width) - 2;
+    let count = usize::from(rect.width);
     frame.render_widget(
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(glyph.repeat(count), Style::new().fg(colour)),
-        ]),
+        Line::from(Span::styled(glyph.repeat(count), Style::new().fg(colour))),
         rect,
     );
 }
@@ -378,7 +381,47 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         area.width.saturating_sub(1),
         frame,
     );
-    if let Some(list) = list {
+    if let Some(list) = list.as_ref().filter(|list| list.sheet.is_some()) {
+        // A sheet: a title rule, and a row for each item with the bar of the
+        // selection in column 0, the icon in column 1 and the text from column 4.
+        let (title, fact) = list.sheet.clone().unwrap_or_default();
+        let height = u16::try_from(list.rows.len() + 1)
+            .unwrap_or(u16::MAX)
+            .min(body);
+        let top = area.y + body - height;
+        let rect = Rect::new(area.x, top, area.width, height);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            crate::screen::title_rule(state, &title, Some(&fact), area.width),
+            Rect::new(rect.x, rect.y, rect.width, 1),
+        );
+        for (idx, text) in list.rows.iter().enumerate() {
+            let Ok(rel_y) = u16::try_from(idx + 1) else {
+                break;
+            };
+            if rel_y >= height {
+                break;
+            }
+            let selected = idx == list.selected;
+            let row = Rect::new(area.x, rect.y + rel_y, area.width, 1);
+            let line = gutter_line(
+                state,
+                GutterRow {
+                    bar: selected.then(|| Span::styled(mark, theme.text(Role::Accent))),
+                    icon: list.icons.get(idx).map(|icon| Span::raw(icon.clone())),
+                    text: vec![Span::raw(text.clone())],
+                    fill: if selected {
+                        theme.selected()
+                    } else {
+                        Style::new()
+                    },
+                    ..GutterRow::default()
+                },
+                area.width,
+            );
+            frame.render_widget(line, row);
+        }
+    } else if let Some(list) = list {
         let height = u16::try_from(list.rows.len() + 2)
             .unwrap_or(u16::MAX)
             .min(body);

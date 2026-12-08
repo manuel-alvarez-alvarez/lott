@@ -170,8 +170,8 @@ fn ends_with(state: &State, columns: u16, text: &str) {
 
 fn tokens(input: u64, output: u64) -> SessionUpdate {
     SessionUpdate::TurnUsage(TokenUse {
-        input,
-        output,
+        input: Some(input),
+        output: Some(output),
         total: input + output,
         thought: None,
         cached_read: None,
@@ -1019,7 +1019,7 @@ fn an_empty_configuration_on_a_truecolor_terminal_has_the_defaults_of_the_look()
     assert_eq!(state.settings().ui.icons, lott_core::settings::Icons::Auto);
     assert_eq!(
         state.settings().transcript.thoughts,
-        lott_core::settings::Thoughts::Shown
+        lott_core::settings::Thoughts::Folded
     );
     let row = footer(&state, 100);
     assert!(!row.contains("Fake Agent"), "{row:?}");

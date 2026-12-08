@@ -167,6 +167,7 @@ fn the_export_text_has_the_heading_and_the_content_of_each_row_of_the_table() {
         ContentBlock::Audio {
             mime_type: "audio/wav".into(),
             size: 2048,
+            data: None,
         },
     );
     text(&mut state, MessageKind::Thought, "k1", "pondering\nmore");
@@ -239,7 +240,7 @@ fn the_export_text_has_the_heading_and_the_content_of_each_row_of_the_table() {
 
     let expected = [
         "## You\n\nfix it\n[Image #1]",
-        "## Agent\n\n**Done**\n[Audio: audio/wav, 2.0 KiB]",
+        "## Agent\n\n**Done**\n♪ Audio · audio/wav · 2.0 KiB",
         "## Thought\n\npondering\nmore",
         "## Tool: Edit main\n\nStatus: completed\nchanged it\n```diff\n--- a/main.rs\n+++ b/main.rs\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n```\n$ cargo test\n```\nok\n```",
         "## Compaction\n\nContext compacted\nthe summary",

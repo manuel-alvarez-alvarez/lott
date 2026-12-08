@@ -457,6 +457,17 @@ fn the_first_prompt_is_lost_when_the_stored_session_does_not_open(version: Versi
     assert!(run.sent("session/prompt").is_empty());
 }
 
+// Scenario: transcript > Note of a request error > Error that already has a note
+fn an_open_error_at_the_start_has_one_note(version: Version) {
+    let mut run = Loop::connect(version, can(true, &[]), |state| {
+        state.set_start_session(StartSession::Resume(Some("s9".into())), None);
+    });
+    run.answer_error(run.open(), -32603, "boom");
+    run.ready("s1");
+
+    assert_eq!(run.texts("s1"), ["Error -32603: boom"]);
+}
+
 // Scenario: command-line > First prompt option > Session does not open
 fn no_prompt_goes_out_when_initialize_answers_with_an_error(version: Version) {
     let mut state = State::default();
@@ -789,6 +800,7 @@ in_both_versions!(
     the_first_prompt_goes_to_the_first_new_session_only,
     the_first_prompt_waits_for_the_stored_session_to_open,
     the_first_prompt_is_lost_when_the_stored_session_does_not_open,
+    an_open_error_at_the_start_has_one_note,
     no_prompt_goes_out_when_initialize_answers_with_an_error,
     a_page_that_crosses_one_thousand_sessions_is_cut_at_one_thousand,
     a_session_with_a_prompt_has_a_resume_line,

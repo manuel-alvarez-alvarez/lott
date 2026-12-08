@@ -37,6 +37,22 @@ pub(crate) struct CodeList {
     pub selected: usize,
 }
 
+/// One image or audio block of the item of the cursor, in the list `Media`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MediaChoice {
+    pub audio: bool,
+    pub mime_type: String,
+    pub size: u64,
+    pub data: Option<Arc<[u8]>>,
+}
+
+/// The list of the media blocks of an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MediaList {
+    pub choices: Vec<MediaChoice>,
+    pub selected: usize,
+}
+
 type FoundKey = (String, usize, u64, Thoughts, String);
 
 /// The state of the viewer that is not in the transcript view of a session.
@@ -48,6 +64,7 @@ pub struct ViewerState {
     pub(crate) input: Option<String>,
     pub(crate) search: Option<Search>,
     pub(crate) list: Option<CodeList>,
+    pub(crate) media: Option<MediaList>,
     cache: Mutex<LayoutCache>,
     found: Mutex<Option<(FoundKey, Arc<Vec<Match>>)>>,
 }
@@ -314,7 +331,11 @@ pub struct ViewerRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerList {
     pub rows: Vec<String>,
+    /// The icon of each row, for column 1. Empty: the rows have no icon.
+    pub icons: Vec<String>,
     pub selected: usize,
+    /// The list is a sheet with a title rule: its title and its fact.
+    pub sheet: Option<(String, String)>,
 }
 
 /// The frame of the viewer: its rows, its status row and its list.
@@ -385,20 +406,37 @@ pub(crate) fn frame(
             settings.ui.ascii,
         ),
         input: viewer.input.clone(),
-        list: viewer.list.as_ref().map(|list| ViewerList {
-            rows: list
-                .blocks
-                .iter()
-                .map(|block| {
-                    format!(
-                        "{}  {}",
-                        block.label,
-                        block.code.lines().next().unwrap_or_default()
-                    )
+        list: viewer
+            .list
+            .as_ref()
+            .map(|list| ViewerList {
+                rows: list
+                    .blocks
+                    .iter()
+                    .map(|block| {
+                        format!(
+                            "{}  {}",
+                            block.label,
+                            block.code.lines().next().unwrap_or_default()
+                        )
+                    })
+                    .collect(),
+                icons: Vec::new(),
+                selected: list.selected,
+                sheet: None,
+            })
+            .or_else(|| {
+                viewer.media.as_ref().map(|media| ViewerList {
+                    rows: media.choices.iter().map(media_label).collect(),
+                    icons: media
+                        .choices
+                        .iter()
+                        .map(|choice| media_icon(choice).glyph(face.icons).to_owned())
+                        .collect(),
+                    selected: media.selected,
+                    sheet: Some(("Media".to_owned(), media.choices.len().to_string())),
                 })
-                .collect(),
-            selected: list.selected,
-        }),
+            }),
         ..ViewerFrame::default()
     };
     let view = &session.transcript;
@@ -836,4 +874,23 @@ fn row_highlights(
                 .collect(),
         })
         .collect()
+}
+
+/// The icon of a media block.
+fn media_icon(choice: &MediaChoice) -> crate::icons::Icon {
+    if choice.audio {
+        crate::icons::Icon::Audio
+    } else {
+        crate::icons::Icon::Image
+    }
+}
+
+/// The text of a media block in the sheet: the word, the type and the size.
+fn media_label(choice: &MediaChoice) -> String {
+    let word = if choice.audio { "Audio" } else { "Image" };
+    format!(
+        "{word} · {} · {}",
+        crate::safety::clean_single_line(&choice.mime_type, crate::safety::TextPlace::Plain),
+        super::blocks::format_binary_size(choice.size)
+    )
 }

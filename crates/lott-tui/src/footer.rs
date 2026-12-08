@@ -365,12 +365,12 @@ fn items(state: &State, options: DisplayOptions) -> Vec<Item> {
                 "sessions" => sessions(state),
                 "tokens" => session
                     .and_then(|session| session.last_usage.as_ref())
-                    .map(|usage| {
-                        format!(
+                    .and_then(|usage| {
+                        Some(format!(
                             "{} in / {} out",
-                            token_count(usage.input),
-                            token_count(usage.output)
-                        )
+                            token_count(usage.input?),
+                            token_count(usage.output?)
+                        ))
                     }),
                 "cwd" => session
                     .and_then(|session| session.cwd.as_ref())

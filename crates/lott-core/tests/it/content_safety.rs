@@ -862,6 +862,8 @@ fn resource_link_to_a_local_file_does_not_open_it() {
         id: Some("m1".into()),
         block: ContentBlock::ResourceLink {
             name: "secret".into(),
+            title: None,
+            description: None,
             uri: uri.clone(),
             size: None,
             mime_type: None,

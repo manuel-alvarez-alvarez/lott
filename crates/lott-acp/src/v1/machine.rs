@@ -774,7 +774,7 @@ impl Machine {
                         if let Some(known) = self.sessions.get_mut(&session) {
                             known.closing = false;
                         }
-                        self.failed_or_login(&error, command, retry);
+                        self.failed_or_login(Some(&session), &error, command, retry);
                     }
                 }
                 true
@@ -795,7 +795,7 @@ impl Machine {
                     Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND) => {
                         self.event(AgentEvent::SessionDeleted(session));
                     }
-                    Err(error) => self.failed_or_login(&error, command, retry),
+                    Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
                 }
                 true
             }
@@ -809,7 +809,7 @@ impl Machine {
                         };
                         self.event(AgentEvent::TitleSet { session, title });
                     }
-                    Err(error) => self.failed_or_login(&error, command, retry),
+                    Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
                 }
                 true
             }
@@ -819,8 +819,14 @@ impl Machine {
     }
 
     /// Show the error of a request, and report a login need on `-32000`.
-    fn failed_or_login(&mut self, error: &TurnError, command: Option<ModelCommand>, retry: bool) {
-        self.failed(error);
+    fn failed_or_login(
+        &mut self,
+        session: Option<&SessionId>,
+        error: &TurnError,
+        command: Option<ModelCommand>,
+        retry: bool,
+    ) {
+        self.failed(session, error);
         self.login_need(error, command, retry);
     }
 
@@ -852,9 +858,15 @@ impl Machine {
     }
 
     /// Show the error of a request.
-    fn failed(&mut self, error: &TurnError) {
+    fn failed(&mut self, session: Option<&SessionId>, error: &TurnError) {
         let text = write::error_text(error.code, &error.message);
-        self.event(AgentEvent::Error(text));
+        self.event(match session {
+            Some(session) => AgentEvent::SessionError {
+                session: session.clone(),
+                text,
+            },
+            None => AgentEvent::Error(text),
+        });
     }
 
     fn handshake(&mut self, outcome: Result<&Value, TurnError>) {
@@ -2461,13 +2473,17 @@ pub(crate) fn stored_session(value: &Value) -> Option<StoredSession> {
     })
 }
 
-/// The token use of a turn. It needs the three counts.
+/// The token use of a turn. It needs the input count or the output count.
 pub(crate) fn token_use(usage: &Object) -> Option<TokenUse> {
     let count = |key| usage.get(key).and_then(Value::as_u64);
+    let (input, output) = (count("inputTokens"), count("outputTokens"));
+    if input.is_none() && output.is_none() {
+        return None;
+    }
     Some(TokenUse {
-        input: count("inputTokens")?,
-        output: count("outputTokens")?,
-        total: count("totalTokens")?,
+        input,
+        output,
+        total: count("totalTokens").unwrap_or(input.unwrap_or(0) + output.unwrap_or(0)),
         thought: count("thoughtTokens"),
         cached_read: count("cachedReadTokens"),
         cached_write: count("cachedWriteTokens"),

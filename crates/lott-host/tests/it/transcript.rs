@@ -177,3 +177,59 @@ fn the_viewer_editor_gets_a_private_markdown_file_that_is_gone_after_the_editor(
     assert!(!Path::new(&fs::read_to_string(&name).unwrap()).exists());
     assert_eq!(state.export_text(), before, "the timeline is the same");
 }
+
+// ---- The system viewer of a media item ----
+
+/// A program named like the opener that writes its argument to `args`.
+fn fake_opener(bin: &Path, args: &Path) {
+    fs::create_dir_all(bin).unwrap();
+    let program = bin.join(lott_host::opener_name());
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", args.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Scenario: transcript > Open a media item > Open an image
+#[test]
+fn an_image_goes_to_a_file_in_the_media_directory_and_the_opener_gets_its_path() {
+    let root = TempDir::new().unwrap();
+    let args = root.path().join("args");
+    fake_opener(&root.path().join("bin"), &args);
+    let env: Environment = [
+        ("PATH", root.path().join("bin").into_os_string()),
+        ("XDG_CACHE_HOME", root.path().join("c").into_os_string()),
+        ("HOME", root.path().join("home").into_os_string()),
+    ]
+    .into_iter()
+    .collect();
+
+    let outcome = lott_host::open_media(&env, b"\x89PNG", "png");
+
+    assert_eq!(outcome, lott_core::OpenOutcome::Started);
+    let opened = PathBuf::from(fs::read_to_string(&args).unwrap());
+    assert_eq!(opened.parent().unwrap(), root.path().join("c/lott/media"));
+    assert_eq!(opened.extension().unwrap(), "png");
+    assert_eq!(fs::read(&opened).unwrap(), b"\x89PNG");
+    let mode = fs::metadata(&opened).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+// Scenario: transcript > Open a media item > Opener that fails
+#[test]
+fn a_missing_opener_fails() {
+    let root = TempDir::new().unwrap();
+    let env: Environment = [
+        ("PATH", root.path().join("empty").into_os_string()),
+        ("XDG_CACHE_HOME", root.path().join("c").into_os_string()),
+    ]
+    .into_iter()
+    .collect();
+
+    assert_eq!(
+        lott_host::open_media(&env, b"x", "png"),
+        lott_core::OpenOutcome::Failed
+    );
+}

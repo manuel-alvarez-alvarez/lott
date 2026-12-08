@@ -480,6 +480,41 @@ fn selecting_a_model_sends_set_config_option(version: Version) {
     );
 }
 
+// Scenario: transcript > Note of a request error > Error of a config option
+fn a_refused_option_writes_the_error_note_and_the_footer_message(version: Version) {
+    let mut run = Loop::new(
+        version,
+        json!({
+            "sessionId": "s1",
+            "configOptions": [model_option("haiku")],
+        }),
+    );
+    run.key("alt+m");
+    run.key("up");
+    run.key("enter");
+    let id = run.id_of("session/set_config_option");
+
+    run.respond_error(id, -32602, "unknown value");
+
+    assert_eq!(
+        run.state.footer_message(),
+        Some("Error -32602: unknown value")
+    );
+    let notes: Vec<String> = run
+        .state
+        .visible()
+        .unwrap()
+        .timeline
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            lott_core::model::Item::Note(note) => Some(note.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, ["Error -32602: unknown value"]);
+}
+
 // Scenario: session-config > Set request > Set a legacy mode
 // Only v1: v2 does not send `session/set_mode` (acp-v2, Methods that version 2
 // does not have).
@@ -721,6 +756,7 @@ in_both_versions!(
     model_set_response_replaces_thought_level_values,
     grouped_values_keep_group_and_value_order,
     selecting_a_model_sends_set_config_option,
+    a_refused_option_writes_the_error_note_and_the_footer_message,
     refused_set_request_keeps_value_and_shows_error_in_footer,
     shift_tab_on_boolean_mode_option_sends_boolean_set_config_option,
     space_on_boolean_row_in_config_list_toggles_and_keeps_list_open,

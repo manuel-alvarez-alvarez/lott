@@ -904,6 +904,7 @@ mod operations {
     }
 
     // Scenario: sessions > Close a session > Agent no longer has the session
+    // Scenario: transcript > Note of a request error > Error with no footer message
     fn a_close_answered_with_not_found_ends_the_session(version: Version) {
         let mut run = Loop::session(version, can(&["close"]));
         run.run("session.close");
@@ -919,6 +920,8 @@ mod operations {
         run.answer_error("session/close", -32603, "boom");
         assert_eq!(run.live(), ["s1"]);
         assert_eq!(run.footer(), Some("Error -32603: boom"));
+        // The session names the failed request: its timeline gets the note.
+        assert_eq!(run.texts("s1"), ["Error -32603: boom"]);
     }
 
     // Scenario: sessions > Close a session > Disconnected session

@@ -12,15 +12,16 @@ use crate::model::{
     ToolContent, ToolKind,
 };
 use crate::safety::{
-    DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with, format_link,
-    truncate_to_width_ellipsis,
+    DisplayOptions, TextPlace, clean_multiline_with, clean_single_line_with,
+    is_safe_hyperlink_target, truncate_to_width_ellipsis,
 };
 use crate::settings::{Detail, Thoughts};
 use crate::spinner_glyph;
 
 use super::markdown::render_markdown;
 use super::style::{
-    HalfRow, RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
+    HalfRow, LinkId, RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan,
+    WordBg,
 };
 use super::syntax::{Language, highlight_code};
 use super::tool::{ExploreRole, render_tool_call};
@@ -91,6 +92,7 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
                 ctx.thoughts,
                 ctx.detail,
                 ctx.thought_streams,
+                ctx.now,
                 ctx.options,
             ),
         },
@@ -153,6 +155,7 @@ fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
             MessageKind::Thought => gutter_icon(Icon::Thought, SpanRole::Thought, options),
         }),
         Item::Note(note) => Some(match note.kind {
+            NoteKind::Question => gutter_icon(Icon::Question, SpanRole::TextDim, options),
             NoteKind::Information | NoteKind::Summary => mark_span(Mark::Information, options),
             NoteKind::Warning => mark_span(Mark::Warning, options),
             NoteKind::Error => mark_span(Mark::Error, options),
@@ -529,36 +532,63 @@ pub(super) fn render_non_text_block(
         ContentBlock::Text(_) => (Vec::new(), base_offset),
         ContentBlock::Image {
             mime_type, size, ..
+        } => media_label(Icon::Image, "Image", mime_type, *size, options, base_offset),
+        ContentBlock::Audio {
+            mime_type, size, ..
+        } => media_label(Icon::Audio, "Audio", mime_type, *size, options, base_offset),
+        ContentBlock::ResourceLink {
+            name,
+            title,
+            description,
+            uri,
+            size,
+            ..
         } => {
-            let clean_mime = clean_single_line_with(mime_type, TextPlace::Plain, display);
-            let label = format!("[Image: {clean_mime}, {}]", format_binary_size(*size));
-            wrap_words(
-                &[TranscriptSpan::plain(label)],
-                options.width,
-                RowBg::None,
-                base_offset,
-            )
-        }
-        ContentBlock::Audio { mime_type, size } => {
-            let clean_mime = clean_single_line_with(mime_type, TextPlace::Plain, display);
-            let label = format!("[Audio: {clean_mime}, {}]", format_binary_size(*size));
-            wrap_words(
-                &[TranscriptSpan::plain(label)],
-                options.width,
-                RowBg::None,
-                base_offset,
-            )
-        }
-        ContentBlock::ResourceLink { name, uri, .. } => {
-            let safe = format_link(name, uri);
+            let shown = title
+                .as_deref()
+                .filter(|title| !title.is_empty())
+                .unwrap_or(name);
+            let mut text = format!(
+                "{} {}",
+                Icon::ResourceLink.glyph(options.icons),
+                clean_single_line_with(shown, TextPlace::Plain, display)
+            );
+            if let Some(size) = size {
+                text.push_str(&format!(" · {}", format_binary_size(*size)));
+            }
             let mut style = SpanStyle::role(SpanRole::Link);
             style.underline = true;
-            wrap_words(
-                &[TranscriptSpan::new(safe.display, style)],
+            if is_safe_hyperlink_target(uri) {
+                style.link = Some(LinkId::of(uri));
+            }
+            let (mut rows, mut cursor) = wrap_words(
+                &[TranscriptSpan::new(text, style)],
                 options.width,
                 RowBg::None,
                 base_offset,
-            )
+            );
+            // The full detail also shows the URI and the description.
+            if detail == Detail::Full {
+                let mut lines = vec![clean_single_line_with(uri, TextPlace::Url, display)];
+                if let Some(description) = description.as_deref().filter(|d| !d.is_empty()) {
+                    lines.extend(
+                        clean_multiline_with(description, TextPlace::Plain, display)
+                            .split('\n')
+                            .map(str::to_owned),
+                    );
+                }
+                for line in lines {
+                    let (more, next) = wrap_words(
+                        &[TranscriptSpan::new(line, SpanStyle::dim())],
+                        options.width,
+                        RowBg::None,
+                        cursor + 1,
+                    );
+                    rows.extend(more);
+                    cursor = next;
+                }
+            }
+            (rows, cursor)
         }
         ContentBlock::Resource {
             uri,
@@ -640,11 +670,36 @@ pub(super) fn render_non_text_block(
     }
 }
 
+/// The label of an image or an audio block: the icon, the word, the type and
+/// the size.
+fn media_label(
+    icon: Icon,
+    word: &str,
+    mime_type: &str,
+    size: u64,
+    options: RenderOptions,
+    base_offset: usize,
+) -> (Vec<TranscriptRow>, usize) {
+    let mime = clean_single_line_with(mime_type, TextPlace::Plain, options.display());
+    let label = format!(
+        "{} {word} · {mime} · {}",
+        icon.glyph(options.icons),
+        format_binary_size(size)
+    );
+    wrap_words(
+        &[TranscriptSpan::plain(label)],
+        options.width,
+        RowBg::None,
+        base_offset,
+    )
+}
+
 fn render_thought(
     msg: &Message,
     thoughts_mode: Thoughts,
     detail: Detail,
     streaming: bool,
+    now: Option<Instant>,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     if thoughts_mode == Thoughts::Hidden || options.width == 0 {
@@ -654,7 +709,7 @@ fn render_thought(
         return thought_card(&msg.content, detail, options);
     }
 
-    // Folded thought: one row `Thought · <line>`, with the role `thought`.
+    // Folded thought: one row `Thought 8s · <line>`, with the role `thought`.
     let display = options.display();
     let mut full_text = String::new();
     for block in &msg.content {
@@ -675,7 +730,14 @@ fn render_thought(
             .find(|line| !line.trim().is_empty())
             .unwrap_or("")
     };
-    vec![folded_thought_row("Thought", None, chosen_line, options)]
+    // The duration is in whole seconds. Under 1 second it does not show.
+    let seconds = msg
+        .thought_clock
+        .elapsed(streaming.then_some(now).flatten())
+        .filter(|elapsed| elapsed.as_secs() > 0)
+        .map(crate::turn::format_elapsed);
+    let word = if streaming { "Thinking" } else { "Thought" };
+    vec![folded_thought_row(word, seconds, chosen_line, options)]
 }
 
 /// The card of a thought: the plane `thought_background` as wide as its
@@ -779,18 +841,23 @@ fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
     }
     let display = options.display();
     let clean = clean_single_line_with(&note.text, TextPlace::Plain, display);
-    // The summary of a turn is the text of `lott`.
-    let clean = if note.kind == NoteKind::Summary {
-        crate::safety::ascii_form(&clean, options.ascii)
-    } else {
-        clean
-    };
+    // A note is the text of `lott`, and the turn end row has the ` · ` marks.
+    let clean = crate::safety::ascii_form(&clean, options.ascii);
     // The mark is in the gutter. The text of an information note is dim.
     let text_style = match note.kind {
-        NoteKind::Information | NoteKind::Summary => SpanStyle::dim(),
+        NoteKind::Information | NoteKind::Summary | NoteKind::Question => SpanStyle::dim(),
         NoteKind::Warning => SpanStyle::role(SpanRole::Warning),
         NoteKind::Error => SpanStyle::role(SpanRole::Error),
     };
+    // A question note is one row, cut with `…`.
+    if note.kind == NoteKind::Question {
+        let cut = truncate_to_width_ellipsis(&clean, options.width, display);
+        return vec![TranscriptRow::from_spans(
+            vec![TranscriptSpan::new(cut, text_style)],
+            RowBg::None,
+            0,
+        )];
+    }
     wrap_words(
         &[TranscriptSpan::new(clean, text_style)],
         options.width,

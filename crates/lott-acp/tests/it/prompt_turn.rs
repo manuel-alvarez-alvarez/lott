@@ -207,12 +207,11 @@ fn an_error_response_writes_the_error_note_and_the_session_is_idle() {
 
     assert_eq!(
         run.notes(),
-        [(NoteKind::Error, "Error -32603: boom".to_owned())]
+        [(NoteKind::Error, "Error -32603: boom · 0s".to_owned())]
     );
     assert_eq!(run.session().activity(), Activity::Idle);
 }
 
-// Scenario: prompt-turn > Turn summary > No summary after an error
 fn the_error_note_is_the_last_item_after_an_error_response(version: Version) {
     let mut run = Loop::new(version);
     run.send("fix it");
@@ -221,7 +220,7 @@ fn the_error_note_is_the_last_item_after_an_error_response(version: Version) {
     run.respond_error(id, -32603, "boom");
 
     match run.session().timeline.items().last() {
-        Some(Item::Note(note)) => assert_eq!(note.text, "Error -32603: boom"),
+        Some(Item::Note(note)) => assert_eq!(note.text, "Error -32603: boom · 0s"),
         other => panic!("the last item is the error note: {other:?}"),
     }
 }
@@ -238,7 +237,7 @@ fn a_v1_error_gives_one_note_and_no_mark_on_the_message() {
     run.respond_error(id, -32603, "boom");
 
     assert_eq!(run.notes().len(), 1);
-    assert_eq!(run.notes()[0].1, "Error -32603: boom");
+    assert_eq!(run.notes()[0].1, "Error -32603: boom · 0s");
     // The user message holds the prompt and has no `not sent` mark.
     let messages: Vec<_> = run
         .session()
@@ -257,7 +256,7 @@ fn a_v1_error_gives_one_note_and_no_mark_on_the_message() {
     );
 }
 
-// Scenario: prompt-turn > Turn summary > Summary with token use
+// Scenario: prompt-turn > Time and tokens of the turn end row > Summary with token use
 fn the_usage_of_the_response_is_in_the_summary(version: Version) {
     let mut run = Loop::new(version);
     run.send("go");
@@ -306,7 +305,7 @@ fn a_refused_v1_turn_dims_its_user_message_and_the_items_after_it() {
     assert!(session.is_dimmed(1), "the agent message is dim");
     assert!(
         run.notes()
-            .contains(&(NoteKind::Warning, "The agent refused".to_owned()))
+            .contains(&(NoteKind::Warning, "The agent refused · 0s".to_owned()))
     );
 }
 

@@ -168,6 +168,18 @@ pub trait Host: HostPort {
         emit(OpenOutcome::Failed);
     }
 
+    /// Write `data` to a file with `extension` in `media/` of the cache
+    /// directory, and open the file with the system opener. Report as
+    /// `open_url` does. The default host has no opener.
+    fn open_media(
+        &self,
+        _data: std::sync::Arc<[u8]>,
+        _extension: &str,
+        emit: Box<dyn FnOnce(OpenOutcome) + Send>,
+    ) {
+        emit(OpenOutcome::Failed);
+    }
+
     /// Send `SIGINT` to the process group of the command `id`.
     fn interrupt_shell(&self, _id: u64) {}
 
@@ -630,6 +642,16 @@ fn serve_background(state: &mut State, host: &mut dyn Host, connection: &AgentCo
             &open.url,
             Box::new(move |outcome| {
                 let _ = tx.send(Ok(Some(Event::UrlOpen { request, outcome })));
+            }),
+        );
+    }
+    if let Some(media) = state.take_media_request() {
+        let tx = connection.sender.clone();
+        host.open_media(
+            media.data,
+            media.extension,
+            Box::new(move |outcome| {
+                let _ = tx.send(Ok(Some(Event::MediaOpen(outcome))));
             }),
         );
     }

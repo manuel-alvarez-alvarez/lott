@@ -167,7 +167,7 @@ fn an_interrupted_turn_cancels_the_open_tool_call(version: Version) {
 
     wait_for_status(&terminal, "Work", '⊘');
     // The turn ends after the interrupt; quit then, when no session still works.
-    wait_for_text(&terminal, "Done in");
+    wait_for_text(&terminal, "Interrupted · ");
     quit(&mut terminal);
 }
 

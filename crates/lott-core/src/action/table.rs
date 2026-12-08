@@ -1088,6 +1088,14 @@ pub(super) static ACTIONS: &[Action] = &[
         defaults: &[(Viewer, &["o"])],
     },
     Action {
+        id: "view.open_media",
+        description: "Open the image or the audio of the item with the system viewer",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Viewer, &["shift+o"])],
+    },
+    Action {
         id: "view.next_section",
         description: "Go to the next section of the protocol log",
         slash: None,

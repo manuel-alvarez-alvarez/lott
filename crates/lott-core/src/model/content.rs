@@ -63,17 +63,22 @@ pub enum ContentBlock {
         mime_type: String,
         /// The size of the data after the base64 decoding, in bytes.
         size: u64,
-        /// Raw bytes of an attached image to send to the agent. Absent for
-        /// images received from the agent or stored in the timeline.
+        /// The bytes of the image: an attached image to send to the agent, or
+        /// an image of the agent. Absent after `lott` dropped them, and for an
+        /// image of a sent prompt in the timeline.
         data: Option<Arc<[u8]>>,
     },
     Audio {
         mime_type: String,
         /// The size of the data after the base64 decoding, in bytes.
         size: u64,
+        /// The bytes of the audio. Absent after `lott` dropped them.
+        data: Option<Arc<[u8]>>,
     },
     ResourceLink {
         name: String,
+        title: Option<String>,
+        description: Option<String>,
         uri: String,
         /// Size of the file in bytes. Absent for directories or when unknown.
         size: Option<u64>,

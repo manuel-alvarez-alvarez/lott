@@ -1084,3 +1084,189 @@ fn a_shown_think_call_has_no_toggle_hint() {
     let row = status(&state, 80, 20);
     assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
 }
+
+// ---- The media of an item ----
+
+fn image_block(mime_type: &str, bytes: usize, kept: bool) -> ContentBlock {
+    ContentBlock::Image {
+        mime_type: mime_type.into(),
+        size: bytes as u64,
+        data: kept.then(|| vec![7u8; bytes].into()),
+    }
+}
+
+/// A viewer with the agent message `m1` of the blocks `blocks`, and the cursor on it.
+fn viewer_on(blocks: Vec<ContentBlock>) -> State {
+    let mut state = sized(80, 14);
+    for block in blocks {
+        state.update(update(SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block,
+        }));
+    }
+    press(&mut state, "f3");
+    state
+}
+
+// Scenario: transcript > Open a media item > Media table
+#[test]
+fn each_type_of_the_table_opens_with_the_extension_of_its_row() {
+    for (mime, extension) in [
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/gif", "gif"),
+        ("image/webp", "webp"),
+        ("audio/wav", "wav"),
+        ("audio/mpeg", "mp3"),
+        ("audio/ogg", "ogg"),
+    ] {
+        let block = if mime.starts_with("audio") {
+            ContentBlock::Audio {
+                mime_type: mime.into(),
+                size: 4,
+                data: Some(vec![1u8, 2, 3, 4].into()),
+            }
+        } else {
+            image_block(mime, 4, true)
+        };
+        let mut state = viewer_on(vec![block]);
+
+        press(&mut state, "shift+o");
+
+        let request = state.take_media_request().expect(mime);
+        assert_eq!(request.extension, extension, "{mime}");
+        assert_eq!(request.data.len(), 4);
+    }
+}
+
+// Scenario: transcript > Open a media item > Open an image
+#[test]
+fn an_image_goes_to_the_host_with_its_bytes() {
+    let mut state = viewer_on(vec![image_block("image/png", 2048, true)]);
+
+    press(&mut state, "shift+o");
+
+    let request = state.take_media_request().expect("a request");
+    assert_eq!(request.extension, "png");
+    assert_eq!(&*request.data, vec![7u8; 2048].as_slice());
+    assert_eq!(state.take_media_request(), None);
+}
+
+// Scenario: transcript > Open a media item > Two media blocks
+#[test]
+fn two_media_blocks_open_a_sheet_and_enter_opens_the_selected_one() {
+    let mut state = viewer_on(vec![
+        image_block("image/png", 2048, true),
+        image_block("image/png", 2048, true),
+    ]);
+
+    press(&mut state, "shift+o");
+
+    let rows = screen(&state, 80, 14);
+    let title = rows
+        .iter()
+        .position(|row| row.starts_with("── Media "))
+        .unwrap_or_else(|| panic!("no title rule: {rows:#?}"));
+    assert!(rows[title].ends_with(" 2 ──"), "{}", rows[title]);
+    // The bar is in column 0, the icon in column 1 and the text from column 4.
+    assert_eq!(rows[title + 1], "▌▣  Image · image/png · 2.0 KiB");
+    assert_eq!(rows[title + 2], " ▣  Image · image/png · 2.0 KiB");
+    assert_eq!(state.take_media_request(), None);
+
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    assert!(state.take_media_request().is_some());
+}
+
+// Scenario: transcript > Open a media item > Data that lott dropped
+#[test]
+fn an_image_with_no_data_says_that_the_data_is_gone() {
+    let mut state = viewer_on(vec![image_block("image/png", 2048, false)]);
+
+    press(&mut state, "shift+o");
+
+    assert_eq!(
+        state.footer_message(),
+        Some("The data of this item is gone")
+    );
+    assert_eq!(state.take_media_request(), None);
+}
+
+// Scenario: transcript > Open a media item > Type with no extension
+#[test]
+fn a_type_that_the_table_does_not_have_does_not_open() {
+    let mut state = viewer_on(vec![image_block("image/x-icon", 16, true)]);
+
+    press(&mut state, "shift+o");
+
+    assert_eq!(state.footer_message(), Some("lott cannot open this type"));
+    assert_eq!(state.take_media_request(), None);
+}
+
+// Scenario: transcript > Open a media item > Opener that fails
+#[test]
+fn an_opener_that_fails_tells_the_user() {
+    let mut state = viewer_on(vec![image_block("image/png", 16, true)]);
+    press(&mut state, "shift+o");
+    assert!(state.take_media_request().is_some());
+
+    state.update(Event::MediaOpen(lott_core::OpenOutcome::Failed));
+
+    assert_eq!(
+        state.footer_message(),
+        Some("The system viewer did not open the file")
+    );
+}
+
+// Scenario: transcript > Viewer actions with no target > Open media on a message with no media
+#[test]
+fn open_media_on_a_message_with_only_text_shows_no_media_here() {
+    let mut state = sized(80, 14);
+    agent(&mut state, "m1", "only text");
+    press(&mut state, "f3");
+
+    press(&mut state, "shift+o");
+
+    assert_eq!(state.footer_message(), Some("No media here"));
+    assert_eq!(state.take_media_request(), None);
+}
+
+// Scenario: transcript > Look of a user message > Selected user message in the viewer
+#[test]
+fn a_selected_user_message_has_the_bar_and_the_plane_to_the_last_column() {
+    let mut state = sized(80, 12);
+    user(&mut state, "u1", "hi");
+    press(&mut state, "f3");
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    let row = (0..12)
+        .find(|&y| buffer[(4, y)].symbol() == "h" && buffer[(5, y)].symbol() == "i")
+        .expect("the row of the message");
+    assert_eq!(buffer[(0, row)].symbol(), "▌");
+    for x in 1..=79 {
+        assert_eq!(buffer[(x, row)].bg, Color::DarkGray, "column {x}");
+    }
+}
+
+// Requirement: app-shell > Gutter and text column: a sheet row keeps the last column empty.
+#[test]
+fn a_long_row_of_the_media_sheet_keeps_the_last_column_empty() {
+    let long = format!("image/{}", "x".repeat(100));
+    let mut state = viewer_on(vec![
+        image_block(&long, 16, true),
+        image_block("image/png", 16, true),
+    ]);
+
+    press(&mut state, "shift+o");
+
+    let terminal = draw(&state, 80, 14);
+    let buffer = terminal.backend().buffer();
+    let y = (0..14)
+        .find(|&y| buffer[(0, y)].symbol() == "▌" && buffer[(4, y)].symbol() == "I")
+        .expect("the selected row of the sheet");
+    assert_eq!(buffer[(1, y)].symbol(), "▣");
+    assert_eq!(buffer[(78, y)].symbol(), "…");
+    assert_eq!(buffer[(79, y)].symbol(), " ");
+}

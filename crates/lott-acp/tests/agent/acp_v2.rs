@@ -706,6 +706,7 @@ fn each_absent_capability_keeps_its_methods_and_content() {
             ContentBlock::Audio {
                 mime_type: "audio/wav".into(),
                 size: 4,
+                data: None,
             },
         ],
     });
@@ -1455,12 +1456,17 @@ fn a_cleared_capability_sends_no_stop_request() {
 }
 
 // Scenario: acp-v2 > Stop of one tool call > Agent refuses the stop
+// Scenario: transcript > Note of a request error > Error of a stop request
 fn a_refused_stop_of_a_tool_call_tells_the_user() {
     let mut run = Loop::with_call(json!({ "capabilities": { "cancel": {} } }));
     stop_call(&mut run);
     let id = run.id_of("tool_call/cancel");
     run.respond_error(id, -32602, "already final");
     assert_eq!(run.footer(), Some("The agent cannot stop this tool call"));
+    assert_eq!(
+        timeline_notes(run.s1()),
+        ["The agent cannot stop this tool call"]
+    );
 }
 
 // Terminal updates

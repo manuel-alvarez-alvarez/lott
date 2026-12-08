@@ -132,6 +132,17 @@ impl lott_tui::Host for ProcessHost {
         thread::spawn(move || emit(lott_host::open_url(&env, &url)));
     }
 
+    fn open_media(
+        &self,
+        data: std::sync::Arc<[u8]>,
+        extension: &str,
+        emit: Box<dyn FnOnce(lott_core::OpenOutcome) + Send>,
+    ) {
+        let env = self.env.clone();
+        let extension = extension.to_owned();
+        thread::spawn(move || emit(lott_host::open_media(&env, &data, &extension)));
+    }
+
     fn interrupt_shell(&self, id: u64) {
         self.shell.interrupt(id);
     }

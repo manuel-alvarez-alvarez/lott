@@ -846,7 +846,7 @@ fn a_failed_tool_call_shows_a_block_that_is_not_text_as_one_line() {
             ..titled("t1", "Run", ToolStatus::Failed)
         },
     );
-    assert_eq!(trimmed(&state)[1..], ["[Image: image/png, 2.0 KiB]"]);
+    assert_eq!(trimmed(&state)[1..], ["▣ Image · image/png · 2.0 KiB"]);
 }
 
 // Scenario: tool-calls > Output of a tool call > Command that prints
@@ -1046,7 +1046,7 @@ fn a_text_block_shows_as_markdown() {
 
 // Scenario: tool-calls > Content blocks of a tool call > Image content
 #[test]
-fn an_image_block_shows_its_display_line() {
+fn a_tool_call_shows_an_image_block_as_its_label() {
     let mut state = full();
     send(
         &mut state,
@@ -1059,7 +1059,7 @@ fn an_image_block_shows_its_display_line() {
             ..titled("t1", "Work", ToolStatus::Completed)
         },
     );
-    assert_eq!(trimmed(&state)[1], "[Image: image/png, 2.0 KiB]");
+    assert_eq!(trimmed(&state)[1], "▣ Image · image/png · 2.0 KiB");
 }
 
 // Scenario: tool-calls > Content blocks of a tool call > Unknown content type

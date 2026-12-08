@@ -763,7 +763,7 @@ fn an_interrupted_turn_prints_the_stop_note(version: Version) {
     let cancel: Value =
         serde_json::from_str(&fixture.wait_for_lines("cancel.jsonl", 1)[0]).unwrap();
     assert_eq!(cancel["method"], "session/cancel");
-    wait_for_line(&terminal, "Note: Interrupted");
+    wait_for_output(&terminal, "Note: Interrupted · ");
     assert!(!terminal.output().contains("Done in"));
     assert!(terminal.is_running());
     quit(&mut terminal);

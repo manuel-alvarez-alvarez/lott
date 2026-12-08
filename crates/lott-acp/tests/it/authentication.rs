@@ -323,6 +323,7 @@ fn logout_sends_empty_params_and_shows_logged_out() {
 }
 
 // Scenario: authentication > Logout > Logout fails
+// Scenario: transcript > Note of a request error > Error with no session
 // Only v1: the scenario names `logout`. In v2, `agent.logout` needs one or more `authMethods`,
 // and `lott` sends `auth/logout` (acp-v2 > Auth of version 2).
 #[test]
@@ -338,6 +339,16 @@ fn logout_error_shows_formatted_error_in_footer() {
     h.respond_error(logout_id, -32603, "busy");
 
     assert_eq!(h.state.footer_message(), Some("Error -32603: busy"));
+    // No timeline gets a note.
+    assert!(
+        h.state
+            .visible()
+            .unwrap()
+            .timeline
+            .items()
+            .iter()
+            .all(|item| !matches!(item, lott_core::model::Item::Note(_)))
+    );
 }
 
 // Scenario: authentication > Login need > Second error while the view is open

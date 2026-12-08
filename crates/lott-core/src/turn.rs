@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::agent::safe_text;
-use crate::model::{ContentBlock, NoteKind, StopReason};
+use crate::model::{ContentBlock, NoteKind, StopReason, TokenUse};
 
 /// The first line of the prompt text that is not blank, or `(no text)` when
 /// the prompt has no text.
@@ -63,4 +63,28 @@ pub fn stop_note(stop: Option<&StopReason>) -> Option<(NoteKind, String)> {
         StopReason::Other(name) => (NoteKind::Warning, safe_text(&format!("Stopped: {name}"))),
     };
     Some((kind, text))
+}
+
+/// The turn end row: the stop note, or `Done in`, then the elapsed time and
+/// the tokens that the agent reported. The kind is the kind of the stop
+/// reason. The kind `Summary` is an information row that has no stop note.
+pub fn turn_end_row(
+    stop: Option<&StopReason>,
+    usage: Option<TokenUse>,
+    elapsed: Duration,
+) -> (NoteKind, String) {
+    let time = format_elapsed(elapsed);
+    let (kind, mut text) = match stop_note(stop) {
+        Some((kind, note)) => (kind, format!("{note} · {time}")),
+        None => (NoteKind::Summary, format!("Done in {time}")),
+    };
+    if let Some(usage) = usage {
+        if let Some(input) = usage.input {
+            text.push_str(&format!(" · {} in", format_tokens(input)));
+        }
+        if let Some(output) = usage.output {
+            text.push_str(&format!(" · {} out", format_tokens(output)));
+        }
+    }
+    (kind, text)
 }

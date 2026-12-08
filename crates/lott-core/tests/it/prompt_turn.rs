@@ -373,17 +373,15 @@ fn each_stop_reason_writes_its_note() {
         (None, None),
     ];
     for (stop, note) in table {
-        let mut state = idle_session();
-        state.update(running("s1"));
-        state.update(idle("s1", stop.clone()));
-        // The first note is the note of the stop reason.
-        let first = notes(&state).first().cloned();
-        let first = first.filter(|(kind, _)| *kind != NoteKind::Summary);
-        assert_eq!(
-            first,
-            note.map(|(kind, text)| (kind, text.to_owned())),
-            "{stop:?}"
-        );
+        let base = Instant::now();
+        let mut state = running_at(base);
+        state.update_at(idle("s1", stop.clone()), seconds(base, 2));
+        // One row: the stop note and the time, or `Done in` and the time.
+        let expected = match note {
+            Some((kind, text)) => (kind, format!("{text} · 2s")),
+            None => (NoteKind::Summary, "Done in 2s".to_owned()),
+        };
+        assert_eq!(notes(&state), [expected], "{stop:?}");
         assert_eq!(
             stop_note(stop.as_ref()),
             note.map(|(kind, text)| (kind, text.to_owned()))
@@ -405,7 +403,7 @@ fn a_second_idle_state_is_no_second_turn_end() {
     assert_eq!(notes(&state), once);
 }
 
-// Scenario: prompt-turn > Turn summary > Summary with no token use
+// Scenario: prompt-turn > Time and tokens of the turn end row > Summary with no token use
 #[test]
 fn the_summary_has_the_elapsed_time() {
     let base = Instant::now();
@@ -419,14 +417,14 @@ fn the_summary_has_the_elapsed_time() {
     );
 }
 
-// Scenario: prompt-turn > Turn summary > Summary with token use
+// Scenario: prompt-turn > Time and tokens of the turn end row > Summary with token use
 #[test]
 fn the_summary_has_the_token_use() {
     let base = Instant::now();
     let mut state = running_at(base);
     let usage = TokenUse {
-        input: 12345,
-        output: 950,
+        input: Some(12345),
+        output: Some(950),
         total: 13295,
         thought: None,
         cached_read: None,
@@ -448,9 +446,9 @@ fn the_summary_has_the_token_use() {
     );
 }
 
-// Scenario: prompt-turn > Turn summary > Summary after an interrupt
+// Scenario: prompt-turn > Time and tokens of the turn end row > Summary after an interrupt
 #[test]
-fn an_interrupted_turn_ends_with_the_note_and_the_summary() {
+fn an_interrupted_turn_ends_with_one_row() {
     let base = Instant::now();
     let mut state = running_at(base);
 
@@ -458,16 +456,75 @@ fn an_interrupted_turn_ends_with_the_note_and_the_summary() {
 
     assert_eq!(
         notes(&state),
-        [
-            (NoteKind::Information, "Interrupted".to_owned()),
-            (NoteKind::Summary, "Done in 8s".to_owned())
-        ]
+        [(NoteKind::Information, "Interrupted · 8s".to_owned())]
     );
 }
 
-// Scenario: prompt-turn > Turn summary > No summary after an error
+// Scenario: prompt-turn > Time and tokens of the turn end row > Row with input tokens only
 #[test]
-fn an_error_turn_has_no_summary() {
+fn a_row_shows_only_the_tokens_that_the_agent_reports() {
+    let base = Instant::now();
+    let mut state = running_at(base);
+    let usage = TokenUse {
+        input: Some(48000),
+        output: None,
+        total: 48000,
+        thought: None,
+        cached_read: None,
+        cached_write: None,
+    };
+    state.update_at(
+        update("s1", SessionUpdate::TurnUsage(usage)),
+        seconds(base, 190),
+    );
+
+    state.update_at(idle("s1", Some(StopReason::MaxTokens)), seconds(base, 190));
+
+    assert_eq!(
+        notes(&state),
+        [(
+            NoteKind::Warning,
+            "Stopped: token limit · 3m 10s · 48.0k in".to_owned()
+        )]
+    );
+}
+
+// Scenario: prompt-turn > Time and tokens of the turn end row > Error with token use
+#[test]
+fn an_error_row_has_the_time_and_the_tokens() {
+    let base = Instant::now();
+    let mut state = running_at(base);
+    let usage = TokenUse {
+        input: None,
+        output: Some(950),
+        total: 950,
+        thought: None,
+        cached_read: None,
+        cached_write: None,
+    };
+    state.update_at(
+        update("s1", SessionUpdate::TurnUsage(usage)),
+        seconds(base, 8),
+    );
+    let error = StopReason::Error(Some(TurnError {
+        code: -32603,
+        message: "boom".into(),
+    }));
+
+    state.update_at(idle("s1", Some(error)), seconds(base, 8));
+
+    assert_eq!(
+        notes(&state),
+        [(
+            NoteKind::Error,
+            "Error -32603: boom · 8s · 950 out".to_owned()
+        )]
+    );
+}
+
+// Scenario: prompt-turn > Note at the turn end > Error on the prompt request in v1
+#[test]
+fn an_error_turn_has_one_error_row() {
     let mut state = idle_session();
     state.update(running("s1"));
     let error = StopReason::Error(Some(TurnError {
@@ -479,7 +536,7 @@ fn an_error_turn_has_no_summary() {
 
     assert_eq!(
         notes(&state),
-        [(NoteKind::Error, "Error -32603: boom".to_owned())]
+        [(NoteKind::Error, "Error -32603: boom · 0s".to_owned())]
     );
     assert_eq!(
         session(&state, "s1").activity(),
@@ -641,7 +698,7 @@ fn the_turn_end_after_an_interrupt_clears_the_row_and_writes_the_note() {
     assert_eq!(row(&state, Instant::now()), None);
     assert_eq!(
         notes(&state)[0],
-        (NoteKind::Information, "Interrupted".to_owned())
+        (NoteKind::Information, "Interrupted · 0s".to_owned())
     );
 }
 

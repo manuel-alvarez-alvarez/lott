@@ -97,7 +97,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 pub use subagents::{SubagentListView, SubagentRow};
-pub use viewer::ExportRequest;
+pub use viewer::{ExportRequest, MediaRequest};
 pub use vim_keys::Register;
 
 /// A signal that asks `lott` to end.
@@ -169,6 +169,8 @@ pub enum Event {
         request: model::RequestId,
         outcome: elicitation::OpenOutcome,
     },
+    /// The system viewer of an image or an audio item ended or failed.
+    MediaOpen(elicitation::OpenOutcome),
     /// A terminal login command child process ended.
     LoginCommand(LoginCommandOutcome),
     /// A mouse event of the terminal, at a cell. The terminal loop turns it
@@ -360,6 +362,7 @@ pub struct State {
     viewer: transcript::ViewerState,
     /// The export text that waits to go to a file.
     export_request: Option<ExportRequest>,
+    media_request: Option<MediaRequest>,
     protocol_log: ProtocolLog,
     status_context: StatusContext,
     /// The first line of the status view that shows.
@@ -832,9 +835,13 @@ impl State {
             }
             Event::Key(key)
                 if self.focus() == Focus::Overlay(Overlay::TranscriptViewer)
-                    && self.viewer_list_open() =>
+                    && (self.viewer_list_open() || self.viewer_media_open()) =>
             {
-                self.viewer_list_key(key, now);
+                if self.viewer_media_open() {
+                    self.viewer_media_key(key, now);
+                } else {
+                    self.viewer_list_key(key, now);
+                }
             }
             Event::Key(key) if self.install_running() && key == Key::plain(KeyCode::Esc) => {
                 self.cancel_install();
@@ -1012,6 +1019,7 @@ impl State {
             }
             Event::Editor(outcome) => self.editor_done(outcome),
             Event::UrlOpen { request, outcome } => self.url_opened(request, outcome),
+            Event::MediaOpen(outcome) => self.media_opened(outcome),
             Event::Resize { columns, rows } => {
                 self.screen = ScreenSize { columns, rows };
                 self.keep_composer_cursor_in_view();
@@ -1513,6 +1521,18 @@ impl State {
             AgentEvent::ProviderListFailed(text) => self.provider_list_failed(&text),
             AgentEvent::ProviderSetFailed { id, text } => self.provider_set_failed(&id, &text),
             AgentEvent::ProviderDisabled => self.provider_disabled(),
+            AgentEvent::SessionError { session, text } => {
+                self.sessions.push_note(
+                    &session,
+                    model::Note {
+                        kind: NoteKind::Error,
+                        text: safe_text(&text),
+                    },
+                    false,
+                );
+                self.say(text.clone());
+                self.error = Some(text);
+            }
             AgentEvent::SessionDeleted(id) => self.session_deleted(&id),
             AgentEvent::TitleSet { session, title } => self.title_set(&session, title),
             AgentEvent::Message(text) => {
@@ -5138,6 +5158,14 @@ impl State {
                         false,
                     );
                 } else {
+                    self.sessions.push_note(
+                        &session_id,
+                        model::Note {
+                            kind: NoteKind::Error,
+                            text: clean.clone(),
+                        },
+                        false,
+                    );
                     self.say(clean);
                 }
             }

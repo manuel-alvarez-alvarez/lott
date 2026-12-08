@@ -2802,7 +2802,10 @@ fn the_turn_keeps_its_token_use() {
     );
     let usage = harness.get("s1").last_turn.as_ref().and_then(|t| t.usage);
     let usage = usage.expect("the turn has a token use");
-    assert_eq!((usage.input, usage.output, usage.total), (1200, 300, 1500));
+    assert_eq!(
+        (usage.input, usage.output, usage.total),
+        (Some(1200), Some(300), 1500)
+    );
     assert_eq!(usage.thought, None);
 }
 

@@ -1501,3 +1501,46 @@ fn body_in_the_screen_reader_mode() {
         .expect("the status line");
     assert_eq!(lines[at + 1], "error: 2 tests failed");
 }
+
+// Scenario: transcript > Blocks that are not text > Block table
+#[test]
+fn an_image_and_a_resource_link_print_with_their_labels_in_the_reader() {
+    let (mut state, mut printer) = start();
+    update(
+        &mut state,
+        "s1",
+        SessionUpdate::Message {
+            kind: MessageKind::Agent,
+            id: "m1".into(),
+            content: Field::Value(vec![
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    size: 2048,
+                    data: None,
+                },
+                ContentBlock::ResourceLink {
+                    name: "spec".into(),
+                    title: Some("The spec".into()),
+                    description: None,
+                    uri: "https://a.example/spec".into(),
+                    size: Some(2048),
+                    mime_type: None,
+                },
+            ]),
+        },
+    );
+    running(&mut state, "s1");
+    update(&mut state, "s1", report(ReportedState::Idle, None));
+
+    let lines = printed(&mut printer, &state);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Image · image/png · 2.0 KiB")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("The spec · 2.0 KiB")),
+        "{lines:#?}"
+    );
+}

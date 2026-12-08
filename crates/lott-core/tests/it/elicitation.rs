@@ -2213,3 +2213,103 @@ fn a_form_waits_with_no_time_limit() {
     assert!(rig.answers().is_empty());
     assert!(rig.open());
 }
+
+// ---- The note after a question ----
+
+// Scenario: elicitation > Note after a question > Result table
+#[test]
+fn each_answer_writes_the_note_of_its_row() {
+    for (answer, note) in [
+        ("accept", "Answered · Which database?"),
+        ("decline", "Declined · Which database?"),
+        ("cancel", "Cancelled · Which database?"),
+    ] {
+        let mut rig = Rig::new();
+        rig.form("Which database?", schema(vec![text("name")]));
+        match answer {
+            "accept" => rig.submit(),
+            "decline" => {
+                rig.keys(&["tab", "tab"]);
+                rig.key("enter", 500);
+            }
+            _ => rig.key("esc", 500),
+        }
+
+        let transcript = rig.transcript();
+        assert_eq!(
+            transcript
+                .iter()
+                .filter(|line| line.as_str() == note)
+                .count(),
+            1,
+            "{answer}: {transcript:?}"
+        );
+    }
+}
+
+// Scenario: elicitation > Note after a question > No field value
+#[test]
+fn the_note_has_no_field_value() {
+    let mut rig = Rig::new();
+    rig.form("Which database?", schema(vec![text("name")]));
+    rig.typed("prod-db");
+
+    rig.submit();
+
+    let transcript = rig.transcript();
+    assert!(transcript.contains(&"Answered · Which database?".to_owned()));
+    assert!(transcript.iter().all(|line| !line.contains("prod-db")));
+}
+
+// Scenario: elicitation > Note after a question > Long question
+#[test]
+fn a_long_question_is_one_row_that_ends_with_an_ellipsis() {
+    let mut rig = Rig::sized(40, 24);
+    rig.form(&"q".repeat(100), schema(vec![text("name")]));
+
+    rig.submit();
+
+    let frame = rig.state.transcript_frame(40, 24);
+    let notes: Vec<String> = frame
+        .rows
+        .iter()
+        .map(|row| row.plain_text())
+        .filter(|line| line.starts_with("Answered"))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].ends_with('…'));
+    assert!(lott_core::safety::display_width(&notes[0]) <= 36);
+}
+
+// Scenario: elicitation > Note after a question > Question that lott cannot show
+#[test]
+fn a_question_that_lott_cannot_show_writes_no_question_note() {
+    let mut rig = Rig::new();
+    let kind = FieldKind::Unsupported {
+        type_name: "object".to_owned(),
+    };
+    rig.form("Set", schema(vec![field("o", kind)]));
+
+    let transcript = rig.transcript();
+    assert!(transcript.contains(&"The agent asked a question that lott cannot show".to_owned()));
+    assert!(
+        transcript
+            .iter()
+            .all(|line| !line.starts_with("Cancelled · "))
+    );
+}
+
+// Scenario: elicitation > Note after a question > Question that the agent withdrew
+#[test]
+fn a_question_that_the_agent_withdrew_writes_no_note() {
+    let mut rig = Rig::new();
+    rig.form("Which database?", schema(vec![text("name")]));
+
+    rig.update_for("s1", SessionUpdate::RequestEnded("q1".into()));
+
+    assert!(
+        rig.transcript()
+            .iter()
+            .all(|line| !line.contains("Which database?"))
+    );
+}

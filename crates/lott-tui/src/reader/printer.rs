@@ -573,7 +573,7 @@ impl Printer {
                 let word = match note.kind {
                     // The status line of the mode tells the end of a turn.
                     NoteKind::Summary => return,
-                    NoteKind::Information => "Note:",
+                    NoteKind::Information | NoteKind::Question => "Note:",
                     NoteKind::Warning => "Note (warning):",
                     NoteKind::Error => "Note (error):",
                 };

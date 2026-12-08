@@ -5,6 +5,7 @@
 //! each malformed item and sets the `flawed` mark.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lott_core::model::{
@@ -100,19 +101,27 @@ pub(crate) fn content_block(value: &Value) -> Option<ContentBlock> {
         "text" => ContentBlock::Text(string(block, "text")?),
         "image" | "audio" => {
             let mime_type = string(block, "mimeType")?;
-            let size = base64_size(block.get("data")?.as_str()?);
+            let encoded = block.get("data")?.as_str()?;
+            let size = base64_size(encoded);
+            let data = decode_base64(encoded).map(Arc::<[u8]>::from);
             if kind == "image" {
                 ContentBlock::Image {
                     mime_type,
                     size,
-                    data: None,
+                    data,
                 }
             } else {
-                ContentBlock::Audio { mime_type, size }
+                ContentBlock::Audio {
+                    mime_type,
+                    size,
+                    data,
+                }
             }
         }
         "resource_link" => ContentBlock::ResourceLink {
             name: string(block, "name")?,
+            title: string(block, "title"),
+            description: string(block, "description"),
             uri: string(block, "uri")?,
             size: block.get("size").and_then(Value::as_u64),
             mime_type: string(block, "mimeType"),
@@ -136,6 +145,33 @@ pub(crate) fn content_block(value: &Value) -> Option<ContentBlock> {
             type_name: other.to_owned(),
         },
     })
+}
+
+/// Decode standard RFC 4648 base64. Padding is optional. Return `None` for
+/// a character outside the alphabet.
+pub(crate) fn decode_base64(data: &str) -> Option<Vec<u8>> {
+    let data = data.trim_end_matches('=');
+    let mut bytes = Vec::with_capacity(data.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    for byte in data.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(((buffer >> bits) & 0xFF) as u8);
+        }
+    }
+    // One character alone cannot hold a whole byte.
+    (bits < 6).then_some(bytes)
 }
 
 /// The number of bytes of base64 data after the decoding.

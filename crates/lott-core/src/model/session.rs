@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::composer::Draft;
@@ -16,9 +17,9 @@ use super::content::{
 use super::field::Field;
 use super::shell::ShellCommand;
 use super::timeline::{
-    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, NoteKind,
-    Notice, PermissionOutcome, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent,
-    ToolKind, ToolStatus,
+    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, Notice,
+    PermissionOutcome, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent, ToolKind,
+    ToolStatus,
 };
 
 /// One conversation with the agent.
@@ -682,9 +683,56 @@ impl Session {
             SessionUpdate::Plan { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let newest = self.newest_item;
+        let media = update.carries_media();
         self.apply_update(update, time, now);
+        if media {
+            self.limit_media();
+        }
+        self.end_thought(newest, now);
         self.track_turn(before, now);
         self.track_plans(before, updated_plan);
+    }
+
+    /// Keep at most [`MEDIA_LIMIT`] bytes of media data. The oldest blocks
+    /// lose their data first, and keep their labels.
+    fn limit_media(&mut self) {
+        let mut total: u64 = 0;
+        for item in self.timeline.items() {
+            for_each_media(item, &mut |size, data| {
+                if data.is_some() {
+                    total += size;
+                }
+            });
+        }
+        if total <= MEDIA_LIMIT {
+            return;
+        }
+        for item in self.timeline.items_mut() {
+            for_each_media_mut(item, &mut |size, data| {
+                if total > MEDIA_LIMIT && data.take().is_some() {
+                    total -= size;
+                }
+            });
+        }
+    }
+
+    /// A thought ends when another item gets the newest update, and when the
+    /// session is not `running`.
+    fn end_thought(&mut self, before: Option<usize>, now: Instant) {
+        let moved = self.newest_item != before;
+        for place in [before, self.newest_item].into_iter().flatten() {
+            let ends = (moved && Some(place) == before) || self.activity() != Activity::Running;
+            if ends
+                && let Some(Item::Message(message)) = self.timeline.items().get(place)
+                && message.kind == MessageKind::Thought
+                && message.thought_clock.first.is_some()
+                && message.thought_clock.end.is_none()
+                && let Item::Message(message) = self.timeline.at_mut(place)
+            {
+                message.thought_clock.end = Some(now);
+            }
+        }
     }
 
     /// Take the row of a plan away when the session is `idle` and the plan has
@@ -734,7 +782,9 @@ impl Session {
 
     fn apply_update(&mut self, update: SessionUpdate, time: Option<SystemTime>, now: Instant) {
         match update {
-            SessionUpdate::MessageChunk { kind, id, block } => self.message_chunk(kind, id, block),
+            SessionUpdate::MessageChunk { kind, id, block } => {
+                self.message_chunk(kind, id, block, time.map(|_| now))
+            }
             SessionUpdate::Message { kind, id, content } => {
                 let (place, item) = self
                     .timeline
@@ -748,6 +798,10 @@ impl Session {
                         prompt.echoed = true;
                     }
                     content.apply_list(&mut message.content);
+                    // The first update of a live thought starts its clock.
+                    if kind == MessageKind::Thought && message.thought_clock.first.is_none() {
+                        message.thought_clock.first = time.map(|_| now);
+                    }
                 }
                 self.newest_item = Some(place);
             }
@@ -950,7 +1004,27 @@ impl Session {
 
     /// A chunk with an ID joins the item with that ID. A chunk without an ID
     /// joins the last item when that item has the same kind and no ID.
-    fn message_chunk(&mut self, kind: MessageKind, id: Option<MessageId>, block: ContentBlock) {
+    fn message_chunk(
+        &mut self,
+        kind: MessageKind,
+        id: Option<MessageId>,
+        block: ContentBlock,
+        live: Option<Instant>,
+    ) {
+        self.message_chunk_at(kind, id, block);
+        // The first chunk of a live thought starts its clock.
+        if kind == MessageKind::Thought
+            && let Some(place) = self.newest_item
+            && let Some(Item::Message(message)) = self.timeline.items().get(place)
+            && message.thought_clock.first.is_none()
+            && let Some(now) = live
+            && let Item::Message(message) = self.timeline.at_mut(place)
+        {
+            message.thought_clock.first = Some(now);
+        }
+    }
+
+    fn message_chunk_at(&mut self, kind: MessageKind, id: Option<MessageId>, block: ContentBlock) {
         if let Some(id) = id {
             let (place, item) = self
                 .timeline
@@ -1247,33 +1321,84 @@ impl Session {
         self.reported = state;
     }
 
-    /// The note of the stop reason, then the summary of the turn.
+    /// The one turn end row: the stop note, the time and the tokens.
     fn write_turn_end(
         &mut self,
         stop: Option<&StopReason>,
         usage: Option<TokenUse>,
         elapsed: Duration,
     ) {
-        if let Some((kind, text)) = crate::turn::stop_note(stop) {
-            let place = self.timeline.push(Item::Note(Note { kind, text }));
-            self.newest_item = Some(place);
-        }
-        if matches!(stop, Some(StopReason::Error(_))) {
-            return;
-        }
-        let mut text = format!("Done in {}", crate::turn::format_elapsed(elapsed));
-        if let Some(usage) = usage {
-            text.push_str(&format!(
-                " · {} in · {} out",
-                crate::turn::format_tokens(usage.input),
-                crate::turn::format_tokens(usage.output)
-            ));
-        }
-        let place = self.timeline.push(Item::Note(Note {
-            kind: NoteKind::Summary,
-            text,
-        }));
+        let (kind, text) = crate::turn::turn_end_row(stop, usage, elapsed);
+        let place = self.timeline.push(Item::Note(Note { kind, text }));
         self.newest_item = Some(place);
+    }
+}
+
+impl SessionUpdate {
+    /// The update adds an image or an audio block that has data.
+    fn carries_media(&self) -> bool {
+        let has_data = |block: &ContentBlock| {
+            matches!(
+                block,
+                ContentBlock::Image { data: Some(_), .. }
+                    | ContentBlock::Audio { data: Some(_), .. }
+            )
+        };
+        let tool_has_data = |content: &ToolContent| matches!(content, ToolContent::Content(block) if has_data(block));
+        match self {
+            SessionUpdate::MessageChunk { block, .. } => has_data(block),
+            SessionUpdate::Message {
+                content: Field::Value(blocks),
+                ..
+            } => blocks.iter().any(has_data),
+            SessionUpdate::ToolCall(call) => {
+                matches!(&call.content, Field::Value(items) if items.iter().any(tool_has_data))
+            }
+            SessionUpdate::ToolCallContentChunk { content, .. } => tool_has_data(content),
+            _ => false,
+        }
+    }
+}
+
+/// The most media data that a session keeps, in bytes.
+pub const MEDIA_LIMIT: u64 = 50 * 1024 * 1024;
+
+/// The size and the data of each image block and audio block of `item`.
+fn for_each_media(item: &Item, visit: &mut impl FnMut(u64, &Option<Arc<[u8]>>)) {
+    let mut blocks: Vec<&ContentBlock> = Vec::new();
+    match item {
+        Item::Message(message) => blocks.extend(&message.content),
+        Item::ToolCall(call) => blocks.extend(call.content.iter().filter_map(|c| match c {
+            ToolContent::Content(block) => Some(block),
+            _ => None,
+        })),
+        _ => {}
+    }
+    for block in blocks {
+        if let ContentBlock::Image { size, data, .. } | ContentBlock::Audio { size, data, .. } =
+            block
+        {
+            visit(*size, data);
+        }
+    }
+}
+
+fn for_each_media_mut(item: &mut Item, visit: &mut impl FnMut(u64, &mut Option<Arc<[u8]>>)) {
+    let mut blocks: Vec<&mut ContentBlock> = Vec::new();
+    match item {
+        Item::Message(message) => blocks.extend(&mut message.content),
+        Item::ToolCall(call) => blocks.extend(call.content.iter_mut().filter_map(|c| match c {
+            ToolContent::Content(block) => Some(block),
+            _ => None,
+        })),
+        _ => {}
+    }
+    for block in blocks {
+        if let ContentBlock::Image { size, data, .. } | ContentBlock::Audio { size, data, .. } =
+            block
+        {
+            visit(*size, data);
+        }
     }
 }
 
@@ -1351,8 +1476,10 @@ pub struct TurnEnd {
 /// The token use of one turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenUse {
-    pub input: u64,
-    pub output: u64,
+    /// `None`: not reported.
+    pub input: Option<u64>,
+    /// `None`: not reported.
+    pub output: Option<u64>,
     pub total: u64,
     /// `None`: not reported.
     pub thought: Option<u64>,

@@ -419,17 +419,10 @@ fn row_with(rows: &[String], text: &str) -> u16 {
     u16::try_from(at).unwrap()
 }
 
-/// The cells of `row` from column 1 to `last` have the plane `user_background`.
+/// The cells of `row` from column 0 to `last` have the plane `user_background`.
 fn assert_plane(buffer: &ratatui::buffer::Buffer, row: u16, last: u16) {
-    for x in 1..=last {
+    for x in 0..=last {
         assert_eq!(
-            buffer[(x, row)].bg,
-            ratatui::style::Color::DarkGray,
-            "({x}, {row})"
-        );
-    }
-    for x in [0, last + 1] {
-        assert_ne!(
             buffer[(x, row)].bg,
             ratatui::style::Color::DarkGray,
             "({x}, {row})"
@@ -447,8 +440,8 @@ fn the_queue_rows_are_on_the_plane() {
 
     let rows = render(&state, 80, 24, base);
     let buffer = cells(&state, 80, 24, base);
-    assert_plane(&buffer, row_with(&rows, "a "), 78);
-    assert_plane(&buffer, row_with(&rows, "b "), 78);
+    assert_plane(&buffer, row_with(&rows, "a "), 79);
+    assert_plane(&buffer, row_with(&rows, "b "), 79);
     assert!(
         rows.iter()
             .all(|row| !row.contains('▄') && !row.contains('▀')),
@@ -478,7 +471,7 @@ fn the_sending_row_is_on_the_plane() {
 
     let rows = render(&state, 80, 24, base);
     let buffer = cells(&state, 80, 24, base);
-    assert_plane(&buffer, row_with(&rows, "use the other file"), 78);
+    assert_plane(&buffer, row_with(&rows, "use the other file"), 79);
 }
 
 // Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows at the smallest screen
@@ -498,7 +491,7 @@ fn the_queue_rows_fit_the_smallest_screen() {
         row[19..39].iter().collect::<String>(),
         "queued · Alt+Up edit"
     );
-    assert_plane(&buffer, y, 38);
+    assert_plane(&buffer, y, 39);
 }
 
 // Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows on the plane
@@ -512,7 +505,7 @@ fn the_more_row_is_on_the_plane() {
 
     let rows = render(&state, 80, 24, base);
     let buffer = cells(&state, 80, 24, base);
-    assert_plane(&buffer, row_with(&rows, "+2 more"), 78);
+    assert_plane(&buffer, row_with(&rows, "+2 more"), 79);
 }
 
 // ---- The act of a turn ----

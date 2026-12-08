@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::model::{Item, Session, SessionId, ToolContent};
+use crate::model::{ContentBlock, Item, Session, SessionId, ToolContent};
 use crate::shell::Overlay;
 use crate::transcript::source::{self, ChildInfo};
-use crate::transcript::viewer::{CodeList, Jump, Search};
+use crate::transcript::viewer::{CodeList, Jump, MediaChoice, MediaList, Search};
 use crate::transcript::{self, CursorMove, ViewerFrame, ViewerState};
 use crate::{CopyRequest, Key, KeyCode, ModelCommand, State};
 
@@ -29,6 +29,35 @@ pub struct ExportRequest {
 const NOTHING_TO_STOP: &str = "Nothing to stop here";
 const CANNOT_STOP: &str = "The agent does not let you stop this";
 const NO_SUBAGENT: &str = "No subagent here";
+const NO_MEDIA: &str = "No media here";
+const MEDIA_GONE: &str = "The data of this item is gone";
+const MEDIA_TYPE: &str = "lott cannot open this type";
+const MEDIA_FAILED: &str = "The system viewer did not open the file";
+
+/// The extension of the file of a media type, or `None` for a type that
+/// `lott` does not open.
+fn media_extension(mime_type: &str) -> Option<&'static str> {
+    let mime = mime_type.split(';').next().unwrap_or_default().trim();
+    Some(match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "audio/wav" => "wav",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        _ => return None,
+    })
+}
+
+/// The bytes of a media item that the host writes to a file in `media/` of
+/// the cache directory, and opens with the system viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaRequest {
+    pub data: std::sync::Arc<[u8]>,
+    /// The extension of the file, from the media table.
+    pub extension: &'static str,
+}
 
 /// The footer message of a copy of `text`.
 fn copied(text: &str) -> String {
@@ -231,6 +260,11 @@ impl State {
         self.viewer.list.is_some()
     }
 
+    /// Whether the list of the media blocks of the viewer is open.
+    pub(crate) fn viewer_media_open(&self) -> bool {
+        self.viewer.media.is_some()
+    }
+
     /// A key of the viewer, by the ID of its action.
     pub(crate) fn run_viewer(&mut self, id: &str) {
         let rows = self.viewer_rows();
@@ -306,6 +340,7 @@ impl State {
                     self.say(NOTHING_TO_STOP.to_owned());
                 }
             }
+            "view.open_media" => self.open_media(),
             "view.open_subagent" => {
                 if self.cursor_is_subagent(true) {
                     self.viewer_open_subagent();
@@ -480,6 +515,123 @@ impl State {
     fn copy_cursor_item(&mut self) {
         if let Some(text) = self.cursor_source() {
             self.copy_text(text);
+        }
+    }
+
+    /// The media blocks of the item of the cursor.
+    fn cursor_media(&self) -> Vec<MediaChoice> {
+        let Some(session) = self.on_screen() else {
+            return Vec::new();
+        };
+        let Some(item) = transcript::viewer_cursor(session)
+            .and_then(|index| session.timeline.items().get(index))
+        else {
+            return Vec::new();
+        };
+        let mut blocks: Vec<&ContentBlock> = Vec::new();
+        match item {
+            Item::Message(message) => blocks.extend(&message.content),
+            Item::ToolCall(call) => {
+                blocks.extend(call.content.iter().filter_map(|content| match content {
+                    ToolContent::Content(block) => Some(block),
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+        blocks
+            .into_iter()
+            .filter_map(|block| match block {
+                ContentBlock::Image {
+                    mime_type,
+                    size,
+                    data,
+                } => Some((false, mime_type, size, data)),
+                ContentBlock::Audio {
+                    mime_type,
+                    size,
+                    data,
+                } => Some((true, mime_type, size, data)),
+                _ => None,
+            })
+            .map(|(audio, mime_type, size, data)| MediaChoice {
+                audio,
+                mime_type: mime_type.clone(),
+                size: *size,
+                data: data.clone(),
+            })
+            .collect()
+    }
+
+    /// `view.open_media`.
+    fn open_media(&mut self) {
+        let mut choices = self.cursor_media();
+        match choices.len() {
+            0 => self.say(NO_MEDIA.to_owned()),
+            1 => self.open_choice(&choices.remove(0)),
+            _ => {
+                self.viewer.media = Some(MediaList {
+                    choices,
+                    selected: 0,
+                });
+            }
+        }
+    }
+
+    /// Ask the host to open one media block with the system viewer.
+    fn open_choice(&mut self, choice: &MediaChoice) {
+        let Some(extension) = media_extension(&choice.mime_type) else {
+            self.say(MEDIA_TYPE.to_owned());
+            return;
+        };
+        match &choice.data {
+            Some(data) => {
+                self.media_request = Some(MediaRequest {
+                    data: data.clone(),
+                    extension,
+                });
+            }
+            None => self.say(MEDIA_GONE.to_owned()),
+        }
+    }
+
+    /// A key while the list of media blocks is open.
+    pub(crate) fn viewer_media_key(&mut self, key: Key, now: Instant) {
+        if key == Key::ctrl('c') {
+            self.viewer.media = None;
+            let armed = self.quit_armed.take();
+            self.cancel_or_quit(armed, now);
+            return;
+        }
+        let Some(list) = self.viewer.media.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.viewer.media = None,
+            KeyCode::Up | KeyCode::Char('k') => list.selected = list.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                list.selected = (list.selected + 1).min(list.choices.len().saturating_sub(1));
+            }
+            KeyCode::Enter => {
+                if let Some(list) = self.viewer.media.take()
+                    && let Some(choice) = list.choices.get(list.selected)
+                {
+                    self.open_choice(choice);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Take the media item that the host must open with the system viewer.
+    pub fn take_media_request(&mut self) -> Option<MediaRequest> {
+        self.media_request.take()
+    }
+
+    /// The system viewer started or failed.
+    pub(crate) fn media_opened(&mut self, outcome: crate::OpenOutcome) {
+        if outcome == crate::OpenOutcome::Failed {
+            self.say(MEDIA_FAILED.to_owned());
         }
     }
 

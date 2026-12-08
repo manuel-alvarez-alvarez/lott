@@ -575,6 +575,20 @@ impl State {
             None => self.requests.retain(|r| r.id != request.id),
         }
         self.questions.remove(&request.id);
+        if let (Some(id), RequestKind::Question(question)) = (&session, &request.kind) {
+            let result = match &answer {
+                QuestionAnswer::Form(_) | QuestionAnswer::AcceptUrl => "Answered",
+                QuestionAnswer::Decline => "Declined",
+                QuestionAnswer::Cancel => "Cancelled",
+            };
+            let message = crate::safe_text(&question.message).replace(['\n', '\r'], " ");
+            if let Some(target) = self.sessions.get_mut(id) {
+                target.timeline.push(Item::Note(Note {
+                    kind: NoteKind::Question,
+                    text: format!("{result} · {message}"),
+                }));
+            }
+        }
         let accepted_url = matches!(answer, QuestionAnswer::AcceptUrl);
         let complete = matches!(&request.kind, RequestKind::Question(q) if q.complete);
         self.commands.push(ModelCommand::AnswerQuestion {

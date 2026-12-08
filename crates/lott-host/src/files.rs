@@ -32,6 +32,8 @@ pub enum LottFile {
     Quarantine,
     /// The directory of the installed registry agents.
     Agents,
+    /// The directory of the files of the images and the audio that the user opens.
+    Media,
 }
 
 impl LottFile {
@@ -44,13 +46,16 @@ impl LottFile {
             LottFile::Registry => "registry.json",
             LottFile::Quarantine => "quarantine.json",
             LottFile::Agents => "agents",
+            LottFile::Media => "media",
         }
     }
 
     pub fn place(self) -> Place {
         match self {
             LottFile::History | LottFile::Sessions | LottFile::Consent => Place::State,
-            LottFile::Registry | LottFile::Quarantine | LottFile::Agents => Place::Cache,
+            LottFile::Registry | LottFile::Quarantine | LottFile::Agents | LottFile::Media => {
+                Place::Cache
+            }
         }
     }
 }

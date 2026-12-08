@@ -187,7 +187,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.ui.hyperlinks, Switch::Auto);
     assert_eq!(s.ui.max_width, 0);
     assert_eq!(s.transcript.detail, Detail::Compact);
-    assert_eq!(s.transcript.thoughts, Thoughts::Shown);
+    assert_eq!(s.transcript.thoughts, Thoughts::Folded);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.transcript.failed_output_lines, 20);
     assert_eq!(s.transcript.diff_lines, 40);
@@ -603,6 +603,7 @@ fn each_file_of_lott_is_in_the_directory_of_its_row() {
         (LottFile::Consent, state.join("consent.json")),
         (LottFile::Registry, cache.join("registry.json")),
         (LottFile::Agents, cache.join("agents")),
+        (LottFile::Media, cache.join("media")),
     ] {
         assert_eq!(dirs.path(file), path, "{file:?}");
     }

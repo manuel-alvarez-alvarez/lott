@@ -128,13 +128,13 @@ fn transcript_rows(state: &State, columns: u16, rows: u16) -> Vec<String> {
 /// The half row `▄` above a user message, on a screen of `columns` columns,
 /// with no trailing space.
 fn lower_half(columns: usize) -> String {
-    format!(" {}", "▄".repeat(columns - 2))
+    "▄".repeat(columns)
 }
 
 /// The half row `▀` below a user message, on a screen of `columns` columns,
 /// with no trailing space.
 fn upper_half(columns: usize) -> String {
-    format!(" {}", "▀".repeat(columns - 2))
+    "▀".repeat(columns)
 }
 
 fn row_text(buffer: &Buffer, y: u16) -> String {
@@ -284,7 +284,7 @@ fn image_block_between_texts_shows_on_its_own_line_between_them() {
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
     " ◇  Before                              "
-    "    [Image: image/png, 2.0 KiB]         "
+    "    ▣ Image · image/png · 2.0 KiB       "
     "    After                               "
     "                                        "
     "                                        "
@@ -373,12 +373,10 @@ fn user_message_shows_literal_markdown_marks_and_user_background() {
         row_text(buffer, 1).trim_end(),
         " »  use **bold** and # here"
     );
-    // The plane covers column 1 to the column before the last.
+    // The plane covers column 0 to the last column.
     for x in 0..40 {
-        let plane = (1..=38).contains(&x);
-        assert_eq!(
+        assert!(
             buffer[(x, 1)].bg == Color::DarkGray,
-            plane,
             "user_background on cell {x}"
         );
     }
@@ -397,10 +395,10 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_snapshot!(terminal.backend(), @r#"
-    " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ "
+    "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"
     " »  first                               "
     "    second                              "
-    " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ "
+    "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
     "                                        "
     "                                        "
     " ⠋  Working 0s                          "
@@ -431,6 +429,8 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
                 ContentBlock::Text("see".into()),
                 ContentBlock::ResourceLink {
                     name: "main.rs".into(),
+                    title: None,
+                    description: None,
                     uri: "file:///work/src/main.rs".into(),
                     size: None,
                     mime_type: None,
@@ -446,11 +446,11 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
-    " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ "
+    "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"
     " »  see                                 "
     "    @src/main.rs                        "
     "    [Image #1]                          "
-    " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ "
+    "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
     "                                        "
     "                                        "
     "────────────────────────────────────────"
@@ -470,6 +470,8 @@ fn user_message_shows_absolute_path_for_file_outside_session_directory() {
             prompt: PromptId(1),
             content: vec![ContentBlock::ResourceLink {
                 name: "hosts".into(),
+                title: None,
+                description: None,
                 uri: "file:///etc/hosts".into(),
                 size: None,
                 mime_type: None,
@@ -850,11 +852,22 @@ fn non_text_blocks_render_each_row_of_the_block_table() {
         ContentBlock::Audio {
             mime_type: "audio/wav".into(),
             size: 4096,
+            data: None,
         },
         ContentBlock::ResourceLink {
             name: "spec".into(),
+            title: None,
+            description: None,
             uri: "https://a.example/spec".into(),
             size: None,
+            mime_type: None,
+        },
+        ContentBlock::ResourceLink {
+            name: "spec".into(),
+            title: Some("The spec".into()),
+            description: None,
+            uri: "https://a.example/spec".into(),
+            size: Some(2048),
             mime_type: None,
         },
         ContentBlock::Resource {
@@ -891,11 +904,12 @@ fn non_text_blocks_render_each_row_of_the_block_table() {
 
     let rows = transcript_rows(&state, 60, 14);
     assert_eq!(
-        &rows[..7],
+        &rows[..8],
         [
-            " ◇  [Image: image/png, 2.0 KiB]",
-            "    [Audio: audio/wav, 4.0 KiB]",
-            "    spec (https://a.example/spec)",
+            " ◇  ▣ Image · image/png · 2.0 KiB",
+            "    ♪ Audio · audio/wav · 4.0 KiB",
+            "    ↗ spec",
+            "    ↗ The spec · 2.0 KiB",
             "    ▸ file:///work/a.rs (40 lines)",
             "    [File: file:///work/a.pdf, application/pdf, 512 B]",
             "    [File: file:///work/a.bin, 512 B]",
@@ -947,26 +961,28 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
 // Scenario: transcript > Folded thoughts > Long first line
 #[test]
 fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending() {
+    let base = Instant::now();
+    let at = |seconds: u64| base + std::time::Duration::from_secs(seconds);
     let mut state = folded_thoughts();
-    state.update(opened("s1"));
-    state.update(running("s1"));
-    state.update(update("s1", thought_chunk(None, "Read the file\n")));
-    state.update(update("s1", thought_chunk(None, "Check the port")));
+    state.update_at(opened("s1"), base);
+    state.update_at(running("s1"), base);
+    state.update_at(update("s1", thought_chunk(None, "Read the file\n")), base);
+    state.update_at(update("s1", thought_chunk(None, "Check the port")), at(2));
 
-    // Streaming: newest non-empty line.
+    // Streaming: the time since the first chunk and the newest line.
     assert_eq!(
-        transcript_rows(&state, 40, 10)[0],
-        " ∴  Thought · Check the port"
+        transcript_rows_at(&state, 40, 10, at(3))[0],
+        " ∴  Thinking 3s · Check the port"
     );
 
-    // Ended when an agent message arrives: first non-empty line.
-    state.update(update("s1", agent_chunk(None, "Done")));
+    // Ended when an agent message arrives: the duration and the first line.
+    state.update_at(update("s1", agent_chunk(None, "Done")), at(8));
     assert_eq!(
-        transcript_rows(&state, 40, 10)[0],
-        " ∴  Thought · Read the file"
+        transcript_rows_at(&state, 40, 10, at(9))[0],
+        " ∴  Thought 8s · Read the file"
     );
 
-    // Long first line truncated to 40 columns with `…`.
+    // Long first line truncated to 40 columns with `…` in column 38.
     let mut long_state = folded_thoughts();
     long_state.update(opened("s1"));
     long_state.update(update("s1", thought_chunk(None, &"x".repeat(100))));
@@ -975,8 +991,27 @@ fn folded_thoughts_show_newest_line_while_streaming_and_first_line_after_ending(
     assert!(row.ends_with('…'));
 }
 
-// Scenario: transcript > Shown and hidden thoughts > Shown thought
-// Scenario: transcript > Shown and hidden thoughts > Hidden thought
+/// The rows of the transcript at `now`, with no trailing space.
+fn transcript_rows_at(state: &State, columns: u16, rows: u16, now: Instant) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(state, frame, now))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    let area = lott_tui::regions(state, buffer.area).transcript;
+    (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+// Scenario: transcript > Thought modes > Shown thought
+// Scenario: transcript > Thought modes > Hidden thought
 #[test]
 fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     let mut shown_settings = Settings::default();
@@ -1858,7 +1893,7 @@ const JADE: Color = Color::Rgb(0x3f, 0xd6, 0xa0);
 
 // Scenario: transcript > Look of a user message > Plane as wide as the text
 #[test]
-fn the_plane_of_a_user_message_covers_column_1_to_the_column_before_the_last() {
+fn the_plane_of_a_user_message_covers_column_0_to_the_last_column() {
     let mut state = State::default();
     state.update(opened("s1"));
     typed(&mut state, "hi");
@@ -1866,15 +1901,12 @@ fn the_plane_of_a_user_message_covers_column_1_to_the_column_before_the_last() {
 
     let terminal = draw(&state, 80, 12);
     let buffer = terminal.backend().buffer();
-    for x in 1..=78 {
+    for x in 0..=79 {
         assert_eq!(
             buffer[(x, 1)].bg,
             Color::DarkGray,
             "user_background, column {x}"
         );
-    }
-    for x in [0, 79] {
-        assert_ne!(buffer[(x, 1)].bg, Color::DarkGray, "no plane, column {x}");
     }
 }
 
@@ -1899,11 +1931,8 @@ fn the_plane_is_under_each_row_of_a_wrapped_message() {
     assert!(rows[2].starts_with("    "), "{rows:#?}");
     assert!(rows[2].trim().chars().count() < 47, "{rows:#?}");
     for y in [1, 2] {
-        for x in 1..=50 {
+        for x in 0..=51 {
             assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
-        }
-        for x in [0, 51] {
-            assert_ne!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
         }
     }
 }
@@ -1920,11 +1949,8 @@ fn the_block_fits_the_smallest_screen() {
     let buffer = terminal.backend().buffer();
     let rows = transcript_rows(&state, 40, 10);
     assert_eq!(rows[1], " »  fix");
-    for x in 1..=38 {
+    for x in 0..=39 {
         assert_eq!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
-    }
-    for x in [0, 39] {
-        assert_ne!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
     }
 }
 
@@ -1943,16 +1969,16 @@ fn the_block_at_60_columns_matches_the_sketch() {
 
     let rows = transcript_rows(&state, 60, 14);
     let sketch = [
-        " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+        "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
         " »  refactor the parser so that it reports the        14:02",
         "    column of each error",
-        " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+        "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
     ];
     assert_eq!(&rows[..4], sketch);
     let terminal = draw(&state, 60, 14);
     let buffer = terminal.backend().buffer();
     for y in [1, 2] {
-        for x in 1..=58 {
+        for x in 0..=59 {
             assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
         }
     }
@@ -1969,11 +1995,8 @@ fn the_half_rows_fit_the_smallest_screen() {
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     for (y, glyph) in [(0, "▄"), (2, "▀")] {
-        for x in 1..=38 {
+        for x in 0..=39 {
             assert_eq!(buffer[(x, y)].symbol(), glyph, "({x}, {y})");
-        }
-        for x in [0, 39] {
-            assert_eq!(buffer[(x, y)].symbol(), " ", "({x}, {y})");
         }
     }
 }
@@ -2029,7 +2052,7 @@ fn the_half_row_follows_a_body_with_no_empty_row() {
     assert_eq!(rows[body + 2], " »  retry", "{rows:#?}");
 }
 
-// Scenario: transcript > Shown and hidden thoughts > Shown thought
+// Scenario: transcript > Thought modes > Shown thought
 #[test]
 fn the_card_of_a_thought_is_a_plane_as_wide_as_its_widest_row() {
     let mut state = rgb_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
@@ -2177,7 +2200,7 @@ fn the_gutter_shows_only_ascii_with_ui_ascii() {
     assert_eq!(rows[0], "");
     assert_eq!(rows[1], " >  hi");
     assert_eq!(rows[2], "");
-    assert_eq!(rows[3], " :  plan");
+    assert_eq!(rows[3], " :  Thought - plan");
     assert_eq!(rows[5], " ~  ok");
     assert_eq!(rows[7], format!(" $  Run{}x", " ".repeat(31)));
     let buffer = terminal.backend().buffer();
@@ -2281,6 +2304,9 @@ fn the_time_is_on_the_plane() {
     for x in 74..=78 {
         assert_eq!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
     }
+    // One column of the plane is after the time.
+    assert_eq!(buffer[(79, 1)].symbol(), " ");
+    assert_eq!(buffer[(79, 1)].bg, Color::DarkGray);
 }
 
 // Scenario: transcript > Attachments in a user message > Attachments on the plane
@@ -2296,6 +2322,8 @@ fn the_attachments_are_on_the_plane() {
                 ContentBlock::Text("see".into()),
                 ContentBlock::ResourceLink {
                     name: "main.rs".into(),
+                    title: None,
+                    description: None,
                     uri: "file:///work/src/main.rs".into(),
                     size: None,
                     mime_type: None,
@@ -2316,7 +2344,7 @@ fn the_attachments_are_on_the_plane() {
                 .starts_with(text),
             "{rows:#?}"
         );
-        for x in 1..=78 {
+        for x in 0..=79 {
             assert_eq!(buffer[(x, y as u16)].bg, Color::DarkGray, "({x}, {y})");
         }
     }
@@ -2338,7 +2366,7 @@ fn the_sticky_row_is_on_the_plane_with_no_half_row() {
     let rows = transcript_rows(&state, 80, 14);
     assert_eq!(rows[0], " »  explain the port race");
     assert!(!rows[0].contains("14:02"), "{rows:#?}");
-    for x in 1..=78 {
+    for x in 0..=79 {
         assert_eq!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
     }
     assert!(
@@ -2368,7 +2396,7 @@ fn the_sticky_row_fits_the_smallest_screen() {
     assert!(rows[0].ends_with('…'), "{rows:#?}");
     // The `…` is in column 38.
     assert_eq!(rows[0].chars().count(), 39, "{rows:#?}");
-    for x in 1..=38 {
+    for x in 0..=39 {
         assert_eq!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
     }
 }
@@ -4234,4 +4262,53 @@ fn the_row_under_a_cut_diff_names_the_key_of_the_hint_rule() {
         Some("… +2 lines · Ctrl+R review"),
         "{body:?}"
     );
+}
+
+// Scenario: transcript > Blocks that are not text > Resource link in full detail
+#[test]
+fn a_resource_link_in_full_detail_shows_its_uri_and_its_description() {
+    let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Full;
+    let mut state = State::new(settings, Vec::new());
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block: ContentBlock::ResourceLink {
+                name: "spec".into(),
+                title: None,
+                description: Some("The API spec".into()),
+                uri: "https://a.example/spec".into(),
+                size: None,
+                mime_type: None,
+            },
+        },
+    ));
+
+    let rows = transcript_rows(&state, 60, 10);
+    assert_eq!(
+        &rows[..3],
+        [
+            " ◇  ↗ spec",
+            "    https://a.example/spec",
+            "    The API spec"
+        ]
+    );
+}
+
+// Scenario: app-shell > Gutter and text column > Plane in the last column
+#[test]
+fn the_plane_and_the_half_row_of_a_user_message_reach_the_last_column() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "hi");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(79, 1)].symbol(), " ");
+    assert_eq!(buffer[(79, 1)].bg, Color::DarkGray);
+    assert_eq!(buffer[(79, 0)].symbol(), "▄");
 }

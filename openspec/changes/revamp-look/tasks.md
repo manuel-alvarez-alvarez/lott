@@ -118,10 +118,10 @@ Removed: `tool-calls`: Compact detail, Failed tool call in compact detail, Runni
 
 Part `transcript items`.
 
-- [ ] 2.1 Draw the plane and the half rows of a user message, the sticky prompt and the prompt rows of the live area from column 0 to the last column.
-- [ ] 2.2 Fold the thoughts by default, with `Thinking` and `Thought`, the duration and one line.
-- [ ] 2.3 Write the Question note, the one turn end row and the note of a request error.
-- [ ] 2.4 Keep the media data, show the media labels and the resource links, and add `view.open_media`.
+- [x] 2.1 Draw the plane and the half rows of a user message, the sticky prompt and the prompt rows of the live area from column 0 to the last column.
+- [x] 2.2 Fold the thoughts by default, with `Thinking` and `Thought`, the duration and one line.
+- [x] 2.3 Write the Question note, the one turn end row and the note of a request error.
+- [x] 2.4 Keep the media data, show the media labels and the resource links, and add `view.open_media`.
 
 Requirements:
 

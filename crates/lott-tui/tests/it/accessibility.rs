@@ -321,8 +321,8 @@ fn the_overlays_draw_only_ascii() {
     ascii_after("finished turn", |s| {
         s.update(session_update(SessionUpdate::TurnUsage(
             lott_core::model::TokenUse {
-                input: 12345,
-                output: 950,
+                input: Some(12345),
+                output: Some(950),
                 total: 13295,
                 thought: None,
                 cached_read: None,
@@ -1245,7 +1245,7 @@ fn the_half_rows_are_empty_rows_in_ascii() {
     assert_eq!(text(3), "");
     assert_eq!(text(4), " ~  c");
     // The plane stays under the row of the message.
-    for x in 1..=58 {
+    for x in 0..=59 {
         assert_eq!(
             buffer[(x, 2)].bg,
             ratatui::style::Color::DarkGray,
@@ -1358,4 +1358,30 @@ fn item_in_ascii() {
         .map(|x| buffer[(x, y)].symbol())
         .collect();
     assert!(row.trim_end().ends_with("* 4s"), "{row:?}");
+}
+
+// Scenario: transcript > Blocks that are not text > Media in ASCII
+#[test]
+fn an_image_label_has_the_ascii_icon_and_keeps_its_separators() {
+    let mut state = conversation(|s| s.ui.ascii = true);
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update: SessionUpdate::MessageChunk {
+            kind: MessageKind::Agent,
+            id: Some("m1".into()),
+            block: ContentBlock::Image {
+                mime_type: "image/png".into(),
+                size: 2048,
+                data: None,
+            },
+        },
+    })));
+
+    let rows = screen_rows(&state, 60, 20);
+    assert!(
+        rows.iter()
+            .any(|row| row.trim() == "~  i Image · image/png · 2.0 KiB"),
+        "{rows:#?}"
+    );
 }

@@ -224,7 +224,7 @@ impl Default for Transcript {
     fn default() -> Self {
         Transcript {
             detail: Detail::Compact,
-            thoughts: Thoughts::Shown,
+            thoughts: Thoughts::Folded,
             tool_output_lines: 5,
             failed_output_lines: 20,
             diff_lines: 40,

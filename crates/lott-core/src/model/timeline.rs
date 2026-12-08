@@ -198,6 +198,27 @@ pub struct Message {
     pub not_sent: Option<String>,
     /// The time at which the user sent the prompt. A replay has none.
     pub sent_at: Option<std::time::SystemTime>,
+    /// The clock of a thought.
+    pub(crate) thought_clock: ThoughtClock,
+}
+
+/// The clock of one thought, on the clock of `lott`. A thought from a replay
+/// has no clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ThoughtClock {
+    /// The first chunk.
+    pub first: Option<Instant>,
+    /// The end of the stream.
+    pub end: Option<Instant>,
+}
+
+impl ThoughtClock {
+    /// The time from the first chunk to the end of the stream, or to `now`
+    /// while the thought streams.
+    pub(crate) fn elapsed(&self, now: Option<Instant>) -> Option<Duration> {
+        let start = self.first?;
+        Some(self.end.or(now)?.saturating_duration_since(start))
+    }
 }
 
 impl Message {
@@ -209,6 +230,7 @@ impl Message {
             prompt: None,
             not_sent: None,
             sent_at: None,
+            thought_clock: ThoughtClock::default(),
         }
     }
 }
@@ -533,6 +555,8 @@ pub enum NoteKind {
     Information,
     Warning,
     Error,
-    /// The summary at the end of a turn. It shows dim.
+    /// The turn end row with no stop note. It shows dim.
     Summary,
+    /// The result of a question that the user answered. It shows dim.
+    Question,
 }

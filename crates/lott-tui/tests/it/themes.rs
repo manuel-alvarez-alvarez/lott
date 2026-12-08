@@ -801,7 +801,7 @@ fn the_block_uses_only_ansi_colours_at_16_colours() {
     let terminal = draw(&state);
     let buffer = terminal.backend().buffer();
     let (_, y) = find(buffer, "hi");
-    for x in 1..=58 {
+    for x in 0..=59 {
         assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "column {x}");
     }
     ansi_only_bytes(&state);
@@ -839,7 +839,7 @@ fn the_half_rows_use_the_ansi_plane_colour() {
     let buffer = terminal.backend().buffer();
     let (_, y) = find(buffer, "hi");
     for (row, glyph) in [(y - 1, "▄"), (y + 1, "▀")] {
-        for x in 1..=58 {
+        for x in 0..=59 {
             assert_eq!(buffer[(x, row)].symbol(), glyph, "({x}, {row})");
             assert_eq!(buffer[(x, row)].fg, Color::DarkGray, "({x}, {row})");
         }
@@ -899,7 +899,7 @@ fn the_queue_rows_use_only_ansi_colours_at_16_colours() {
         .iter()
         .position(|row| row.contains("queued"))
         .expect("a queue row") as u16;
-    for x in 1..=58 {
+    for x in 0..=59 {
         assert_eq!(buffer[(x, y)].bg, Color::Gray, "column {x}");
     }
     ansi_only_bytes(&state);

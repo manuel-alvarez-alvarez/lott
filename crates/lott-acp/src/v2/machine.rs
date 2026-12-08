@@ -711,7 +711,7 @@ impl Machine {
                         if let Some(known) = self.sessions.get_mut(&session) {
                             known.closing = false;
                         }
-                        self.failed_or_login(&error, command, retry);
+                        self.failed_or_login(Some(&session), &error, command, retry);
                     }
                 }
             }
@@ -720,7 +720,7 @@ impl Machine {
                 Err(error) if error.code == code(ErrorCode::ResourceNotFound) => {
                     self.event(AgentEvent::SessionDeleted(session));
                 }
-                Err(error) => self.failed_or_login(&error, command, retry),
+                Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
             },
             Pending::Title { session, title, .. } => match outcome {
                 Ok(result) => {
@@ -731,27 +731,45 @@ impl Machine {
                     };
                     self.event(AgentEvent::TitleSet { session, title });
                 }
-                Err(error) => self.failed_or_login(&error, command, retry),
+                Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
             },
-            Pending::CancelToolCall(_) => self.stop_result(outcome, CANNOT_STOP_TOOL_CALL),
-            Pending::CancelTerminal(_) => self.stop_result(outcome, CANNOT_STOP_TERMINAL),
+            Pending::CancelToolCall(session) => {
+                self.stop_result(&session, outcome, CANNOT_STOP_TOOL_CALL);
+            }
+            Pending::CancelTerminal(session) => {
+                self.stop_result(&session, outcome, CANNOT_STOP_TERMINAL);
+            }
         }
         (Some(method), None)
     }
 
     /// A success changes nothing: only an update of the agent changes the work.
-    fn stop_result(&mut self, outcome: Result<&Value, TurnError>, refused: &str) {
+    fn stop_result(
+        &mut self,
+        session: &SessionId,
+        outcome: Result<&Value, TurnError>,
+        refused: &str,
+    ) {
         match outcome {
             Ok(_) => {}
             Err(error) if error.code == code(ErrorCode::InvalidParams) => {
-                self.event(AgentEvent::Message(refused.to_owned()));
+                self.event(AgentEvent::SessionError {
+                    session: session.clone(),
+                    text: refused.to_owned(),
+                });
             }
-            Err(error) => self.failed(&error),
+            Err(error) => self.failed(Some(session), &error),
         }
     }
 
-    fn failed_or_login(&mut self, error: &TurnError, command: Option<ModelCommand>, retry: bool) {
-        self.failed(error);
+    fn failed_or_login(
+        &mut self,
+        session: Option<&SessionId>,
+        error: &TurnError,
+        command: Option<ModelCommand>,
+        retry: bool,
+    ) {
+        self.failed(session, error);
         self.login_need(error, command, retry);
     }
 
@@ -767,9 +785,15 @@ impl Machine {
         }
     }
 
-    fn failed(&mut self, error: &TurnError) {
+    fn failed(&mut self, session: Option<&SessionId>, error: &TurnError) {
         let text = shared_write::error_text(error.code, &error.message);
-        self.event(AgentEvent::Error(text));
+        self.event(match session {
+            Some(session) => AgentEvent::SessionError {
+                session: session.clone(),
+                text,
+            },
+            None => AgentEvent::Error(text),
+        });
     }
 
     fn handshake(&mut self, outcome: Result<&Value, TurnError>) {

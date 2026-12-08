@@ -107,6 +107,7 @@ pub(crate) fn prompt(abilities: &Abilities, content: &[ContentBlock]) -> Value {
                 uri,
                 size,
                 mime_type,
+                ..
             } => {
                 let mut value = json!({ "type": "resource_link", "name": name, "uri": uri });
                 if let Some(size) = size {

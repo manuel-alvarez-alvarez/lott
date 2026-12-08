@@ -981,7 +981,10 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
     let shown = rows(&state, 80, 40);
     let icon = |text: &str| gutter(row_of(&shown, text));
     assert_eq!(icon("hi"), Some(("»".into(), SpanRole::User)));
-    assert_eq!(icon("plan"), Some(("∴".into(), SpanRole::Thought)));
+    assert_eq!(
+        icon("Thought · plan"),
+        Some(("∴".into(), SpanRole::Thought))
+    );
     assert_eq!(icon("answer"), Some(("◇".into(), SpanRole::Avatar)));
     assert_eq!(icon("information"), Some(("·".into(), SpanRole::Info)));
     assert_eq!(icon("warning"), Some(("!".into(), SpanRole::Warning)));
@@ -1118,10 +1121,22 @@ fn a_user_message_of_a_replay_shows_no_time() {
     assert_eq!(fact(&shown[1]), "");
 }
 
-// Scenario: transcript > Shown and hidden thoughts > Thoughts show by default
+// Scenario: transcript > Thought modes > Thoughts fold by default
 #[test]
-fn the_thoughts_show_on_the_card_when_the_configuration_does_not_set_the_mode() {
+fn the_thoughts_fold_when_the_configuration_does_not_set_the_mode() {
     let mut state = state_with(|_| {});
+    state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
+    state.update(update("s1", agent_chunk(None, "Done")));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown[0].plain_text(), "Thought · one");
+    assert!(shown.iter().all(|row| !row.plain_text().contains("two")));
+}
+
+// Scenario: transcript > Thought modes > Shown thought
+#[test]
+fn a_shown_thought_has_the_card_with_the_role_thought() {
+    let mut state = state_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
     state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
 
     let shown = rows(&state, 80, 10);
@@ -1138,7 +1153,6 @@ fn the_thoughts_show_on_the_card_when_the_configuration_does_not_set_the_mode() 
     }
 }
 
-// Scenario: transcript > Shown and hidden thoughts > Shown thought
 #[test]
 fn the_card_of_a_thought_is_as_wide_as_its_widest_row() {
     let mut state = state_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
@@ -1167,7 +1181,7 @@ fn the_icons_of_the_gutter_have_an_ascii_form() {
     let shown = rows(&state, 80, 40);
     let icon = |text: &str| gutter(row_of(&shown, text)).map(|(glyph, _)| glyph);
     assert_eq!(icon("hi").as_deref(), Some(">"));
-    assert_eq!(icon("plan").as_deref(), Some(":"));
+    assert_eq!(icon("Thought - plan").as_deref(), Some(":"));
     assert_eq!(icon("answer").as_deref(), Some("~"));
     assert_eq!(icon("information").as_deref(), Some("-"));
     assert_eq!(icon("warning").as_deref(), Some("!"));
@@ -1341,4 +1355,178 @@ fn the_sticky_row_leaves_no_half_row_under_it() {
     assert_eq!(shown[0].plain_text(), "first");
     assert_eq!(shown[0].spans[0].style.role, SpanRole::TextDim);
     assert_eq!(shown[1].half, None);
+}
+
+// ---- The thoughts and the media of the items ----
+
+use std::sync::Arc;
+use std::time::Instant;
+
+/// The text of the rows of the frame at `now`.
+fn texts_at(state: &State, now: Instant) -> Vec<String> {
+    state
+        .transcript_frame_at(80, 10, now)
+        .rows
+        .iter()
+        .map(|row| row.plain_text())
+        .collect()
+}
+
+fn after(base: Instant, seconds: f64) -> Instant {
+    base + Duration::from_secs_f64(seconds)
+}
+
+/// A running session with one thought that has the text `text`, whose first
+/// chunk is at `base`, and a message that arrives `seconds` later.
+fn thought_that_ends_after(seconds: f64, text: &str) -> (State, Instant) {
+    let base = Instant::now();
+    let mut state = state_with(|_| {});
+    state.update_at(running("s1"), base);
+    state.update_at(update("s1", thought_chunk(None, text)), base);
+    state.update_at(
+        update("s1", agent_chunk(None, "Done")),
+        after(base, seconds),
+    );
+    (state, after(base, seconds))
+}
+
+// Scenario: transcript > Thought modes > Hidden thought
+#[test]
+fn a_hidden_thought_shows_no_row() {
+    let mut state = state_with(|settings| settings.transcript.thoughts = Thoughts::Hidden);
+    state.update(update("s1", thought_chunk(None, "secret")));
+    state.update(update("s1", agent_chunk(None, "Done")));
+
+    let shown = rows(&state, 80, 10);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].plain_text(), "Done");
+}
+
+// Scenario: transcript > Duration of a thought > Duration of an ended thought
+#[test]
+fn an_ended_thought_shows_its_duration_in_whole_seconds() {
+    let (state, now) = thought_that_ends_after(8.6, "one");
+
+    assert_eq!(texts_at(&state, now)[0], "Thought 8s · one");
+}
+
+// Scenario: transcript > Duration of a thought > Duration of an ended thought
+#[test]
+fn a_whole_thought_message_shows_its_duration() {
+    let base = Instant::now();
+    let mut state = state_with(|_| {});
+    state.update_at(running("s1"), base);
+    state.update_at(
+        update(
+            "s1",
+            SessionUpdate::Message {
+                kind: MessageKind::Thought,
+                id: "t1".into(),
+                content: Field::Value(vec![ContentBlock::Text("one".into())]),
+            },
+        ),
+        base,
+    );
+    state.update_at(update("s1", agent_chunk(None, "Done")), after(base, 8.6));
+
+    assert_eq!(texts_at(&state, after(base, 8.6))[0], "Thought 8s · one");
+}
+
+// Scenario: transcript > Duration of a thought > Short thought
+#[test]
+fn a_thought_of_less_than_a_second_shows_no_duration() {
+    let (state, now) = thought_that_ends_after(0.4, "one");
+
+    assert_eq!(texts_at(&state, now)[0], "Thought · one");
+}
+
+// Scenario: transcript > Duration of a thought > Long thought
+#[test]
+fn a_long_thought_shows_minutes_and_seconds() {
+    let (state, now) = thought_that_ends_after(65.0, "one");
+
+    assert_eq!(texts_at(&state, now)[0], "Thought 1m 05s · one");
+}
+
+// Scenario: transcript > Duration of a thought > Replayed thought
+#[test]
+fn a_replayed_thought_shows_no_duration() {
+    let mut state = state_with(|_| {});
+    state.update(replayed("s1", thought_chunk(None, "Read the file")));
+    state.update(replayed("s1", agent_chunk(None, "Done")));
+
+    assert_eq!(
+        rows(&state, 80, 10)[0].plain_text(),
+        "Thought · Read the file"
+    );
+}
+
+// Scenario: transcript > Folded thoughts > Thought that streams
+#[test]
+fn a_streaming_thought_shows_the_time_and_its_newest_line() {
+    let base = Instant::now();
+    let mut state = state_with(|_| {});
+    state.update_at(running("s1"), base);
+    state.update_at(update("s1", thought_chunk(None, "Read the file\n")), base);
+    state.update_at(
+        update("s1", thought_chunk(None, "Check the port")),
+        after(base, 1.0),
+    );
+
+    assert_eq!(
+        texts_at(&state, after(base, 3.0))[0],
+        "Thinking 3s · Check the port"
+    );
+}
+
+// Scenario: transcript > Folded thoughts > Thought with no text yet
+#[test]
+fn a_thought_with_no_text_yet_shows_no_separator() {
+    let base = Instant::now();
+    let mut state = state_with(|_| {});
+    state.update_at(running("s1"), base);
+    state.update_at(update("s1", thought_chunk(None, "\n")), base);
+
+    assert_eq!(texts_at(&state, after(base, 2.0))[0], "Thinking 2s");
+}
+
+fn image_chunk(id: &str, bytes: usize) -> SessionUpdate {
+    SessionUpdate::MessageChunk {
+        kind: MessageKind::Agent,
+        id: Some(id.into()),
+        block: ContentBlock::Image {
+            mime_type: "image/png".into(),
+            size: bytes as u64,
+            data: Some(Arc::from(vec![0u8; bytes])),
+        },
+    }
+}
+
+// Scenario: transcript > Media data > Data over the limit
+#[test]
+fn the_data_of_the_oldest_images_goes_over_the_limit_of_50_mib() {
+    let mut state = state_with(|_| {});
+    for index in 1..=6 {
+        state.update(update("s1", image_chunk(&format!("i{index}"), 10 << 20)));
+    }
+
+    let session = state.visible().expect("a session");
+    let kept: Vec<bool> = session
+        .timeline
+        .items()
+        .iter()
+        .map(|item| match item {
+            lott_core::model::Item::Message(message) => matches!(
+                message.content[0],
+                ContentBlock::Image { data: Some(_), .. }
+            ),
+            other => panic!("an unexpected item: {other:?}"),
+        })
+        .collect();
+    assert_eq!(kept, [false, true, true, true, true, true]);
+    let labels = rows(&state, 80, 40)
+        .iter()
+        .filter(|row| row.plain_text() == "▣ Image · image/png · 10.0 MiB")
+        .count();
+    assert_eq!(labels, 6);
 }

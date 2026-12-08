@@ -1130,6 +1130,8 @@ fn the_first_usable_suggestion_is_the_placeholder() {
     let mut state = state_with_agent("Fake Agent");
     let link = ContentBlock::ResourceLink {
         name: "a".into(),
+        title: None,
+        description: None,
         uri: "file:///a".into(),
         size: None,
         mime_type: None,
