@@ -17,20 +17,11 @@ libtest-mimic = "0.8"
 lott-fake-agent.workspace = true
 tempfile = "3"
 
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "acp_v1"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "diagnostics"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "acp_v2"
-harness = false
-
 [lints]
 workspace = true
+
+# The tests that need their own `main`: the binary is also the fake agent.
+[[test]]
+name = "agent"
+path = "tests/agent/main.rs"
+harness = false

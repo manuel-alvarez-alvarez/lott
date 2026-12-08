@@ -22,109 +22,11 @@ serde_json = "1"
 tempfile = "3"
 vt100 = "0.18"
 
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "agent_catalog"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "agent_connection"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "command_line"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "sessions"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "prompt_turn"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "tool_calls"
-harness = false
-
-[[test]]
-name = "permissions"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "prompt_attachments"
-harness = false
-
-# This test has its own `main`, because it crashes a process that owns a terminal.
-[[test]]
-name = "crash"
-harness = false
-
-# This test has its own `main`, because its binary acts as fake-agent and a
-# job-control wrapper for suspend tests.
-[[test]]
-name = "terminal_integration"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "diagnostics"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "session_config"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "shell_commands"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "transcript"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "authentication"
-harness = false
-
 [lints]
 workspace = true
 
-# This test has its own `main`, because its binary is also the fake agent.
+# The tests that need their own `main`: the binary is also the fake agent.
 [[test]]
-name = "subagents"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "terminal_features"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "elicitation"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "acp_v2"
-harness = false
-
-[[test]]
-name = "screen_reader"
-harness = false
-
-# This test has its own `main`, because its binary is also the fake agent.
-[[test]]
-name = "composer"
+name = "agent"
+path = "tests/agent/main.rs"
 harness = false

@@ -410,8 +410,8 @@ impl Version {
 pub type VersionTest = (&'static str, fn(Version));
 
 /// One trial for each test and version, with the names `v1::<name>` and
-/// `v2::<name>`.
-pub fn in_both_versions(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
+/// `v2::<name>`, after the name of `module`.
+pub fn in_both_versions(module: &str, tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
     [Version::V1, Version::V2]
         .into_iter()
         .flat_map(|version| {
@@ -420,10 +420,13 @@ pub fn in_both_versions(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
                 Version::V2 => "v2",
             };
             tests.iter().map(move |&(name, test)| {
-                libtest_mimic::Trial::test(format!("{prefix}::{name}"), move || {
-                    test(version);
-                    Ok(())
-                })
+                libtest_mimic::Trial::test(
+                    trial_name(module, format!("{prefix}::{name}")),
+                    move || {
+                        test(version);
+                        Ok(())
+                    },
+                )
             })
         })
         .collect()
@@ -431,14 +434,21 @@ pub fn in_both_versions(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
 
 /// One trial for each test, in ACP v1 only, with the name `v1::<name>`. Use
 /// it for a test whose scenario does not apply to v2.
-pub fn in_v1_only(tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
+pub fn in_v1_only(module: &str, tests: &[VersionTest]) -> Vec<libtest_mimic::Trial> {
     tests
         .iter()
         .map(|&(name, test)| {
-            libtest_mimic::Trial::test(format!("v1::{name}"), move || {
+            libtest_mimic::Trial::test(trial_name(module, format!("v1::{name}")), move || {
                 test(Version::V1);
                 Ok(())
             })
         })
         .collect()
+}
+
+/// The name `<module>::<name>` of a trial of the module `module`, as
+/// `module_path!` gives it. A filter on the module selects its tests.
+pub fn trial_name(module: &str, name: impl std::fmt::Display) -> String {
+    let module = module.rsplit("::").next().unwrap_or(module);
+    format!("{module}::{name}")
 }

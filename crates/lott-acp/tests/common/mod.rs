@@ -151,3 +151,10 @@ macro_rules! in_both_versions {
         }
     };
 }
+
+/// The name `<module>::<name>` of a trial of the module `module`, as
+/// `module_path!` gives it. A filter on the module selects its tests.
+pub fn trial_name(module: &str, name: impl std::fmt::Display) -> String {
+    let module = module.rsplit("::").next().unwrap_or(module);
+    format!("{module}::{name}")
+}
