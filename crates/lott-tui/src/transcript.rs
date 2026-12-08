@@ -6,7 +6,7 @@ use lott_core::State;
 use lott_core::mouse::SelectView;
 use lott_core::theme::Role;
 use lott_core::transcript::{
-    Highlight, RowBg, SpanRole, SpanStyle, TranscriptRow, ViewerFrame, WordBg,
+    HalfRow, Highlight, RowBg, SpanRole, SpanStyle, TranscriptRow, ViewerFrame, WordBg,
 };
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -96,7 +96,13 @@ fn draw_row(
     parts: RowParts<'_>,
     theme: &Palette,
 ) {
+    if let Some(half) = row.half {
+        draw_half_row(state, frame, half, rect, theme);
+        return;
+    }
     let row_bg = row_background(row.bg);
+    // The icon and the fact of a user message are on its plane.
+    let user_bg = row_bg.filter(|_| row.bg == RowBg::User);
     let text_cells: usize = row
         .spans
         .iter()
@@ -108,18 +114,19 @@ fn draw_row(
         .map(|span| {
             Span::styled(
                 span.text.clone(),
-                span_style(span.style, false, None, theme),
+                span_style(span.style, false, user_bg, theme),
             )
         })
         .collect();
     let fact_width: usize = fact.iter().map(Span::width).sum();
     if let Some(role) = row_bg {
         let plane = plane(row.bg, text_cells.max(row.plane_width), parts.text_width);
+        let across = row.bg == RowBg::User;
         let from = rect.x.saturating_add(plane.0);
         let limit = rect.x.saturating_add(rect.width.saturating_sub(1));
         let mut to = rect.x.saturating_add(plane.1).min(limit);
         // The plane never reaches the gap before the fact, nor the fact.
-        if fact_width > 0 {
+        if fact_width > 0 && !across {
             let fact_at = limit.saturating_sub(u16::try_from(fact_width).unwrap_or(0));
             to = to.min(fact_at.saturating_sub(1));
         }
@@ -132,7 +139,7 @@ fn draw_row(
     let gutter = row.gutter.as_ref().map(|span| {
         Span::styled(
             span.text.clone(),
-            span_style(span.style, false, None, theme),
+            span_style(span.style, false, user_bg, theme),
         )
     });
     let bare = row.bare;
@@ -181,18 +188,44 @@ fn draw_row(
 }
 
 /// The columns of the plane of a row, from the start of the row: a user
-/// message and a thought cover the text and one cell before and after it. A
-/// code block and a diff cover the text column.
+/// message covers column 1 to the column before the last. A thought covers
+/// the text and one cell before and after it. A code block and a diff cover
+/// the text column.
 fn plane(bg: RowBg, text_cells: usize, text_width: usize) -> (u16, u16) {
     let column = usize::from(TEXT_COLUMN);
     let (from, to) = match bg {
-        RowBg::User | RowBg::Thought => (column - 1, column + text_cells + 1),
+        RowBg::User => (1, usize::MAX),
+        RowBg::Thought => (column - 1, column + text_cells + 1),
         _ => (column, column + text_width),
     };
     (
         u16::try_from(from).unwrap_or(u16::MAX),
         u16::try_from(to).unwrap_or(u16::MAX),
     )
+}
+
+/// Draw a half row of a user message: `▄` or `▀` from column 1 to the column
+/// before the last, in the colour of the plane. With no colour or in ASCII it
+/// is an empty row.
+fn draw_half_row(state: &State, frame: &mut Frame, half: HalfRow, rect: Rect, theme: &Palette) {
+    if state.settings().ui.ascii || !theme.colours() || rect.width < 3 {
+        return;
+    }
+    let Some(colour) = theme.fill(Role::UserBackground).bg else {
+        return;
+    };
+    let glyph = match half {
+        HalfRow::Lower => "\u{2584}",
+        HalfRow::Upper => "\u{2580}",
+    };
+    let count = usize::from(rect.width) - 2;
+    frame.render_widget(
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(glyph.repeat(count), Style::new().fg(colour)),
+        ]),
+        rect,
+    );
 }
 
 /// The role of the background of a row.
@@ -520,7 +553,8 @@ fn span_style(s: SpanStyle, row_dimmed: bool, row_bg: Option<Role>, theme: &Pale
     }
     // The marks of the content: emphasis, a link and a strike. They add no colour.
     let mut mods = Modifier::empty();
-    if s.bold {
+    // With no colour, the text of a user message is bold.
+    if s.bold || (!theme.colours() && s.role == SpanRole::User) {
         mods |= Modifier::BOLD;
     }
     if s.italic {

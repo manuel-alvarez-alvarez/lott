@@ -633,7 +633,7 @@ fn the_slash_list_keeps_each_name_at_40_by_10() {
 
 // Scenario: prompt-turn > Queue rows > Two queued prompts
 #[test]
-fn a_queue_row_has_the_user_plane_one_cell_around_its_text() {
+fn a_queue_row_has_the_user_plane_from_column_1_to_the_column_before_the_last() {
     let base = Instant::now();
     let mut state = State::new(rgb_settings(), Vec::new());
     state.set_theme_files(vec![rgb_theme::file()]);
@@ -650,12 +650,11 @@ fn a_queue_row_has_the_user_plane_one_cell_around_its_text() {
         .unwrap() as u16;
 
     let plane = rgb(0x1f2227);
-    assert_eq!(buffer[(3, y)].bg, plane);
-    assert_eq!(buffer[(4, y)].bg, plane);
-    assert_eq!(buffer[(5, y)].bg, plane);
-    assert_eq!(buffer[(6, y)].bg, plane);
-    assert_ne!(buffer[(7, y)].bg, plane);
-    assert_ne!(buffer[(2, y)].bg, plane);
+    for x in 1..=78 {
+        assert_eq!(buffer[(x, y)].bg, plane, "column {x}");
+    }
+    assert_ne!(buffer[(0, y)].bg, plane);
+    assert_ne!(buffer[(79, y)].bg, plane);
 }
 
 // Scenario: composer > Border colour > Composer without the keys

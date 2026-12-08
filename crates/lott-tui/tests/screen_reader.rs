@@ -1426,3 +1426,50 @@ fn each_tool_call_of_a_run_prints_its_own_line() {
     );
     assert!(lines.iter().all(|line| !line.contains("explored")));
 }
+
+// Scenario: transcript > Half rows of a user message > Block in the screen reader mode
+#[test]
+fn the_screen_reader_mode_prints_no_half_row() {
+    let (mut state, mut printer) = start();
+    update(
+        &mut state,
+        "s1",
+        SessionUpdate::MessageChunk {
+            kind: MessageKind::User,
+            id: None,
+            block: ContentBlock::Text("fix it".into()),
+        },
+    );
+
+    let lines = printer.lines(&state);
+    let shown: Vec<&String> = lines.iter().filter(|line| !line.is_empty()).collect();
+    assert_eq!(shown, ["You:", "fix it"]);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.contains('▄') && !line.contains('▀')),
+        "{lines:?}"
+    );
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue in the screen reader mode
+#[test]
+fn the_screen_reader_mode_prints_no_half_row_for_the_queue() {
+    let (mut state, mut printer) = start();
+    running(&mut state, "s1");
+    printed(&mut printer, &state);
+    type_text(&mut state, "then run it");
+    enter(&mut state);
+
+    let lines = printer.lines(&state);
+    assert!(
+        lines.iter().any(|line| line == "Queued. 1 in the queue."),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.contains('▄') && !line.contains('▀')),
+        "{lines:?}"
+    );
+}

@@ -8,8 +8,8 @@ use crate::safety::{DisplayOptions, TerminalColor};
 pub enum RowBg {
     #[default]
     None,
-    /// `user_background` on the text of each row of a user message, and one
-    /// cell before and after it.
+    /// `user_background` on each row of a user message, from column 1 to the
+    /// column before the last.
     User,
     /// `thought_background` on the card of a thought: as wide as its widest
     /// row, and one cell before and after it.
@@ -20,6 +20,15 @@ pub enum RowBg {
     DiffAdded,
     /// `diff_removed_background` on a removed line of a diff.
     DiffRemoved,
+}
+
+/// A half row of a user message: the half of a row of the plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HalfRow {
+    /// The row above the message, drawn as `▄`: the lower half of a row.
+    Lower,
+    /// The row below the message, drawn as `▀`: the upper half of a row.
+    Upper,
 }
 
 /// Semantic colour role of a span, matching the role table of `themes`.
@@ -258,6 +267,8 @@ pub struct TranscriptRow {
     pub bar: Option<TranscriptSpan>,
     /// The row is the run row of a run of tool calls.
     pub run: bool,
+    /// The row is a half row of a user message. It has no span.
+    pub half: Option<HalfRow>,
 }
 
 impl TranscriptRow {
@@ -281,6 +292,7 @@ impl TranscriptRow {
             plane_width: 0,
             bar: None,
             run: false,
+            half: None,
         }
     }
 

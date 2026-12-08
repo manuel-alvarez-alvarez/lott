@@ -21,7 +21,8 @@ use crate::settings::{Detail, Settings, Thoughts};
 
 pub use blocks::format_binary_size;
 pub use style::{
-    LinkId, RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan, WordBg,
+    HalfRow, LinkId, RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan,
+    WordBg,
 };
 pub use syntax::Language;
 pub use viewer::{Highlight, ViewerFrame, ViewerList, ViewerRow, ViewerState};
@@ -137,6 +138,8 @@ enum SpacingKind {
     Hidden,
     ToolCall,
     Note,
+    /// A user message: its half rows are its space to the next item.
+    User,
     Other,
 }
 
@@ -147,12 +150,17 @@ fn spacing_kind(item: &Item, row_count: usize) -> SpacingKind {
     match item {
         Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall,
         Item::Note(_) => SpacingKind::Note,
+        Item::Message(message) if message.kind == MessageKind::User => SpacingKind::User,
         _ => SpacingKind::Other,
     }
 }
 
 fn needs_separator(prev: SpacingKind, curr: SpacingKind) -> bool {
     if prev == SpacingKind::Hidden || curr == SpacingKind::Hidden {
+        return false;
+    }
+    // The half rows of a user message take the place of the empty row.
+    if prev == SpacingKind::User || curr == SpacingKind::User {
         return false;
     }
     !matches!(
@@ -671,11 +679,12 @@ fn render_following(
     };
 
     // Assemble rows in forward order with `(item_idx, is_first_row_of_item)`.
-    let mut tagged: Vec<(usize, bool, TranscriptRow)> = Vec::with_capacity(accumulated);
+    let mut tagged: Vec<(usize, usize, TranscriptRow)> = Vec::with_capacity(accumulated);
     for (idx, chunk) in chunks_rev.into_iter().rev() {
         let is_sep = chunk.len() == 1 && chunk[0].spans.is_empty() && chunk[0].bg == RowBg::None;
         for (r_i, row) in chunk.into_iter().enumerate() {
-            tagged.push((idx, !is_sep && r_i == 0, row));
+            // The place of the row in its item. A separator is the row 0.
+            tagged.push((idx, if is_sep { 0 } else { r_i + 1 }, row));
         }
     }
 
@@ -686,21 +695,24 @@ fn render_following(
         .iter()
         .map(|(idx, _, row)| {
             let mut row = row.clone();
-            // A separator has no spans and no item.
-            row.item = (!row.spans.is_empty()).then_some(*idx);
+            // A separator has no spans and no item. A half row has an item.
+            row.item = (!row.spans.is_empty() || row.half.is_some()).then_some(*idx);
             row
         })
         .collect();
 
     // Sticky prompt check when `viewport >= 3`.
     if viewport >= 3
-        && let Some(&(top_item_idx, is_first_row_of_top_item, _)) = visible_slice.first()
+        && let Some(&(top_item_idx, top_place, _)) = visible_slice.first()
         && (skip > 0 || has_rows_above_rendered)
         && let Some((u_idx, user_msg)) = newest_user_message_at_or_before(items, top_item_idx)
     {
-        let prompt_above = u_idx < top_item_idx || !is_first_row_of_top_item;
+        // The prompt is above when the first row of its text is above the view.
+        // The row of the item is the place 1 for its half row, and 2 for that text.
+        let prompt_above = u_idx < top_item_idx || top_place == 0 || top_place > 2;
         if prompt_above {
             rows[0] = render_sticky_prompt(user_msg, options);
+            clear_half_row_under(&mut rows, u_idx);
         }
     }
 
@@ -813,11 +825,13 @@ fn render_scrolled(
     // Sticky prompt on row 0 when the user message's first row is above `effective_top`.
     if viewport >= 3
         && let Some(user_first_row) = user_first_row_lookup
-        && user_first_row < effective_top
-        && let Some((_, user_msg)) = newest_user_message_at_or_before(items, top_item_idx)
+        // The first row of its text is the row after its half row.
+        && user_first_row + 1 < effective_top
+        && let Some((u_idx, user_msg)) = newest_user_message_at_or_before(items, top_item_idx)
         && !rows.is_empty()
     {
         rows[0] = render_sticky_prompt(user_msg, options);
+        clear_half_row_under(&mut rows, u_idx);
     }
 
     // `↓ N new` row on the last transcript row while not loading and `N >= 1`.
@@ -854,6 +868,17 @@ fn render_scrolled(
     }
 
     TranscriptFrame { rows, text_width }
+}
+
+/// The sticky row has no half row: the row under it, when it is the half row
+/// of the user message `item`, becomes an empty row.
+fn clear_half_row_under(rows: &mut [TranscriptRow], item: usize) {
+    if let Some(row) = rows.get_mut(1)
+        && row.half == Some(HalfRow::Upper)
+        && row.item == Some(item)
+    {
+        row.half = None;
+    }
 }
 
 fn newest_user_message_at_or_before(

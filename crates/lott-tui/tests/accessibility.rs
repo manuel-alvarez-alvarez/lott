@@ -1196,3 +1196,60 @@ fn the_status_view_lists_the_messages_of_the_agent_picker() {
         "{messages:?}"
     );
 }
+
+// Scenario: transcript > Half rows of a user message > Half rows in ASCII
+#[test]
+fn the_half_rows_are_empty_rows_in_ascii() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    let mut state = State::new(settings, Vec::new());
+    let base = Instant::now();
+    state.update_at(
+        Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+            id: "s1".into(),
+            cwd: PathBuf::from("/work"),
+            additional_directories: Vec::new(),
+        })),
+        base,
+    );
+    for (kind, id, text) in [
+        (lott_core::model::MessageKind::Agent, "m1", "a"),
+        (lott_core::model::MessageKind::User, "m2", "b"),
+        (lott_core::model::MessageKind::Agent, "m3", "c"),
+    ] {
+        state.update_at(
+            Event::Agent(AgentEvent::Session(SessionEvent::Update {
+                session: "s1".into(),
+                time: None,
+                update: SessionUpdate::MessageChunk {
+                    kind,
+                    id: Some(id.into()),
+                    block: lott_core::model::ContentBlock::Text(text.into()),
+                },
+            })),
+            base,
+        );
+    }
+
+    let buffer = frame_at(&state, base);
+    let text = |y: u16| {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    assert_eq!(text(0), " ~  a");
+    assert_eq!(text(1), "");
+    assert_eq!(text(2), " >  b");
+    assert_eq!(text(3), "");
+    assert_eq!(text(4), " ~  c");
+    // The plane stays under the row of the message.
+    for x in 1..=58 {
+        assert_eq!(
+            buffer[(x, 2)].bg,
+            ratatui::style::Color::DarkGray,
+            "column {x}"
+        );
+    }
+}

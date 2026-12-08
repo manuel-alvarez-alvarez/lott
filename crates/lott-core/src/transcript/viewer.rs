@@ -527,9 +527,11 @@ pub(crate) fn frame(
             if at < top || at >= bottom {
                 continue;
             }
+            // A half row has no bar.
+            let marked = row.half.is_none() && is_marked(cursor, marked_run, roles[idx], idx, r);
             out.rows.push(ViewerRow {
                 row,
-                marked: is_marked(cursor, marked_run, roles[idx], idx, r),
+                marked,
                 highlights,
             });
         }

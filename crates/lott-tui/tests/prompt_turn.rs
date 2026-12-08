@@ -400,3 +400,117 @@ fn the_footer_shows_the_send_now_hint_for_v1_with_and_without_steering() {
         Some(" Enter queue  Ctrl+X steer  Esc interrupt")
     );
 }
+
+/// The cells of the screen at `now`.
+fn cells(state: &State, columns: u16, rows: u16, now: Instant) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(state, frame, now))
+        .expect("the screen draws");
+    terminal.backend().buffer().clone()
+}
+
+/// The place of the first row that starts with `text` in column 4.
+fn row_with(rows: &[String], text: &str) -> u16 {
+    let at = rows
+        .iter()
+        .position(|row| body(row).starts_with(text))
+        .unwrap_or_else(|| panic!("no row with {text:?}: {rows:#?}"));
+    u16::try_from(at).unwrap()
+}
+
+/// The cells of `row` from column 1 to `last` have the plane `user_background`.
+fn assert_plane(buffer: &ratatui::buffer::Buffer, row: u16, last: u16) {
+    for x in 1..=last {
+        assert_eq!(
+            buffer[(x, row)].bg,
+            ratatui::style::Color::DarkGray,
+            "({x}, {row})"
+        );
+    }
+    for x in [0, last + 1] {
+        assert_ne!(
+            buffer[(x, row)].bg,
+            ratatui::style::Color::DarkGray,
+            "({x}, {row})"
+        );
+    }
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows on the plane
+#[test]
+fn the_queue_rows_are_on_the_plane() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    type_and_enter(&mut state, "a", base);
+    type_and_enter(&mut state, "b", base);
+
+    let rows = render(&state, 80, 24, base);
+    let buffer = cells(&state, 80, 24, base);
+    assert_plane(&buffer, row_with(&rows, "a "), 78);
+    assert_plane(&buffer, row_with(&rows, "b "), 78);
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains('▄') && !row.contains('▀')),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Sending row on the plane
+#[test]
+fn the_sending_row_is_on_the_plane() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    state.update_at(
+        Event::Agent(AgentEvent::Abilities {
+            abilities: Abilities {
+                steering: true,
+                ..Abilities::default()
+            },
+            auth_methods: Vec::new(),
+        }),
+        base,
+    );
+    for c in "use the other file".chars() {
+        state.update_at(Event::Key(Key::plain(KeyCode::Char(c))), base);
+    }
+    state.update_at(Event::Key(Key::parse("ctrl+x").unwrap()), base);
+
+    let rows = render(&state, 80, 24, base);
+    let buffer = cells(&state, 80, 24, base);
+    assert_plane(&buffer, row_with(&rows, "use the other file"), 78);
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows at the smallest screen
+#[test]
+fn the_queue_rows_fit_the_smallest_screen() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    type_and_enter(&mut state, "run the tests", base);
+
+    let rows = render(&state, 40, 10, base);
+    let buffer = cells(&state, 40, 10, base);
+    let y = row_with(&rows, "run the tests");
+    let row: Vec<char> = rows[usize::from(y)].chars().collect();
+    assert_eq!(row[1], '»', "the user icon");
+    assert_eq!(row[4..17].iter().collect::<String>(), "run the tests");
+    assert_eq!(
+        row[19..39].iter().collect::<String>(),
+        "queued · Alt+Up edit"
+    );
+    assert_plane(&buffer, y, 38);
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows on the plane
+#[test]
+fn the_more_row_is_on_the_plane() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    for text in ["a", "b", "c", "d", "e"] {
+        type_and_enter(&mut state, text, base);
+    }
+
+    let rows = render(&state, 80, 24, base);
+    let buffer = cells(&state, 80, 24, base);
+    assert_plane(&buffer, row_with(&rows, "+2 more"), 78);
+}

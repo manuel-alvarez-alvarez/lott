@@ -19,7 +19,7 @@ use crate::spinner_glyph;
 
 use super::markdown::render_markdown;
 use super::style::{
-    RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
+    HalfRow, RenderOptions, RowBg, SpanRole, SpanStyle, TranscriptRow, TranscriptSpan, WordBg,
 };
 use super::syntax::{Language, highlight_code};
 use super::tool::{RunRole, render_tool_call};
@@ -116,7 +116,29 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
             first.fact = time_fact(msg, ctx.options);
         }
     }
+    if let Item::Message(msg) = item
+        && msg.kind == MessageKind::User
+        && !rows.is_empty()
+    {
+        rows.insert(0, half_row(HalfRow::Lower));
+        rows.push(half_row(HalfRow::Upper));
+    }
     rows
+}
+
+/// A half row above or below a user message.
+///
+/// The offset keeps the order of the rows of the item: the upper half row
+/// is after each row of the text, so that an anchor never skips to it.
+fn half_row(half: HalfRow) -> TranscriptRow {
+    TranscriptRow {
+        half: Some(half),
+        source_offset: match half {
+            HalfRow::Lower => 0,
+            HalfRow::Upper => usize::MAX,
+        },
+        ..TranscriptRow::empty()
+    }
 }
 
 /// The icon in column 1 of the first row of an item. `None`: the gutter is
@@ -373,7 +395,7 @@ pub(crate) fn render_sticky_prompt(msg: &Message, options: RenderOptions) -> Tra
     let cut = truncate_to_width_ellipsis(&first_line, options.width, display);
     let mut row = TranscriptRow::from_spans(
         vec![TranscriptSpan::new(cut, SpanStyle::dim())],
-        RowBg::None,
+        RowBg::User,
         0,
     );
     row.gutter = Some(gutter_icon(Icon::User, SpanRole::User, options));

@@ -11,7 +11,7 @@ use lott_core::model::{
     Severity, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
 };
 use lott_core::settings::{Detail, Thoughts};
-use lott_core::transcript::{RowBg, SpanRole};
+use lott_core::transcript::{HalfRow, RowBg, SpanRole};
 use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
 
 fn session_event(event: SessionEvent) -> Event {
@@ -114,11 +114,12 @@ fn submitting_a_prompt_puts_the_user_message_in_the_timeline_before_the_answer()
     state.update(key("enter"));
 
     let before_answer = lines(&state, 80, 20);
-    assert_eq!(before_answer, ["fix the test"]);
+    // The half rows of the block are the first and the last row.
+    assert_eq!(before_answer, ["", "fix the test", ""]);
 
     state.update(update("s1", agent_chunk(None, "ok")));
     let after_answer = lines(&state, 80, 20);
-    assert_eq!(after_answer, ["fix the test", "", "ok"]);
+    assert_eq!(after_answer, ["", "fix the test", "", "ok"]);
 }
 
 // Scenario: transcript > Echo of the prompt in v1 > Echo with the same text
@@ -139,7 +140,7 @@ fn a_v1_echo_after_submit_replaces_without_duplicating_the_prompt() {
     state.update(update("s1", user_chunk(None, "fix the test")));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["fix the test"]);
+    assert_eq!(lines(&state, 80, 20), ["", "fix the test", ""]);
 }
 
 // Scenario: transcript > Echo of the prompt in v1 > Echo in two chunks with other text
@@ -153,7 +154,7 @@ fn a_two_chunk_echo_replaces_first_and_appends_second() {
     state.update(update("s1", user_chunk(None, "[1 file]")));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["fix it [1 file]"]);
+    assert_eq!(lines(&state, 80, 20), ["", "fix it [1 file]", ""]);
 }
 
 // Scenario: transcript > Prompt with a message ID > Response before the user message
@@ -180,7 +181,7 @@ fn prompt_accepted_before_user_message_updates_the_prompt_in_place() {
     ));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["fix (2 files)"]);
+    assert_eq!(lines(&state, 80, 20), ["", "fix (2 files)", ""]);
 }
 
 // Scenario: transcript > Prompt with a message ID > User message before the response
@@ -207,7 +208,7 @@ fn user_message_before_prompt_accepted_merges_into_the_prompt_place() {
     ));
 
     assert_eq!(state.visible().unwrap().timeline.items().len(), 1);
-    assert_eq!(lines(&state, 80, 20), ["fix"]);
+    assert_eq!(lines(&state, 80, 20), ["", "fix", ""]);
 }
 
 // Scenario: transcript > Thoughts toggle > Show the thoughts
@@ -1044,8 +1045,8 @@ fn a_user_message_shows_the_time_of_its_send_at_the_right_edge_on_a_wide_screen(
     sent_at(&mut state, 14, 2);
 
     let shown = rows(&state, 80, 10);
-    assert_eq!(fact(&shown[0]), "14:02");
-    assert_eq!(shown[0].fact[0].style.role, SpanRole::TextDim);
+    assert_eq!(fact(&shown[1]), "14:02");
+    assert_eq!(shown[1].fact[0].style.role, SpanRole::TextDim);
 }
 
 // Scenario: transcript > Time of a user message > Time on a wide screen
@@ -1056,7 +1057,7 @@ fn the_time_of_a_user_message_is_the_local_time() {
     sent_at(&mut state, 3, 30);
 
     // 03:30 UTC is 22:30 of the day before, five hours west of UTC.
-    assert_eq!(fact(&rows(&state, 80, 10)[0]), "22:30");
+    assert_eq!(fact(&rows(&state, 80, 10)[1]), "22:30");
 }
 
 // Scenario: transcript > Time of a user message > No time on a narrow screen
@@ -1065,9 +1066,9 @@ fn a_user_message_shows_no_time_on_a_screen_of_less_than_60_columns() {
     let mut state = state_with(|_| {});
     sent_at(&mut state, 14, 2);
 
-    assert_eq!(fact(&rows(&state, 59, 10)[0]), "");
-    assert_eq!(fact(&rows(&state, 40, 10)[0]), "");
-    assert_eq!(fact(&rows(&state, 60, 10)[0]), "14:02");
+    assert_eq!(fact(&rows(&state, 59, 10)[1]), "");
+    assert_eq!(fact(&rows(&state, 40, 10)[1]), "");
+    assert_eq!(fact(&rows(&state, 60, 10)[1]), "14:02");
 }
 
 // Scenario: transcript > Time of a user message > Replayed user message
@@ -1077,8 +1078,8 @@ fn a_user_message_of_a_replay_shows_no_time() {
     state.update(replayed("s1", user_chunk(None, "from the past")));
 
     let shown = rows(&state, 80, 10);
-    assert_eq!(shown[0].plain_text(), "from the past");
-    assert_eq!(fact(&shown[0]), "");
+    assert_eq!(shown[1].plain_text(), "from the past");
+    assert_eq!(fact(&shown[1]), "");
 }
 
 // Scenario: transcript > Shown and hidden thoughts > Thoughts show by default
@@ -1152,7 +1153,8 @@ fn the_text_of_a_user_message_has_the_role_user_and_the_plane_user_background() 
     state.update(key("enter"));
 
     let shown = rows(&state, 80, 10);
-    for row in &shown[..2] {
+    // The half rows are the first and the last row.
+    for row in &shown[1..3] {
         assert_eq!(row.bg, RowBg::User);
         assert!(
             row.spans
@@ -1163,8 +1165,8 @@ fn the_text_of_a_user_message_has_the_role_user_and_the_plane_user_background() 
         );
     }
     // Only the first row has the icon.
-    assert!(shown[0].gutter.is_some());
-    assert!(shown[1].gutter.is_none());
+    assert!(shown[1].gutter.is_some());
+    assert!(shown[2].gutter.is_none());
 }
 
 // Scenario: transcript > Text width > Limit larger than the screen
@@ -1215,10 +1217,90 @@ fn a_long_first_line_leaves_room_for_the_time_and_loses_no_text() {
     state.update(key("enter"));
 
     let shown = rows(&state, 80, 10);
-    assert_eq!(fact(&shown[0]), "14:02");
+    assert_eq!(fact(&shown[1]), "14:02");
     // The text and the gap of 2 columns leave room for the 5 columns of the time.
-    assert!(shown[0].plain_text().chars().count() <= 75 - 7);
-    let text: Vec<String> = shown.iter().map(|row| row.plain_text()).collect();
+    assert!(shown[1].plain_text().chars().count() <= 75 - 7);
+    let text: Vec<String> = shown
+        .iter()
+        .map(|row| row.plain_text())
+        .filter(|row| !row.is_empty())
+        .collect();
     assert!(text.iter().all(|row| !row.contains('…')), "{text:?}");
     assert_eq!(text.join(" "), prompt);
+}
+
+/// A state with a user message of the lines `prompt`, and an answer of `paragraphs`.
+fn asked(prompt: &[&str], paragraphs: usize, screen_rows: u16) -> State {
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 80,
+        rows: screen_rows,
+    });
+    state.update(opened("s1"));
+    for (index, line) in prompt.iter().enumerate() {
+        if index > 0 {
+            state.update(key("ctrl+j"));
+        }
+        typed(&mut state, line);
+    }
+    state.update(key("enter"));
+    let answer = (1..=paragraphs)
+        .map(|n| format!("paragraph {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    state.update(update("s1", agent_chunk(None, &answer)));
+    state
+}
+
+// Scenario: transcript > Resize > Resize after a scroll up
+#[test]
+fn a_resize_at_the_top_keeps_the_text_of_a_user_message_in_view() {
+    let mut state = asked(&["hi"], 20, 14);
+    state.update(key("ctrl+home"));
+    assert_eq!(
+        rows(&state, 80, 10)[0].half,
+        Some(HalfRow::Lower),
+        "{:?}",
+        lines(&state, 80, 10)
+    );
+
+    state.update(Event::Resize {
+        columns: 60,
+        rows: 14,
+    });
+
+    let shown = rows(&state, 60, 10);
+    // The text of the prompt is in view, with its half row under it. The view
+    // did not jump to that half row.
+    let at = shown
+        .iter()
+        .position(|row| row.plain_text() == "hi")
+        .expect("the text of the prompt shows");
+    assert!(at <= 1, "{at}");
+    assert_eq!(shown[at + 1].half, Some(HalfRow::Upper));
+}
+
+// Scenario: transcript > Sticky prompt > Prompt in view
+#[test]
+fn the_text_of_the_prompt_in_view_stays_when_only_the_half_row_is_above() {
+    // 3 rows of the block and 8 rows of the answer: one row more than the view.
+    let state = asked(&["explain"], 4, 14);
+    let total = rows(&state, 80, 100).len();
+    let shown = rows(&state, 80, u16::try_from(total - 1).unwrap());
+
+    assert_eq!(shown[0].plain_text(), "explain");
+    assert_eq!(shown[0].spans[0].style.role, SpanRole::User);
+}
+
+// Scenario: transcript > Plane of the sticky prompt > Sticky row on the plane
+#[test]
+fn the_sticky_row_leaves_no_half_row_under_it() {
+    let state = asked(&["first", "second"], 4, 14);
+    let total = rows(&state, 80, 100).len();
+    // The first row of the text and the half row above it are out of the view.
+    let shown = rows(&state, 80, u16::try_from(total - 2).unwrap());
+
+    assert_eq!(shown[0].plain_text(), "first");
+    assert_eq!(shown[0].spans[0].style.role, SpanRole::TextDim);
+    assert_eq!(shown[1].half, None);
 }

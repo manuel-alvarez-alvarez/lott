@@ -538,24 +538,18 @@ pub(super) fn live_lines(
                         ..GutterRow::default()
                     },
                 };
-                let planed = matches!(queue.kind, LiveRowKind::Sending | LiveRowKind::Queued);
-                let text_width = display_width(&queue.text);
-                let fact_width = queue.fact.as_deref().map_or(0, display_width);
+                let planed = matches!(
+                    queue.kind,
+                    LiveRowKind::Sending | LiveRowKind::Queued | LiveRowKind::More
+                );
                 let line = gutter_line(state, row, width);
                 if !planed {
                     return line;
                 }
-                // The plane covers the text and one cell before and after it.
+                // The plane covers column 1 to the column before the last.
                 let edge = usize::from(width).saturating_sub(1);
-                let text_room = edge
-                    .saturating_sub(usize::from(TEXT_COLUMN))
-                    .saturating_sub(if fact_width > 0 { fact_width + 2 } else { 0 });
-                let mut end = usize::from(TEXT_COLUMN) + text_width.min(text_room) + 1;
-                if fact_width > 0 {
-                    end = end.min(edge.saturating_sub(fact_width + 1));
-                }
                 let plane = pal.fill(Role::UserBackground);
-                paint_columns(line, usize::from(TEXT_COLUMN) - 1, end, plane)
+                paint_columns(line, 1, edge, plane)
             }
         })
         .collect()

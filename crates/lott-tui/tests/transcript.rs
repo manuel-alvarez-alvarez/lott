@@ -126,6 +126,18 @@ fn transcript_rows(state: &State, columns: u16, rows: u16) -> Vec<String> {
         .collect()
 }
 
+/// The half row `▄` above a user message, on a screen of `columns` columns,
+/// with no trailing space.
+fn lower_half(columns: usize) -> String {
+    format!(" {}", "▄".repeat(columns - 2))
+}
+
+/// The half row `▀` below a user message, on a screen of `columns` columns,
+/// with no trailing space.
+fn upper_half(columns: usize) -> String {
+    format!(" {}", "▀".repeat(columns - 2))
+}
+
 fn row_text(buffer: &Buffer, y: u16) -> String {
     (0..buffer.area.width)
         .map(|x| buffer[(x, y)].symbol())
@@ -295,7 +307,15 @@ fn user_prompt_shows_before_agent_answer_without_echo() {
     state.update(update("s1", agent_chunk(None, "ok")));
 
     let rows = transcript_rows(&state, 40, 10);
-    assert_eq!(&rows[..3], [" »  fix the test", "", " ◇  ok"]);
+    assert_eq!(
+        &rows[..4],
+        [
+            lower_half(40).as_str(),
+            " »  fix the test",
+            upper_half(40).as_str(),
+            " ◇  ok"
+        ]
+    );
 }
 
 // Scenario: transcript > User chunks at other times > Replay of a stored session
@@ -308,8 +328,16 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
     replay.update(replayed("s1", agent_chunk(None, "hi")));
     replay.update(replayed("s1", user_chunk(None, "more")));
     assert_eq!(
-        &transcript_rows(&replay, 40, 12)[..5],
-        [" »  hello", "", " ◇  hi", "", " »  more"]
+        &transcript_rows(&replay, 40, 12)[..7],
+        [
+            lower_half(40).as_str(),
+            " »  hello",
+            upper_half(40).as_str(),
+            " ◇  hi",
+            lower_half(40).as_str(),
+            " »  more",
+            upper_half(40).as_str(),
+        ]
     );
 
     let mut after_answer = State::default();
@@ -319,8 +347,16 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
     after_answer.update(update("s1", agent_chunk(None, "b")));
     after_answer.update(update("s1", user_chunk(None, "c")));
     assert_eq!(
-        &transcript_rows(&after_answer, 40, 12)[..5],
-        [" »  a", "", " ◇  b", "", " »  c"]
+        &transcript_rows(&after_answer, 40, 12)[..7],
+        [
+            lower_half(40).as_str(),
+            " »  a",
+            upper_half(40).as_str(),
+            " ◇  b",
+            lower_half(40).as_str(),
+            " »  c",
+            upper_half(40).as_str(),
+        ]
     );
 }
 
@@ -335,15 +371,14 @@ fn user_message_shows_literal_markdown_marks_and_user_background() {
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_eq!(
-        row_text(buffer, 0).trim_end(),
+        row_text(buffer, 1).trim_end(),
         " »  use **bold** and # here"
     );
-    // The plane covers the text and one cell before and after it.
-    let text_end = 4 + "use **bold** and # here".len() as u16;
+    // The plane covers column 1 to the column before the last.
     for x in 0..40 {
-        let plane = (3..=text_end).contains(&x);
+        let plane = (1..=38).contains(&x);
         assert_eq!(
-            buffer[(x, 0)].bg == Color::DarkGray,
+            buffer[(x, 1)].bg == Color::DarkGray,
             plane,
             "user_background on cell {x}"
         );
@@ -363,10 +398,10 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
     assert_snapshot!(terminal.backend(), @r#"
+    " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ "
     " »  first                               "
     "    second                              "
-    "                                        "
-    "                                        "
+    " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ "
     "                                        "
     "                                        "
     " ⠋  Working 0s                          "
@@ -376,12 +411,12 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     "#);
     // The gutter is empty, and the text starts in column 4 on the plane.
     for x in 0..4 {
-        assert_eq!(buffer[(x, 1)].symbol(), " ");
+        assert_eq!(buffer[(x, 2)].symbol(), " ");
     }
-    assert_eq!(buffer[(4, 1)].symbol(), "s");
-    assert_eq!(buffer[(2, 1)].bg, Color::Reset);
-    assert_eq!(buffer[(3, 1)].bg, Color::DarkGray);
-    assert_eq!(buffer[(4, 1)].bg, Color::DarkGray);
+    assert_eq!(buffer[(4, 2)].symbol(), "s");
+    assert_eq!(buffer[(2, 2)].bg, Color::DarkGray);
+    assert_eq!(buffer[(3, 2)].bg, Color::DarkGray);
+    assert_eq!(buffer[(4, 2)].bg, Color::DarkGray);
 }
 
 // Scenario: transcript > Attachments in a user message > File and image
@@ -412,11 +447,11 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
 
     let terminal = draw(&state, 40, 10);
     assert_snapshot!(terminal.backend(), @r#"
+    " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ "
     " »  see                                 "
     "    @src/main.rs                        "
     "    [Image #1]                          "
-    "                                        "
-    "                                        "
+    " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ "
     "                                        "
     "                                        "
     "────────────────────────────────────────"
@@ -443,7 +478,7 @@ fn user_message_shows_absolute_path_for_file_outside_session_directory() {
         },
     ));
 
-    assert_eq!(transcript_rows(&state, 40, 10)[0], " »  @/etc/hosts");
+    assert_eq!(transcript_rows(&state, 40, 10)[1], " »  @/etc/hosts");
 }
 
 // Scenario: transcript > Markdown in an agent message > Markdown table
@@ -1243,7 +1278,7 @@ fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
     let buf = terminal.backend().buffer();
     assert_eq!(row_text(buf, 0).trim_end(), " »  explain the port race");
     assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
-    assert_eq!(buf[(4, 0)].bg, Color::Reset);
+    assert_eq!(buf[(4, 0)].bg, Color::DarkGray);
 }
 
 // Scenario: transcript > Notes > Note kinds
@@ -1361,7 +1396,7 @@ fn empty_session_shows_hint_until_first_item_arrives() {
     typed(&mut state, "hello");
     state.update(key("enter"));
     let rows = transcript_rows(&state, 40, 10);
-    assert_eq!(rows[0], " »  hello");
+    assert_eq!(rows[1], " »  hello");
     assert!(rows.iter().all(|r| !r.contains("Type a prompt")));
 }
 
@@ -1824,7 +1859,7 @@ const JADE: Color = Color::Rgb(0x3f, 0xd6, 0xa0);
 
 // Scenario: transcript > Look of a user message > Plane as wide as the text
 #[test]
-fn the_plane_of_a_user_message_covers_its_text_and_one_cell_on_each_side() {
+fn the_plane_of_a_user_message_covers_column_1_to_the_column_before_the_last() {
     let mut state = State::default();
     state.update(opened("s1"));
     typed(&mut state, "hi");
@@ -1832,41 +1867,167 @@ fn the_plane_of_a_user_message_covers_its_text_and_one_cell_on_each_side() {
 
     let terminal = draw(&state, 80, 12);
     let buffer = terminal.backend().buffer();
-    for x in 3..=6 {
+    for x in 1..=78 {
         assert_eq!(
-            buffer[(x, 0)].bg,
+            buffer[(x, 1)].bg,
             Color::DarkGray,
             "user_background, column {x}"
         );
     }
-    for x in (0..3).chain(7..79) {
-        assert_ne!(buffer[(x, 0)].bg, Color::DarkGray, "no plane, column {x}");
+    for x in [0, 79] {
+        assert_ne!(buffer[(x, 1)].bg, Color::DarkGray, "no plane, column {x}");
     }
 }
 
-// Scenario: transcript > Look of a user message > Prompt with two lines
+// Scenario: transcript > Look of a user message > Plane under each row of a wrapped message
 #[test]
-fn each_row_of_a_user_message_has_the_plane_of_its_own_text() {
+fn the_plane_is_under_each_row_of_a_wrapped_message() {
     let mut state = State::default();
     state.update(opened("s1"));
-    typed(&mut state, "first line");
-    state.update(key("ctrl+j"));
-    typed(&mut state, "ab");
+    // At 52 columns the text column has 47 cells, and the prompt wraps to two rows.
+    state
+        .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
+    typed(
+        &mut state,
+        "refactor the parser so that it reports the column of each error",
+    );
     state.update(key("enter"));
 
-    let terminal = draw(&state, 80, 12);
+    let terminal = draw(&state, 52, 12);
     let buffer = terminal.backend().buffer();
-    // `first line` has 10 cells: the plane is columns 3 to 14. `ab` has 2: 3 to 6.
-    for (y, last) in [(0, 14), (1, 6)] {
-        for x in 3..=last {
+    let rows = transcript_rows(&state, 52, 12);
+    assert!(rows[1].starts_with(" »  refactor the parser"), "{rows:#?}");
+    assert!(rows[2].starts_with("    "), "{rows:#?}");
+    assert!(rows[2].trim().chars().count() < 47, "{rows:#?}");
+    for y in [1, 2] {
+        for x in 1..=50 {
             assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
         }
-        assert_ne!(
-            buffer[(last + 1, y)].bg,
-            Color::DarkGray,
-            "after ({last}, {y})"
-        );
+        for x in [0, 51] {
+            assert_ne!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
+        }
     }
+}
+
+// Scenario: transcript > Look of a user message > Block at the smallest screen
+#[test]
+fn the_block_fits_the_smallest_screen() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "fix");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    let rows = transcript_rows(&state, 40, 10);
+    assert_eq!(rows[1], " »  fix");
+    for x in 1..=38 {
+        assert_eq!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
+    }
+    for x in [0, 39] {
+        assert_ne!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
+    }
+}
+
+// Scenario: transcript > Half rows of a user message > Block at 60 columns
+#[test]
+fn the_block_at_60_columns_matches_the_sketch() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state
+        .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
+    typed(
+        &mut state,
+        "refactor the parser so that it reports the column of each error",
+    );
+    state.update(key("enter"));
+
+    let rows = transcript_rows(&state, 60, 14);
+    let sketch = [
+        " ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+        " »  refactor the parser so that it reports the        14:02",
+        "    column of each error",
+        " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+    ];
+    assert_eq!(&rows[..4], sketch);
+    let terminal = draw(&state, 60, 14);
+    let buffer = terminal.backend().buffer();
+    for y in [1, 2] {
+        for x in 1..=58 {
+            assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "({x}, {y})");
+        }
+    }
+}
+
+// Scenario: transcript > Half rows of a user message > Half rows at the smallest screen
+#[test]
+fn the_half_rows_fit_the_smallest_screen() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "fix");
+    state.update(key("enter"));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    for (y, glyph) in [(0, "▄"), (2, "▀")] {
+        for x in 1..=38 {
+            assert_eq!(buffer[(x, y)].symbol(), glyph, "({x}, {y})");
+        }
+        for x in [0, 39] {
+            assert_eq!(buffer[(x, y)].symbol(), " ", "({x}, {y})");
+        }
+    }
+}
+
+// Scenario: transcript > Space between items > User message between two agent messages
+#[test]
+fn the_half_rows_take_the_place_of_the_empty_rows() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update("s1", agent_chunk(None, "a")));
+    state.update(update("s1", user_chunk(None, "b")));
+    state.update(update("s1", agent_chunk(None, "c")));
+
+    let rows = transcript_rows(&state, 40, 12);
+    assert_eq!(
+        &rows[..5],
+        [
+            " ◇  a",
+            lower_half(40).as_str(),
+            " »  b",
+            upper_half(40).as_str(),
+            " ◇  c"
+        ]
+    );
+}
+
+// Scenario: transcript > Space between items > User message after a body
+#[test]
+fn the_half_row_follows_a_body_with_no_empty_row() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Run rm".into()),
+            kind: Field::Value(lott_core::model::ToolKind::Execute),
+            status: Field::Value(ToolStatus::Failed),
+            content: Field::Value(vec![lott_core::model::ToolContent::Content(
+                ContentBlock::Text("Permission denied: rm".into()),
+            )]),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+    state.update(update("s1", user_chunk(None, "retry")));
+
+    let rows = transcript_rows(&state, 60, 14);
+    let body = rows
+        .iter()
+        .position(|row| row.trim() == "Permission denied: rm")
+        .unwrap_or_else(|| panic!("no body: {rows:#?}"));
+    assert_eq!(rows[body + 1], lower_half(60), "{rows:#?}");
+    assert_eq!(rows[body + 2], " »  retry", "{rows:#?}");
 }
 
 // Scenario: transcript > Shown and hidden thoughts > Shown thought
@@ -1984,8 +2145,8 @@ fn the_gutter_shows_the_nerd_font_icons_with_ui_icons_nerd() {
 
     let terminal = draw(&state, 40, 10);
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(1, 0)].symbol(), "\u{F0013}", "the user icon");
-    assert_eq!(buffer[(1, 2)].symbol(), "\u{F167A}", "the agent icon");
+    assert_eq!(buffer[(1, 1)].symbol(), "\u{F0013}", "the user icon");
+    assert_eq!(buffer[(1, 3)].symbol(), "\u{F167A}", "the agent icon");
 }
 
 // Requirement: transcript > Gutter of each item: each glyph has an ASCII form.
@@ -2012,12 +2173,15 @@ fn the_gutter_shows_only_ascii_with_ui_ascii() {
 
     let terminal = draw(&state, 40, 14);
     let rows = transcript_rows(&state, 40, 14);
-    assert_eq!(rows[0], " >  hi");
-    assert_eq!(rows[2], " :  plan");
-    assert_eq!(rows[4], " ~  ok");
-    assert_eq!(rows[6], format!(" #  ran Run{}x", " ".repeat(27)));
+    // In ASCII the half rows of the user message are empty rows.
+    assert_eq!(rows[0], "");
+    assert_eq!(rows[1], " >  hi");
+    assert_eq!(rows[2], "");
+    assert_eq!(rows[3], " :  plan");
+    assert_eq!(rows[5], " ~  ok");
+    assert_eq!(rows[7], format!(" #  ran Run{}x", " ".repeat(27)));
     let buffer = terminal.backend().buffer();
-    for y in 0..8 {
+    for y in 0..9 {
         assert!(row_text(buffer, y).is_ascii(), "{:?}", row_text(buffer, y));
     }
 }
@@ -2100,25 +2264,121 @@ fn each_part_of_the_transcript_takes_its_colour_from_its_role() {
     }
 }
 
-// Scenario: transcript > Time of a user message > Time on a wide screen
+// Scenario: transcript > Time of a user message > Time on the plane
 #[test]
-fn the_plane_of_a_long_user_message_stops_before_the_time() {
+fn the_time_is_on_the_plane() {
     let mut state = State::default();
     state.update(opened("s1"));
     state
         .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
-    typed(&mut state, &"word ".repeat(20));
+    typed(&mut state, "fix");
     state.update(key("enter"));
 
     let terminal = draw(&state, 80, 12);
     let buffer = terminal.backend().buffer();
-    let row = row_text(buffer, 0);
-    assert!(row.trim_end().ends_with("14:02"), "{row:?}");
-    assert!(!row.contains('…'), "{row:?}");
-    // The time is in columns 74 to 78, with no plane under it and 2 columns before it.
-    for x in 72..79 {
-        assert_ne!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
+    let row = row_text(buffer, 1);
+    assert_eq!(&row.chars().skip(74).take(5).collect::<String>(), "14:02");
+    for x in 74..=78 {
+        assert_eq!(buffer[(x, 1)].bg, Color::DarkGray, "column {x}");
     }
+}
+
+// Scenario: transcript > Attachments in a user message > Attachments on the plane
+#[test]
+fn the_attachments_are_on_the_plane() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state.update(update(
+        "s1",
+        SessionUpdate::PromptSent {
+            prompt: PromptId(1),
+            content: vec![
+                ContentBlock::Text("see".into()),
+                ContentBlock::ResourceLink {
+                    name: "main.rs".into(),
+                    uri: "file:///work/src/main.rs".into(),
+                    size: None,
+                    mime_type: None,
+                },
+            ],
+        },
+    ));
+
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    let rows = transcript_rows(&state, 80, 12);
+    for (y, text) in [(1, "see"), (2, "@src/main.rs")] {
+        assert!(
+            rows[y]
+                .chars()
+                .skip(4)
+                .collect::<String>()
+                .starts_with(text),
+            "{rows:#?}"
+        );
+        for x in 1..=78 {
+            assert_eq!(buffer[(x, y as u16)].bg, Color::DarkGray, "({x}, {y})");
+        }
+    }
+}
+
+// Scenario: transcript > Plane of the sticky prompt > Sticky row on the plane
+#[test]
+fn the_sticky_row_is_on_the_plane_with_no_half_row() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    state
+        .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
+    typed(&mut state, "explain the port race");
+    state.update(key("enter"));
+    state.update(update("s1", agent_chunk(None, &long_answer())));
+
+    let terminal = draw(&state, 80, 14);
+    let buffer = terminal.backend().buffer();
+    let rows = transcript_rows(&state, 80, 14);
+    assert_eq!(rows[0], " »  explain the port race");
+    assert!(!rows[0].contains("14:02"), "{rows:#?}");
+    for x in 1..=78 {
+        assert_eq!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
+    }
+    assert!(
+        !rows[1].contains('▄') && !rows[1].contains('▀'),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: transcript > Plane of the sticky prompt > Sticky row at the smallest screen
+#[test]
+fn the_sticky_row_fits_the_smallest_screen() {
+    let mut state = State::default();
+    state.update(opened("s1"));
+    // The prompt of the scenario has 35 characters, which fit the 35 columns of
+    // the text column. One more word makes the row end with `…`.
+    typed(&mut state, "explain the port race in the server code");
+    state.update(key("enter"));
+    state.update(update("s1", agent_chunk(None, &long_answer())));
+
+    let terminal = draw(&state, 40, 10);
+    let buffer = terminal.backend().buffer();
+    let rows = transcript_rows(&state, 40, 10);
+    assert!(
+        rows[0].starts_with(" »  explain the port race"),
+        "{rows:#?}"
+    );
+    assert!(rows[0].ends_with('…'), "{rows:#?}");
+    // The `…` is in column 38.
+    assert_eq!(rows[0].chars().count(), 39, "{rows:#?}");
+    for x in 1..=38 {
+        assert_eq!(buffer[(x, 0)].bg, Color::DarkGray, "column {x}");
+    }
+}
+
+/// An answer of twenty paragraphs: more than the transcript shows.
+fn long_answer() -> String {
+    (1..=20)
+        .map(|n| format!("paragraph {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 // ---- The run row of the identity ----

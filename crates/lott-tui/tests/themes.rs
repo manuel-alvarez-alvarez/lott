@@ -6,8 +6,8 @@ use std::time::SystemTime;
 
 use lott_core::look::ColourEnvironment;
 use lott_core::model::{
-    ContentBlock, Diff, Field, MessageKind, SessionEvent, SessionUpdate, TerminalUpdate,
-    ToolCallId, ToolCallUpdate, ToolContent, ToolStatus,
+    ContentBlock, Diff, Field, MessageKind, ReportedState, SessionEvent, SessionUpdate,
+    StateReport, TerminalUpdate, ToolCallId, ToolCallUpdate, ToolContent, ToolStatus,
 };
 use lott_core::settings::{Colors, Detail, Settings};
 use lott_core::theme::{ThemeEntry, ThemeFile, ThemeSource};
@@ -755,4 +755,198 @@ fn each_language_of_the_table_colours_a_token_with_its_syntax_role() {
             "the token {token:?} of {label}"
         );
     }
+}
+
+// ---- The Block look of a user message and the rows of the live area ----
+
+/// A state at 16 colours with the theme `terminal` on a `dark` or `light` terminal.
+fn ansi16_on(background: (u8, u8, u8)) -> State {
+    let mut state = themed("terminal", Colors::Ansi16);
+    state.set_colour_environment(ColourEnvironment {
+        reported_background: Some(background),
+        ..ColourEnvironment::default()
+    });
+    state
+}
+
+/// The bytes of the frame, and the check that they have no RGB and no palette colour.
+fn ansi_only_bytes(state: &State) -> Vec<u8> {
+    let bytes = lott_tui::encode_buffer(draw(state).backend().buffer());
+    for parameters in sgr_parameters(&bytes) {
+        for pair in parameters.windows(2) {
+            assert!(
+                !(matches!(pair[0], 38 | 48) && matches!(pair[1], 2 | 5)),
+                "no RGB or palette sequence: {parameters:?}"
+            );
+        }
+    }
+    bytes
+}
+
+/// Make the session busy, so that a prompt waits in the queue.
+fn run(state: &mut State) {
+    state.update(update(SessionUpdate::State(StateReport {
+        state: ReportedState::Running,
+        stop_reason: None,
+        background: None,
+    })));
+}
+
+// Scenario: transcript > Look of a user message > Block at 16 colours
+#[test]
+fn the_block_uses_only_ansi_colours_at_16_colours() {
+    let mut state = ansi16_on((0, 0, 0));
+    send(&mut state, "hi");
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let (_, y) = find(buffer, "hi");
+    for x in 1..=58 {
+        assert_eq!(buffer[(x, y)].bg, Color::DarkGray, "column {x}");
+    }
+    ansi_only_bytes(&state);
+}
+
+// Scenario: transcript > Look of a user message > Block with no colour
+#[test]
+fn the_block_has_no_plane_and_bold_text_with_no_colour() {
+    let mut state = themed("dark", Colors::None);
+    send(&mut state, "hi");
+
+    let bytes = lott_tui::encode_buffer(draw(&state).backend().buffer());
+    for parameters in sgr_parameters(&bytes) {
+        for parameter in &parameters {
+            assert!(
+                !matches!(parameter, 40..=49 | 100..=107),
+                "no background parameter: {parameters:?}"
+            );
+        }
+    }
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(buffer, "hi");
+    assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
+    assert!(buffer[(x + 1, y)].modifier.contains(Modifier::BOLD));
+}
+
+// Scenario: transcript > Half rows of a user message > Half rows at 16 colours
+#[test]
+fn the_half_rows_use_the_ansi_plane_colour() {
+    let mut state = ansi16_on((0, 0, 0));
+    send(&mut state, "hi");
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let (_, y) = find(buffer, "hi");
+    for (row, glyph) in [(y - 1, "▄"), (y + 1, "▀")] {
+        for x in 1..=58 {
+            assert_eq!(buffer[(x, row)].symbol(), glyph, "({x}, {row})");
+            assert_eq!(buffer[(x, row)].fg, Color::DarkGray, "({x}, {row})");
+        }
+    }
+    ansi_only_bytes(&state);
+}
+
+/// A user message `b` between the agent messages `a` and `c`.
+fn between_agent_messages(state: &mut State) {
+    agent(state, "a");
+    state.update(update(SessionUpdate::MessageChunk {
+        kind: MessageKind::User,
+        id: Some("u1".into()),
+        block: ContentBlock::Text("b".into()),
+    }));
+    state.update(update(SessionUpdate::MessageChunk {
+        kind: MessageKind::Agent,
+        id: Some("a2".into()),
+        block: ContentBlock::Text("c".into()),
+    }));
+}
+
+// Scenario: transcript > Half rows of a user message > Half rows with no colour
+#[test]
+fn the_half_rows_are_empty_rows_with_no_colour() {
+    let mut state = themed("dark", Colors::None);
+    between_agent_messages(&mut state);
+
+    let rows = rows(draw(&state).backend().buffer());
+    assert_eq!(rows[0], " ◇  a");
+    assert_eq!(rows[1], "");
+    assert_eq!(rows[2], " »  b");
+    assert_eq!(rows[3], "");
+    assert_eq!(rows[4], " ◇  c");
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains('▄') && !row.contains('▀')),
+        "{rows:#?}"
+    );
+}
+
+/// The queue of one prompt `a` while the session is busy.
+fn queue_one(state: &mut State) {
+    run(state);
+    send(state, "a");
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows at 16 colours
+#[test]
+fn the_queue_rows_use_only_ansi_colours_at_16_colours() {
+    let mut state = ansi16_on((255, 255, 255));
+    queue_one(&mut state);
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let y = rows(buffer)
+        .iter()
+        .position(|row| row.contains("queued"))
+        .expect("a queue row") as u16;
+    for x in 1..=58 {
+        assert_eq!(buffer[(x, y)].bg, Color::Gray, "column {x}");
+    }
+    ansi_only_bytes(&state);
+}
+
+// Scenario: prompt-turn > Plane of the prompt rows of the live area > Queue rows with no colour
+#[test]
+fn the_queue_rows_have_no_plane_with_no_colour() {
+    let mut state = themed("dark", Colors::None);
+    queue_one(&mut state);
+
+    let bytes = lott_tui::encode_buffer(draw(&state).backend().buffer());
+    for parameters in sgr_parameters(&bytes) {
+        for parameter in &parameters {
+            assert!(
+                !matches!(parameter, 40..=49 | 100..=107),
+                "no background parameter: {parameters:?}"
+            );
+        }
+    }
+    let rows = rows(draw(&state).backend().buffer());
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with(" »  a") && row.ends_with("queued · Alt+Up edit")),
+        "{rows:#?}"
+    );
+}
+
+// Scenario: transcript > Look of a user message > Block at 16 colours
+// Requirement: themes > Contrast: the icon of a user message is on its plane.
+#[test]
+fn the_user_icon_has_the_contrast_of_the_text_on_the_plane() {
+    let mut state = state_with(|settings| {
+        settings.ui.theme = Some("sea".into());
+        settings.ui.colors = Colors::TrueColor;
+    });
+    state.set_theme_files(vec![custom(
+        "sea",
+        "dark",
+        &[("user", "#aaaaaa"), ("user_background", "#888888")],
+    )]);
+    send(&mut state, "hi");
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(buffer, "hi");
+    assert_ne!(buffer[(x, y)].fg, Color::Rgb(0xaa, 0xaa, 0xaa));
+    assert_eq!(buffer[(1, y)].fg, buffer[(x, y)].fg);
+    assert_eq!(buffer[(1, y)].bg, Color::Rgb(0x88, 0x88, 0x88));
 }
