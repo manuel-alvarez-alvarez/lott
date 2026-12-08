@@ -1,4 +1,5 @@
 use super::*;
+use lott_core::ProviderRow;
 use lott_core::icons::Icon;
 use lott_core::model::NoteKind;
 
@@ -221,6 +222,17 @@ fn title_and_fact(state: &State, overlay: Overlay) -> (String, Option<String>) {
             }
             None => ("Sessions".to_owned(), None),
         },
+        Overlay::Providers => (
+            "Providers".to_owned(),
+            state.provider_sheet().and_then(|sheet| {
+                let providers = sheet
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row, ProviderRow::Provider { .. }))
+                    .count();
+                count(providers)
+            }),
+        ),
         Overlay::SubagentList => (
             "Subagents".to_owned(),
             state
@@ -359,6 +371,7 @@ pub(super) fn draw_overlay(
             Overlay::Review => draw_review(state, body, frame),
             Overlay::SessionList => draw_session_list(state, body, wall, frame),
             Overlay::SubagentList => draw_subagent_list(state, body, frame),
+            Overlay::Providers => draw_providers(state, body, frame),
             Overlay::Status => draw_status(state, body, frame),
             Overlay::Palette => state
                 .palette()
@@ -474,6 +487,37 @@ fn draw_subagent_list(state: &State, area: Rect, frame: &mut Frame) -> bool {
         }
     }
     draw_entries(state, entries, list.selected, area, frame)
+}
+
+/// Draw the provider sheet: the ID, the API type and the base URL of each
+/// provider, or `disabled`, and the fact `required` at the right edge.
+fn draw_providers(state: &State, area: Rect, frame: &mut Frame) -> bool {
+    let Some(sheet) = state.provider_sheet() else {
+        return false;
+    };
+    let pal = Palette::of(state);
+    let parts: Vec<Vec<String>> = sheet
+        .rows
+        .iter()
+        .map(|row| match row {
+            ProviderRow::Provider {
+                id,
+                current: Some((api_type, base_url)),
+                ..
+            } => vec![id.clone(), api_type.clone(), base_url.clone()],
+            ProviderRow::Provider {
+                id, current: None, ..
+            } => vec![id.clone(), "disabled".to_owned()],
+            ProviderRow::Message(text) => vec![text.clone()],
+        })
+        .collect();
+    let mut entries = column_entries(state, &parts, area.width);
+    for (entry, row) in entries.iter_mut().zip(&sheet.rows) {
+        if let (Entry::Row(gutter), ProviderRow::Provider { required: true, .. }) = (entry, row) {
+            gutter.fact = Some(Span::styled("required", pal.dim()));
+        }
+    }
+    draw_entries(state, entries, sheet.selected, area, frame)
 }
 
 /// Draw the rows of the history search.

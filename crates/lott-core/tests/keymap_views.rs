@@ -199,6 +199,7 @@ fn each_view_of_the_context_table_gives_its_keys_to_its_context() {
         assert_eq!(state.focus().context(), context, "{id}");
     }
     assert_eq!(Overlay::PlanView.context(), Context::Viewer);
+    assert_eq!(Overlay::Providers.context(), Context::Providers);
     assert_eq!(Overlay::Review.context(), Context::Review);
     for overlay in [
         Overlay::AgentPicker,

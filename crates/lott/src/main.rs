@@ -334,8 +334,15 @@ fn main() -> ExitCode {
                         }
                     }
                     if registry_start.is_none() {
-                        let unknown =
-                            UnknownAgent::new(name, settings.agents.keys().cloned(), unreachable);
+                        // A table with only providers is not a configured agent.
+                        let configured = settings
+                            .agents
+                            .iter()
+                            .filter(|(_, agent)| {
+                                agent.command.as_deref().is_some_and(|c| !c.is_empty())
+                            })
+                            .map(|(name, _)| name.clone());
+                        let unknown = UnknownAgent::new(name, configured, unreachable);
                         let _ = writeln!(std::io::stderr(), "{unknown}");
                         return ExitCode::from(unknown.status());
                     }

@@ -172,6 +172,14 @@ pub(super) static ACTIONS: &[Action] = &[
         defaults: &[(Sessions, &["ctrl+f"])],
     },
     Action {
+        id: "providers.view",
+        description: "Open the provider sheet",
+        slash: Some("/providers"),
+        argument: None,
+        command: true,
+        defaults: &[],
+    },
+    Action {
         id: "session.rename",
         description: "Set the title of the visible session",
         slash: Some("/rename"),
@@ -710,6 +718,14 @@ pub(super) static ACTIONS: &[Action] = &[
         argument: None,
         command: false,
         defaults: &[(Sessions, &["tab"])],
+    },
+    Action {
+        id: "providers.disable",
+        description: "Disable the selected provider until the agent restarts",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Providers, &["x"])],
     },
     Action {
         id: "session.delete",

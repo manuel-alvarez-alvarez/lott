@@ -95,6 +95,7 @@ pub struct Config {
     file: Option<ConfigFile>,
     environment: Overrides,
     command_line: Overrides,
+    /// The variables that header values can name.
     variables: Environment,
     settings: Settings,
 }

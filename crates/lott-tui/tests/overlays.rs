@@ -92,7 +92,7 @@ fn the_title_rule_of_the_palette_has_the_title_and_the_count() {
 
     let rows = screen(&state, 80, 24);
     assert!(rows[0].starts_with("── Commands "), "{}", rows[0]);
-    assert!(rows[0].ends_with(" 1 of 54 ──"), "{}", rows[0]);
+    assert!(rows[0].ends_with(" 1 of 55 ──"), "{}", rows[0]);
     assert_eq!(rows[0].chars().count(), 80);
 }
 
@@ -553,7 +553,7 @@ fn overlay_cases(ascii: bool) -> Vec<(&'static str, State, Option<String>)> {
 
     let mut state = started();
     press(&mut state, "ctrl+p");
-    cases.push(("Commands", state, Some("54".into())));
+    cases.push(("Commands", state, Some("55".into())));
 
     let mut state = started();
     press(&mut state, "?");
@@ -973,7 +973,7 @@ fn the_palette_covers_the_smallest_screen_and_each_row_is_reached_and_run() {
         !rows.iter().any(|row| row.starts_with(['┌', '│', '└'])),
         "{rows:#?}"
     );
-    // Down reaches the last of the 54 rows, and the cursor stays on the screen.
+    // Down reaches the last of the 55 rows, and the cursor stays on the screen.
     let mut deepest = 0;
     for step in 0..60 {
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();

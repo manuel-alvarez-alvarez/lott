@@ -97,6 +97,15 @@ pub enum ModelCommand {
     CloseSession(SessionId),
     /// Delete a stored session.
     DeleteSession(SessionId),
+    /// Set one provider of the agent.
+    SetProvider {
+        id: String,
+        provider: crate::settings::Provider,
+    },
+    /// Ask for the providers of the agent.
+    ListProviders,
+    /// Disable one provider until the agent restarts.
+    DisableProvider(String),
     /// Ask for the stored sessions.
     ListSessions {
         cwd: Option<PathBuf>,
@@ -210,6 +219,10 @@ pub struct Abilities {
     pub mcp_http: bool,
     /// The agent accepts `sse` MCP servers. Only in v1.
     pub mcp_sse: bool,
+    /// The agent can archive and put back a session.
+    pub archive: bool,
+    /// The agent has providers that the client can set, list and disable.
+    pub providers: bool,
     /// The agent offers no sessions. `lott` then starts none.
     pub no_sessions: bool,
 }
@@ -248,6 +261,16 @@ pub struct StoredSession {
     pub cwd: PathBuf,
     pub title: Option<String>,
     pub updated_at: Option<SystemTime>,
+}
+
+/// A provider that the agent reports in `providers/list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderInfo {
+    pub id: String,
+    /// The agent does not allow the client to disable it.
+    pub required: bool,
+    /// The API type and the base URL in effect. `None`: the provider is disabled.
+    pub current: Option<(String, String)>,
 }
 
 /// A change of the connection that the adapter reports.
@@ -301,6 +324,14 @@ pub enum AgentEvent {
     },
     /// A `session/list` request failed. The text is for the user.
     SessionListFailed(String),
+    /// The providers that the agent listed.
+    ProviderList(Vec<ProviderInfo>),
+    /// A `providers/list` request failed. The text is for the user.
+    ProviderListFailed(String),
+    /// A `providers/set` request failed. The text is for the user.
+    ProviderSetFailed { id: String, text: String },
+    /// The agent disabled a provider.
+    ProviderDisabled,
     /// The agent deleted the stored session, or no longer has it.
     SessionDeleted(SessionId),
     /// The agent set the title of a session, live or stored.

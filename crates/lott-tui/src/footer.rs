@@ -199,6 +199,11 @@ fn sheet_hints(state: &State, overlay: Overlay) -> Vec<Hint> {
                 keymap.hint(context, "list.cancel", "close", taken),
             ]
         }
+        Overlay::Providers => vec![
+            keymap.hint(context, "providers.disable", "disable", taken),
+            keymap.pair_hint(context, ("list.up", "list.down"), "move", taken),
+            keymap.hint(context, "list.cancel", "close", taken),
+        ],
         Overlay::Help => vec![
             keymap.pair_hint(context, ("list.up", "list.down"), "scroll", taken),
             keymap.hint(context, "list.cancel", "close", taken),

@@ -90,7 +90,7 @@ pub const GROUPS: [(&str, &[&str]); 5] = [
         "Dialogs and lists",
         &["list", "confirm", "permission", "form"],
     ),
-    ("App", &["app", "config", "theme", "agent"]),
+    ("App", &["app", "config", "theme", "agent", "providers"]),
 ];
 
 /// The index in [`GROUPS`] of the group of the action `id`. An area that

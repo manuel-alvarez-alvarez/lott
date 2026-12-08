@@ -220,6 +220,15 @@ fn own_defaults(context: Context) -> Bindings {
 /// and takes each key that it binds itself.
 fn default_bindings(context: Context) -> Bindings {
     let own = own_defaults(context);
+    if context == Context::Providers {
+        // The provider sheet has the list keys of `list.up` to `list.cancel`.
+        let mut bindings: Bindings = own_defaults(Context::List)
+            .into_iter()
+            .filter(|(action, _)| action.id.starts_with("list."))
+            .collect();
+        bindings.extend(own);
+        return bindings;
+    }
     if context != Context::Sessions {
         return own;
     }

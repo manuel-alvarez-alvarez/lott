@@ -88,6 +88,10 @@ fn main() -> ExitCode {
             entry_without_a_command_shows_note_and_other_named_agent_starts,
         ),
         (
+            "a_table_with_only_providers_is_not_listed_as_a_configured_agent",
+            a_table_with_only_providers_is_not_listed_as_a_configured_agent,
+        ),
+        (
             "enter_on_named_agent_in_picker_starts_it_without_consent",
             enter_on_named_agent_in_picker_starts_it_without_consent,
         ),
@@ -360,6 +364,34 @@ command = "fake-agent"
     unknown.wait_until("unknown agent broken", |t| {
         t.output().contains("lott: unknown agent broken")
     });
+}
+
+// Scenario: command-line > Unknown agent name > Name that nobody has
+// A table with only providers is not a configured agent.
+fn a_table_with_only_providers_is_not_listed_as_a_configured_agent(version: Version) {
+    let fixture = Fixture::in_version(version, Script::new());
+    fixture.write_config(
+        r#"
+[registry]
+enabled = false
+
+[agents.claude.providers.main]
+api_type = "anthropic"
+base_url = "https://llm.example"
+
+[agents.fake]
+command = "fake-agent"
+"#,
+    );
+
+    let mut unknown = fixture.lott_raw(&["claude"]);
+    let status = unknown.wait_for_exit();
+    assert_eq!(status.exit_code(), 2);
+    unknown.wait_until("the configured agents", |t| {
+        let output = t.output();
+        output.contains("lott: unknown agent claude") && output.contains("configured agents: fake")
+    });
+    assert!(!unknown.output().contains("configured agents: claude"));
 }
 
 // Scenario: agent-catalog > Faults of a named agent > Name that is not valid

@@ -919,3 +919,84 @@ fn a_header_value_of_a_wrong_type_drops_the_server() {
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(servers.is_empty());
 }
+
+// Scenario: providers > Providers in the configuration file > Provider of a named agent
+#[test]
+fn provider_of_a_named_agent() {
+    let home = Home::with_file(
+        "[agents.claude.providers.main]\napi_type = \"anthropic\"\nbase_url = \"https://llm.example\"\n",
+    );
+    let loaded = load_with(&home, &[]);
+
+    let provider = &loaded.config.settings().agents["claude"].providers["main"];
+    assert_eq!(provider.api_type, "anthropic");
+    assert_eq!(provider.base_url, "https://llm.example");
+    assert!(provider.headers.is_empty());
+    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+}
+
+// Scenario: providers > Providers in the configuration file > Provider of a different agent
+#[test]
+fn provider_of_a_different_agent() {
+    let home = Home::with_file(
+        "[agents.other.providers.main]\napi_type = \"anthropic\"\nbase_url = \"https://llm.example\"\n",
+    );
+    let loaded = load_with(&home, &[]);
+
+    let agents = &loaded.config.settings().agents;
+    assert!(!agents.contains_key("claude"));
+    assert!(agents["other"].providers.contains_key("main"));
+}
+
+// Scenario: providers > Providers in the configuration file > Provider with no base URL
+#[test]
+fn provider_with_no_base_url() {
+    let home = Home::with_file(
+        "[agents.claude]\ncommand = \"claude\"\n[agents.claude.providers.main]\napi_type = \"openai\"\n",
+    );
+    let loaded = load_with(&home, &[]);
+
+    assert_eq!(
+        texts(&loaded.notes),
+        ["agents.claude.providers.main: no base_url"]
+    );
+    assert!(
+        loaded.config.settings().agents["claude"]
+            .providers
+            .is_empty()
+    );
+}
+
+const WITH_KEY: &str = "[agents.claude.providers.main]
+api_type = \"anthropic\"
+base_url = \"https://llm.example\"
+headers = { Authorization = { env = \"API_KEY\", prefix = \"Bearer \" }, X-Org = \"acme\" }
+";
+
+// Scenario: providers > Header values from the environment > Value from a variable
+#[test]
+fn value_from_a_variable() {
+    let loaded = load_with(&Home::with_file(WITH_KEY), &[("API_KEY", "k1")]);
+
+    let headers = &loaded.config.settings().agents["claude"].providers["main"].headers;
+    assert_eq!(headers["Authorization"], "Bearer k1");
+    assert_eq!(headers["X-Org"], "acme");
+}
+
+// Scenario: providers > Header values from the environment > Variable not set
+#[test]
+fn variable_not_set() {
+    let loaded = load_with(&Home::with_file(WITH_KEY), &[]);
+
+    assert_eq!(loaded.notes.len(), 1);
+    assert!(
+        loaded.notes[0].text.contains("API_KEY"),
+        "{:?}",
+        loaded.notes
+    );
+    assert!(
+        loaded.config.settings().agents["claude"]
+            .providers
+            .is_empty()
+    );
+}

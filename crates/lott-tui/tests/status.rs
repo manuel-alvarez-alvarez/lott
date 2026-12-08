@@ -121,6 +121,8 @@ fn all_abilities() -> Abilities {
         audio_prompt: true,
         embedded_context: true,
         steering: true,
+        archive: true,
+        providers: true,
         no_sessions: false,
         ..Abilities::default()
     }
@@ -174,9 +176,9 @@ fn the_status_view_shows_each_row_in_order() {
         "    embedded context: yes                                   "
         "    logout: yes                                             "
         "    steering: yes                                           "
+        "    session/archive: yes                                    "
+        "    providers: yes                                          "
         "                                                            "
-        "    Messages                                                "
-        "    No messages                                             "
         " Esc close                                                  "
     "#);
 }
@@ -249,9 +251,9 @@ fn an_agent_without_capabilities_shows_no_everywhere() {
 
     let lines = state.status_lines();
     let at = lines.iter().position(|l| l == "Capabilities").unwrap();
-    // The 13 capability lines come before the heading `Messages`.
+    // The 15 capability lines come before the heading `Messages`.
     let end = lines.iter().position(|l| l == "Messages").unwrap();
-    assert_eq!(end - at - 1, 13);
+    assert_eq!(end - at - 1, 15);
     assert!(
         lines[at + 1..end].iter().all(|l| l.ends_with(": no")),
         "{lines:?}"
@@ -523,4 +525,40 @@ fn a_server_with_an_unset_variable_shows_the_skip() {
         server_lines(&state),
         ["docs: http, skipped: unset variable DOCS_KEY"]
     );
+}
+
+// Scenario: diagnostics > Capability lines of the status view > Capability line table
+#[test]
+fn capability_line_table() {
+    let mut state = connected(info(), all_abilities());
+    open_status(&mut state);
+
+    let lines = state.status_lines();
+    let at = lines.iter().position(|l| l == "Capabilities").unwrap();
+    let end = lines.iter().position(|l| l == "Messages").unwrap();
+    let names: Vec<&str> = lines[at + 1..end]
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "session/load",
+            "session/resume",
+            "session/list",
+            "session/close",
+            "session/delete",
+            "session/fork",
+            "session/set_title",
+            "additional directories",
+            "image",
+            "audio",
+            "embedded context",
+            "logout",
+            "steering",
+            "session/archive",
+            "providers",
+        ]
+    );
+    assert!(lines[at + 1..end].iter().all(|l| l.ends_with(": yes")));
 }

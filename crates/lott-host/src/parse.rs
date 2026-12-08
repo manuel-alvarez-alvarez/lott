@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use lott_core::settings::{
     AgentSettings, Attachments, Background, Clipboard, Colors, Composer, Detail, Distribution,
     Embed, ExitSettings, Footer, Icons, KeyEntries, Log, Mouse, Notifications, NotifyEvent,
-    NotifyMethod, NotifyWhen, Protocol, Registry, Sessions, Shell, Switch, Terminal, Thoughts,
-    Transcript, Ui,
+    NotifyMethod, NotifyWhen, Protocol, Provider, Registry, Sessions, Shell, Switch, Terminal,
+    Thoughts, Transcript, Ui,
 };
 use lott_core::{McpServer, McpTransport, Note, Settings};
 use toml::{Table, Value};
@@ -19,6 +19,7 @@ use toml::{Table, Value};
 use crate::Environment;
 
 /// Read `table` into settings. Return the notes for the settings that are not valid.
+/// A header value that names a variable takes its value from `environment`.
 pub(crate) fn settings(table: &Table, environment: &Environment) -> (Settings, Vec<Note>) {
     let mut reader = Reader {
         environment: environment.clone(),
@@ -324,6 +325,11 @@ impl Reader {
                 Some(_) => {
                     self.note(&path, "no command");
                 }
+                // A table with providers and no command sets the providers of
+                // a registry agent.
+                None if entry_table.contains_key("providers") => {
+                    agents.insert(name.clone(), agent);
+                }
                 None => {
                     if !entry_table.contains_key("command") {
                         self.note(&path, "no command");
@@ -345,6 +351,7 @@ impl Reader {
                     a.protocol = Some(protocol);
                 }
             }
+            "providers" => self.providers(p, v, &mut a.providers),
             _ => {
                 return fields!(self, key, p, v;
                     "args" => a.args, strings;
@@ -369,6 +376,23 @@ impl Reader {
             };
             if let Some(server) = self.mcp_server(name, &path, entries) {
                 servers.push(server);
+            }
+        }
+    }
+
+    /// Read the tables `providers.<id>` of an agent. A table that is not valid
+    /// gives one note and is dropped.
+    fn providers(&mut self, path: &str, value: &Value, out: &mut BTreeMap<String, Provider>) {
+        let Some(table) = self.table(path, value) else {
+            return;
+        };
+        for (id, value) in table {
+            let path = format!("{path}.{id}");
+            let Some(entry) = self.table(&path, value) else {
+                continue;
+            };
+            if let Some(provider) = self.provider(&path, entry) {
+                out.insert(id.clone(), provider);
             }
         }
     }
@@ -475,6 +499,44 @@ impl Reader {
             transport,
             unset_variable,
         })
+    }
+
+    fn provider(&mut self, path: &str, table: &Table) -> Option<Provider> {
+        let mut provider = Provider::default();
+        let (mut api_type, mut base_url) = (None, None);
+        let mut valid = true;
+        for (key, value) in table {
+            let field = format!("{path}.{key}");
+            match key.as_str() {
+                "api_type" => {
+                    api_type = self.string(&field, value);
+                    valid &= api_type.is_some();
+                }
+                "base_url" => {
+                    base_url = self.string(&field, value);
+                    valid &= base_url.is_some();
+                }
+                "headers" => match self.headers(&field, value) {
+                    Some(headers) => provider.headers = headers,
+                    None => valid = false,
+                },
+                _ => self.unknown(&field),
+            }
+        }
+        if !valid {
+            return None;
+        }
+        let Some(api_type) = api_type else {
+            self.note(path, "no api_type");
+            return None;
+        };
+        let Some(base_url) = base_url else {
+            self.note(path, "no base_url");
+            return None;
+        };
+        provider.api_type = api_type;
+        provider.base_url = base_url;
+        Some(provider)
     }
 
     /// Read the raw entries of the key map. The `keymap` capability checks

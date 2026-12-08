@@ -16,6 +16,7 @@ pub enum Context {
     List,
     Popup,
     Sessions,
+    Providers,
     Dialog,
     Confirm,
     Form,
@@ -25,12 +26,13 @@ pub enum Context {
 
 impl Context {
     /// Each context, the `global` context first.
-    pub const ALL: [Context; 10] = [
+    pub const ALL: [Context; 11] = [
         Context::Global,
         Context::Composer,
         Context::List,
         Context::Popup,
         Context::Sessions,
+        Context::Providers,
         Context::Dialog,
         Context::Confirm,
         Context::Form,
@@ -46,6 +48,7 @@ impl Context {
             Context::List => "list",
             Context::Popup => "popup",
             Context::Sessions => "sessions",
+            Context::Providers => "providers",
             Context::Dialog => "dialog",
             Context::Confirm => "confirm",
             Context::Form => "form",

@@ -128,6 +128,10 @@ enum Pending {
         mode: String,
     },
     List,
+    /// `providers/set`, with the provider ID.
+    SetProvider(String),
+    ListProviders,
+    DisableProvider,
     Authenticate,
     Logout,
     /// `session/close`. The session leaves at the result.
@@ -160,6 +164,9 @@ impl Pending {
             Pending::Initialize
             | Pending::Setup { .. }
             | Pending::List
+            | Pending::SetProvider(_)
+            | Pending::ListProviders
+            | Pending::DisableProvider
             | Pending::Authenticate
             | Pending::Logout
             | Pending::Close(_)
@@ -707,6 +714,38 @@ impl Machine {
                             self.event(AgentEvent::SessionListFailed(text));
                             self.login_need(&error, command, retry);
                         }
+                    }
+                }
+                true
+            }
+            Pending::SetProvider(provider) => {
+                if let Err(error) = outcome {
+                    let text = write::error_text(error.code, &error.message);
+                    self.event(AgentEvent::ProviderSetFailed { id: provider, text });
+                }
+                true
+            }
+            Pending::ListProviders => {
+                match outcome {
+                    Ok(result) => {
+                        let mut flawed = false;
+                        let rows = crate::providers::read_list(result, &mut flawed);
+                        self.flawed |= flawed;
+                        self.event(AgentEvent::ProviderList(rows));
+                    }
+                    Err(error) => {
+                        let text = write::error_text(error.code, &error.message);
+                        self.event(AgentEvent::ProviderListFailed(text));
+                    }
+                }
+                true
+            }
+            Pending::DisableProvider => {
+                match outcome {
+                    Ok(_) => self.event(AgentEvent::ProviderDisabled),
+                    Err(error) => {
+                        let text = write::error_text(error.code, &error.message);
+                        self.event(AgentEvent::Error(text));
                     }
                 }
                 true
@@ -1412,6 +1451,23 @@ impl Machine {
                         retry,
                     );
                     self.last_list_id = Some(id);
+                }
+            }
+            ModelCommand::SetProvider { id, provider } => {
+                if self.abilities.providers {
+                    let params = crate::providers::set_params(&id, &provider);
+                    self.request("providers/set", params, Pending::SetProvider(id));
+                }
+            }
+            ModelCommand::ListProviders => {
+                if self.abilities.providers {
+                    self.request("providers/list", json!({}), Pending::ListProviders);
+                }
+            }
+            ModelCommand::DisableProvider(id) => {
+                if self.abilities.providers {
+                    let params = crate::providers::disable_params(&id);
+                    self.request("providers/disable", params, Pending::DisableProvider);
                 }
             }
             ModelCommand::SetTitle { session, title } => {
@@ -2378,6 +2434,8 @@ fn abilities(result: &Object) -> Abilities {
         mcp_stdio: true,
         mcp_http: object(agent, "mcpCapabilities").is_some_and(|mcp| is_true(mcp, "http")),
         mcp_sse: object(agent, "mcpCapabilities").is_some_and(|mcp| is_true(mcp, "sse")),
+        archive: has_object(session, "archive"),
+        providers: has_object(agent, "providers"),
         no_sessions: false,
     }
 }

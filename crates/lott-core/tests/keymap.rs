@@ -73,6 +73,7 @@ const CLIENT: &[(&str, Option<&str>, Option<&str>)] = &[
     ("session.next_waiting", None, None),
     ("session.close", Some("/close"), None),
     ("session.fork", Some("/fork"), None),
+    ("providers.view", Some("/providers"), None),
     ("session.rename", Some("/rename"), Some("title")),
     ("session.config", Some("/config"), None),
     ("session.mode", Some("/mode"), Some("value name")),

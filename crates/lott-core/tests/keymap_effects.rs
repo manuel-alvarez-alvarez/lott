@@ -15,8 +15,8 @@ use lott_core::model::{
 };
 use lott_core::shell::{Dialog, Focus, Overlay};
 use lott_core::{
-    Abilities, AgentEvent, AuthKind, AuthMethod, Event, Key, KeyCode, ModelCommand, QuestionAnswer,
-    SessionListRow, SessionScope, Settings, State, StoredSession, action,
+    Abilities, AgentEvent, AuthKind, AuthMethod, Event, Key, KeyCode, ModelCommand, ProviderInfo,
+    QuestionAnswer, SessionListRow, SessionScope, Settings, State, StoredSession, action,
 };
 
 fn key(name: &str) -> Event {
@@ -987,4 +987,82 @@ fn each_key_of_the_session_list_key_table_has_its_effect() {
     assert_eq!(state.session_list().unwrap().selected, first);
     press(&mut state, &["esc"]);
     assert_eq!(state.focus(), Focus::Composer);
+}
+
+// ---- The provider sheet ----
+
+fn provider_info(id: &str, required: bool, enabled: bool) -> ProviderInfo {
+    ProviderInfo {
+        id: id.to_owned(),
+        required,
+        current: enabled.then(|| ("anthropic".to_owned(), "https://llm.example".to_owned())),
+    }
+}
+
+/// The provider sheet, open on the rows `main` and `alt`.
+fn provider_sheet(main_required: bool) -> State {
+    let mut state = State::default();
+    state.update(Event::Agent(AgentEvent::Abilities {
+        abilities: Abilities {
+            providers: true,
+            ..Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    }));
+    state.update(connected());
+    state.update(opened("s1"));
+    state.take_commands();
+    run(&mut state, "providers.view");
+    assert_eq!(commands(&mut state), [ModelCommand::ListProviders]);
+    state.update(Event::Agent(AgentEvent::ProviderList(vec![
+        provider_info("main", main_required, true),
+        provider_info("alt", false, true),
+    ])));
+    state
+}
+
+// Scenario: keymap > Default keys of the provider sheet > Provider key table
+#[test]
+fn each_key_of_the_provider_key_table_has_its_effect() {
+    // providers.disable: `x` disables the selected provider.
+    let mut state = provider_sheet(false);
+    press(&mut state, &["x"]);
+    assert_eq!(
+        commands(&mut state),
+        [ModelCommand::DisableProvider("main".to_owned())]
+    );
+    let mut state = provider_sheet(false);
+    press(&mut state, &["down", "x"]);
+    assert_eq!(
+        commands(&mut state),
+        [ModelCommand::DisableProvider("alt".to_owned())]
+    );
+    // The keys of `list.up` to `list.cancel` work, and `list.accept` has no effect.
+    let mut state = provider_sheet(false);
+    press(&mut state, &["down"]);
+    assert_eq!(state.provider_sheet().unwrap().selected, 1);
+    press(&mut state, &["up"]);
+    assert_eq!(state.provider_sheet().unwrap().selected, 0);
+    press(&mut state, &["end"]);
+    assert_eq!(state.provider_sheet().unwrap().selected, 1);
+    press(&mut state, &["home"]);
+    assert_eq!(state.provider_sheet().unwrap().selected, 0);
+    press(&mut state, &["enter"]);
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::Providers));
+    assert!(commands(&mut state).is_empty());
+    press(&mut state, &["esc"]);
+    assert_eq!(state.focus(), Focus::Composer);
+}
+
+// Scenario: keymap > Default keys of the provider sheet > Letter x elsewhere
+#[test]
+fn the_letter_x_in_the_palette_is_filter_text() {
+    let mut state = provider_sheet(false);
+    press(&mut state, &["esc"]);
+    press(&mut state, &["ctrl+p"]);
+
+    typed(&mut state, "x");
+
+    assert_eq!(state.palette().unwrap().filter, "x");
+    assert!(commands(&mut state).is_empty());
 }

@@ -123,6 +123,7 @@ const SLASH_NAMES: &[(&str, &str)] = &[
     ("session.list", "/sessions"),
     ("session.close", "/close"),
     ("session.fork", "/fork"),
+    ("providers.view", "/providers"),
     ("session.rename", "/rename"),
     ("session.config", "/config"),
     ("session.mode", "/mode"),
@@ -151,7 +152,7 @@ fn the_palette_and_the_slash_list_have_each_client_command() {
         &["transcript", "view", "plan", "diff", "review"],
         &["session", "sessions", "subagent"],
         &["list", "confirm", "permission", "form"],
-        &["app", "config", "theme", "agent"],
+        &["app", "config", "theme", "agent", "providers"],
     ];
     let expected: Vec<&str> = areas
         .iter()
@@ -164,7 +165,7 @@ fn the_palette_and_the_slash_list_have_each_client_command() {
         })
         .collect();
     assert_eq!(ids, expected);
-    assert_eq!(ids.len(), 54);
+    assert_eq!(ids.len(), 55);
     press(&mut state, &["esc"]);
     typed(&mut state, "/");
     let names = slash_names(&state);

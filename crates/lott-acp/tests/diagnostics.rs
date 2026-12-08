@@ -11,12 +11,16 @@ use std::time::{Duration, Instant};
 
 use libtest_mimic::{Arguments, Trial};
 use lott_acp::Acp;
+use lott_core::catalog::SelectedAgent;
 use lott_core::diagnostics::{
     Direction, EntryKind, IgnoreReason, LogEntry, MAX_ERROR_LINE_CHARS, WireItem, WireTap,
 };
 use lott_core::model::{ContentBlock, LocalId, PromptId, SessionId};
 use lott_core::settings::Protocol;
-use lott_core::{AgentCommand, AgentPort, Connection, Event, ModelCommand, State};
+use lott_core::settings::{AgentSettings, Provider};
+use lott_core::{
+    AgentCommand, AgentPort, Connection, Event, ModelCommand, Settings, State, action,
+};
 use lott_fake_agent::{
     SCRIPT_VARIABLE, Script, Step, V2_VARIABLE, initialize_result, items_plan, notification,
     plan_entry, session_update,
@@ -65,6 +69,7 @@ fn main() -> ExitCode {
         applied_message_has_no_ignored_mark,
         one_mib_stderr_line_keeps_10000_chars_and_agent_messages_continue,
         unknown_notification_and_stderr_do_not_change_transcript_or_footer,
+        header_of_a_provider_in_the_log,
     ];
     // Only v1: see the test.
     tests.push(Trial::test(
@@ -74,6 +79,16 @@ fn main() -> ExitCode {
             Ok(())
         },
     ));
+    // The same in both versions: the line of `lott` has one form.
+    for (name, test) in [
+        ("servers_in_the_log", servers_in_the_log as fn()),
+        ("status_view", status_view as fn()),
+    ] {
+        tests.push(Trial::test(name, move || {
+            test();
+            Ok(())
+        }));
+    }
     libtest_mimic::run(&Arguments::from_args(), tests).exit_code()
 }
 
@@ -561,4 +576,129 @@ fn terminal_auth_env_is_redacted_in_protocol_log_and_wire_tap() {
             assert!(!text.contains("s3cret"), "{text}");
         }
     }
+}
+
+// Scenario: diagnostics > Secrets of servers and providers > Header of a provider in the log
+fn header_of_a_provider_in_the_log(version: Version) {
+    let mut machine = Machine::new(version, "fake-agent");
+    let _ = machine.start();
+    let _ = machine.receive(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": lott_fake_agent::initialize_result_with(json!({ "providers": {} })),
+        })
+        .to_string(),
+    );
+    let _ = machine.take_wire();
+
+    let _ = machine.command(ModelCommand::SetProvider {
+        id: "main".into(),
+        provider: Provider {
+            api_type: "anthropic".into(),
+            base_url: "https://llm.example".into(),
+            headers: [("Authorization".to_owned(), "Bearer s3cret".to_owned())].into(),
+        },
+    });
+
+    let wire = machine.take_wire();
+    let sent = wire
+        .iter()
+        .find_map(|item| match item {
+            WireItem::Message {
+                direction: Direction::Send,
+                method: Some(method),
+                ..
+            } if method == "providers/set" => LogEntry::from_wire_item(item),
+            _ => None,
+        })
+        .expect("the sent providers/set entry");
+    let detail = sent.detail_lines(false).join("\n");
+    assert!(detail.contains(r#""Authorization": "***""#), "{detail}");
+    assert!(!detail.contains("s3cret"), "{detail}");
+    // The tap feeds the log file with the same text.
+    for item in &wire {
+        if let WireItem::Message { text, .. } = item {
+            assert!(!text.contains("s3cret"), "{text}");
+        }
+    }
+}
+
+// Scenario: diagnostics > Secrets of servers and providers > Servers in the log
+fn servers_in_the_log() {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/new",
+        "params": {
+            "cwd": "/work",
+            "mcpServers": [
+                { "type": "http", "name": "docs", "url": "https://docs.example",
+                  "headers": [{ "name": "X-Key", "value": "s3cret" }] },
+                { "name": "fs", "command": "fs-server", "args": [],
+                  "env": [{ "name": "TOKEN", "value": "s3cret" }] },
+            ],
+        },
+    })
+    .to_string();
+
+    let shown: serde_json::Value =
+        serde_json::from_str(&lott_acp::redact_sent_line(&line)).expect("a JSON line");
+
+    let servers = &shown["params"]["mcpServers"];
+    assert_eq!(
+        servers[0]["headers"],
+        json!([{ "name": "X-Key", "value": "***" }])
+    );
+    assert_eq!(
+        servers[1]["env"],
+        json!([{ "name": "TOKEN", "value": "***" }])
+    );
+    assert!(!shown.to_string().contains("s3cret"));
+    assert_eq!(shown["params"]["cwd"], "/work");
+}
+
+// Scenario: diagnostics > Secrets of servers and providers > Status view
+fn status_view() {
+    let provider = Provider {
+        api_type: "anthropic".into(),
+        base_url: "https://llm.example".into(),
+        headers: [("Authorization".to_owned(), "s3cret".to_owned())].into(),
+    };
+    let agent = AgentSettings {
+        command: Some("fake-agent".into()),
+        providers: [("main".to_owned(), provider)].into(),
+        ..AgentSettings::default()
+    };
+    let settings = Settings {
+        agents: [("fake".to_owned(), agent)].into(),
+        ..Settings::default()
+    };
+    let mut state = State::new(settings, Vec::new());
+    state.set_selected_agent(SelectedAgent::Named {
+        name: "fake".into(),
+    });
+    let mut machine = Machine::new(Version::V1, "fake-agent");
+    let _ = machine.start();
+    for output in machine.receive(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": lott_fake_agent::initialize_result_with(json!({ "providers": {} })),
+        })
+        .to_string(),
+    ) {
+        if let common::Output::Event(event) = output {
+            state.update(Event::Agent(event));
+        }
+    }
+
+    state.update(Event::Run(action::action("app.status").unwrap()));
+    let view = state.status_lines().join("\n");
+    state.update(Event::Run(action::action("view.copy_item").unwrap()));
+    let copied = state.take_copy().expect("the status is copied").text;
+
+    assert!(view.contains("providers: yes"), "{view}");
+    assert!(!view.contains("s3cret"), "{view}");
+    assert!(!copied.contains("s3cret"), "{copied}");
 }

@@ -61,11 +61,11 @@ Requirements:
 
 Part `providers`.
 
-- [ ] 2.1 Read the tables `agents.<name>.providers.<id>` and the header values from the environment.
-- [ ] 2.2 Send `providers/set` after the `initialize` result and after each restart, with the gates of both versions.
-- [ ] 2.3 Show the sheet `/providers` with its states, and add the action `providers.view` to the action table and to the groups of the palette.
-- [ ] 2.4 Add the context `providers` and disable a provider that is not required, with `providers.disable`.
-- [ ] 2.5 Hide each header value in the logs, the status view and the sheet. Add the capability lines `session/archive` and `providers` to the status view.
+- [x] 2.1 Read the tables `agents.<name>.providers.<id>` and the header values from the environment.
+- [x] 2.2 Send `providers/set` after the `initialize` result and after each restart, with the gates of both versions.
+- [x] 2.3 Show the sheet `/providers` with its states, and add the action `providers.view` to the action table and to the groups of the palette.
+- [x] 2.4 Add the context `providers` and disable a provider that is not required, with `providers.disable`.
+- [x] 2.5 Hide each header value in the logs, the status view and the sheet. Add the capability lines `session/archive` and `providers` to the status view.
 
 Requirements:
 

@@ -24,6 +24,7 @@ pub mod model;
 pub mod mouse;
 pub mod permission;
 pub mod plans;
+mod providers;
 pub mod reader;
 pub mod review;
 pub mod safety;
@@ -45,8 +46,8 @@ mod vim_keys;
 pub use action::{Action, Context};
 pub use agent::{
     Abilities, AgentCommand, AgentEvent, AgentFailure, AgentLink, AgentPort, AuthKind, AuthMethod,
-    Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, QuestionAnswer, StoredSession,
-    safe_text,
+    Connection, FailureKind, ModelCommand, OptionValue, ProcessEnd, ProviderInfo, QuestionAnswer,
+    StoredSession, safe_text,
 };
 pub use attachments::{
     ClipboardImageOutcome, IndexEntry, IndexEvent, IndexRequest, MentionList, MentionResolution,
@@ -83,6 +84,7 @@ use model::{
 pub use model::{FormValue, SessionMark};
 pub use model::{ShellCommand, ShellEvent, ShellExit, ShellRequest, ShellState};
 pub use permission::{Notification, PermissionLayout};
+pub use providers::{ProviderRow, ProviderSheetView};
 pub use session_index::{INDEX_LIMIT, SessionEntry, SessionIndex};
 use session_list::{ListError, PAGE_PREFETCH_THRESHOLD, SessionListState};
 pub use session_list::{SessionListRow, SessionListView, SessionScope};
@@ -399,6 +401,7 @@ pub struct State {
     /// The child session shown in a child view, when one is open.
     child_view: Option<SessionId>,
     subagent_list: subagents::SubagentListState,
+    providers: providers::ProvidersState,
     mention: MentionState,
     /// Pending requests to build the file index or read one directory at the limit.
     index_requests: Vec<IndexRequest>,
@@ -1428,6 +1431,7 @@ impl State {
             } => {
                 self.abilities = abilities;
                 self.auth_methods = auth_methods;
+                self.set_configured_providers();
             }
             AgentEvent::RequestWaiting(request) => {
                 if matches!(&request.kind, model::RequestKind::Question(q) if elicitation::unshowable(q))
@@ -1505,6 +1509,10 @@ impl State {
                 self.say(text.clone());
                 self.error = Some(text);
             }
+            AgentEvent::ProviderList(rows) => self.provider_list(rows),
+            AgentEvent::ProviderListFailed(text) => self.provider_list_failed(&text),
+            AgentEvent::ProviderSetFailed { id, text } => self.provider_set_failed(&id, &text),
+            AgentEvent::ProviderDisabled => self.provider_disabled(),
             AgentEvent::SessionDeleted(id) => self.session_deleted(&id),
             AgentEvent::TitleSet { session, title } => self.title_set(&session, title),
             AgentEvent::Message(text) => {
@@ -1808,6 +1816,7 @@ impl State {
             {
                 Some("The agent is not connected")
             }
+            "providers.view" | "providers.disable" => self.providers_unavailable(action.id),
             "session.fork" if !self.abilities.fork_session => {
                 Some("The agent cannot fork a session")
             }
@@ -2768,6 +2777,7 @@ impl State {
             "session.next_waiting" => self.switch_session_next_waiting(),
             "session.list" => self.open_session_list(),
             "subagent.view" => self.open_subagent_list(),
+            "providers.view" => self.open_providers(),
             "transcript.view" => self.open_viewer(None),
             "transcript.find" => self.find(argument),
             "transcript.copy_last" => self.copy_last(),
@@ -2854,6 +2864,7 @@ impl State {
             id if self.focus() == Focus::Overlay(Overlay::SubagentList) => {
                 self.run_subagent_list(id);
             }
+            id if self.focus() == Focus::Overlay(Overlay::Providers) => self.run_providers(id),
             id if self.focus() == Focus::Overlay(Overlay::HistorySearch) => {
                 self.run_history_search(id);
             }
@@ -6321,6 +6332,9 @@ fn command_session(command: &ModelCommand) -> Option<&SessionId> {
         | ModelCommand::ForkSession { .. }
         | ModelCommand::DeleteSession(_)
         | ModelCommand::ListSessions { .. }
+        | ModelCommand::SetProvider { .. }
+        | ModelCommand::ListProviders
+        | ModelCommand::DisableProvider(_)
         | ModelCommand::AnswerPermission { .. }
         | ModelCommand::AnswerQuestion { .. }
         | ModelCommand::Authenticate { .. }

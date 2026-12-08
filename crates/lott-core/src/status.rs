@@ -159,6 +159,8 @@ pub(crate) fn lines(input: &StatusInput<'_>) -> Vec<String> {
             ("embedded context", a.embedded_context),
             ("logout", a.logout),
             ("steering", a.steering),
+            ("session/archive", a.archive),
+            ("providers", a.providers),
         ] {
             lines.push(format!("{name}: {}", yes(value)));
         }

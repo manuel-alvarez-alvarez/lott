@@ -45,6 +45,30 @@ pub struct AgentSettings {
     /// `None` takes the value of [`Settings::protocol`].
     pub protocol: Option<Protocol>,
     pub session_defaults: BTreeMap<String, String>,
+    /// The providers that `lott` sets after the handshake, by provider ID.
+    pub providers: BTreeMap<String, Provider>,
+}
+
+/// The settings of one LLM provider of an agent.
+///
+/// The header values are secret: `Debug` shows only the names.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Provider {
+    pub api_type: String,
+    pub base_url: String,
+    /// The header values, with the values of environment variables put in.
+    pub headers: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<&String> = self.headers.keys().collect();
+        f.debug_struct("Provider")
+            .field("api_type", &self.api_type)
+            .field("base_url", &self.base_url)
+            .field("headers", &headers)
+            .finish()
+    }
 }
 
 /// A way to start a registry agent.

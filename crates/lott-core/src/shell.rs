@@ -56,6 +56,8 @@ pub enum Overlay {
     SubagentList,
     /// The theme picker of `themes`.
     ThemePicker,
+    /// The provider sheet of `providers`.
+    Providers,
 }
 
 impl Overlay {
@@ -63,6 +65,7 @@ impl Overlay {
     pub fn context(self) -> Context {
         match self {
             Overlay::SessionList => Context::Sessions,
+            Overlay::Providers => Context::Providers,
             Overlay::Review => Context::Review,
             Overlay::TranscriptViewer
             | Overlay::ProtocolLog

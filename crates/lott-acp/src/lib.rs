@@ -7,9 +7,10 @@
 
 mod process;
 mod providers;
-pub use providers::redact_sent_line;
 pub mod v1;
 pub mod v2;
+
+pub use providers::redact_sent_line;
 
 use std::sync::Arc;
 use std::time::SystemTime;

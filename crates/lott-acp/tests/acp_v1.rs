@@ -21,6 +21,7 @@ use lott_core::model::{
     ResourceBody, Session, SessionEvent, SessionUpdate, Severity, StopReason, ToolCall,
     ToolContent, ToolKind, ToolStatus, TurnError,
 };
+use lott_core::settings::Provider;
 use lott_core::{
     AgentCommand, AgentEvent, AgentLink, AgentPort, AuthKind, Event, FormValue, ModelCommand,
     OptionValue, QuestionAnswer, State,
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
         no_method_is_sent_without_its_gate,
         no_session_load_without_the_capability,
         session_fork_with_the_capability,
+        providers_set_with_the_capability,
         a_capability_of_the_wrong_type_is_absent,
         the_status_has_not_reported_without_agent_information,
         the_status_has_no_capability_without_agent_capabilities,
@@ -681,6 +683,12 @@ fn no_method_is_sent_without_its_gate() {
         },
         ModelCommand::Interrupt("c1".into()),
         ModelCommand::CancelAuthenticate,
+        ModelCommand::SetProvider {
+            id: "main".into(),
+            provider: Provider::default(),
+        },
+        ModelCommand::ListProviders,
+        ModelCommand::DisableProvider("main".into()),
     ];
     for command in commands {
         harness.command(command);
@@ -728,6 +736,30 @@ fn session_fork_with_the_capability() {
     );
 }
 
+// Scenario: acp-v1 > Method gates > Agent with providers
+fn providers_set_with_the_capability() {
+    let mut harness = Harness::session(json!({ "providers": {} }));
+    harness.command(ModelCommand::SetProvider {
+        id: "main".into(),
+        provider: Provider {
+            api_type: "anthropic".into(),
+            base_url: "https://llm.example".into(),
+            headers: Default::default(),
+        },
+    });
+    harness.command(ModelCommand::ListProviders);
+    harness.command(ModelCommand::DisableProvider("alt".into()));
+    assert_eq!(
+        harness.last("providers/set")["params"],
+        json!({ "providerId": "main", "apiType": "anthropic", "baseUrl": "https://llm.example" })
+    );
+    assert_eq!(harness.last("providers/list")["params"], json!({}));
+    assert_eq!(
+        harness.last("providers/disable")["params"],
+        json!({ "providerId": "alt" })
+    );
+}
+
 // Status view of the `initialize` result
 
 // Scenario: diagnostics > Status values that are not known > Agent without agent information
@@ -752,7 +784,7 @@ fn the_status_has_no_capability_without_agent_capabilities() {
     let at = lines.iter().position(|l| l == "Capabilities").unwrap();
     // The messages end the view, after the capabilities.
     let end = lines.iter().position(|l| l == "Messages").unwrap();
-    assert_eq!(end - at - 1, 13, "{lines:?}");
+    assert_eq!(end - at - 1, 15, "{lines:?}");
     assert!(
         lines[at + 1..end].iter().all(|l| l.ends_with(": no")),
         "{lines:?}"

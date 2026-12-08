@@ -305,7 +305,13 @@ fn initialize(result: &Value) -> Value {
     let agent = object(v1, "agentCapabilities").unwrap_or(&empty);
     let mut session = Map::new();
     if let Some(keys) = object(agent, "sessionCapabilities") {
-        for key in ["delete", "fork", "title", "additionalDirectories"] {
+        for key in [
+            "delete",
+            "fork",
+            "title",
+            "additionalDirectories",
+            "archive",
+        ] {
             if keys.get(key).is_some_and(Value::is_object) {
                 session.insert(key.into(), json!({}));
             }
@@ -326,6 +332,9 @@ fn initialize(result: &Value) -> Value {
         "protocolVersion": 2,
         "capabilities": { "session": session },
     });
+    if object(agent, "providers").is_some() {
+        v2["capabilities"]["providers"] = json!({});
+    }
     if let Some(info) = v1.get("agentInfo") {
         v2["info"] = info.clone();
     }
