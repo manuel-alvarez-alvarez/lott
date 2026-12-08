@@ -1,0 +1,57 @@
+# Testing
+
+This page tells how the tests are laid out, how to run a part of them, and how a test waits.
+[Guardrails](guardrails.md) tells what `just check` runs.
+
+## Layout
+
+Each crate builds its integration tests as one or two test binaries.
+One binary links the crate once, so a change builds far less than one binary per file.
+
+| Directory | Binary | Harness | Holds |
+| --- | --- | --- | --- |
+| `crates/<crate>/tests/it/` | `it` | The standard harness | The tests that use `#[test]`. |
+| `crates/<crate>/tests/agent/` | `agent` | Its own `main`, with `libtest-mimic` | The tests that start the test binary again as the fake agent or as a helper process. |
+| `crates/<crate>/tests/common/` | None | None | The module that the two binaries of the crate share. |
+
+Only `lott` and `lott-acp` have an `agent` binary.
+
+### Add a test file
+
+1. Write `tests/it/<module>.rs`, or `tests/agent/<module>.rs` for a test that needs the own `main`.
+2. Add `mod <module>;` to the `main.rs` of that directory.
+3. In `tests/agent/`, give the module a `pub fn trials() -> Vec<Trial>`, and add `<module>::trials()` to `main`.
+   Make each trial with `test_trial!`, or with `in_both_versions` and `in_v1_only` of `common`.
+   They put the module name before the name of the trial.
+4. A helper mode of the binary, such as the fake agent, goes at the start of `main` in `tests/agent/main.rs`.
+
+## Run a part of the tests
+
+The name of a test starts with its module: `keymap::a_changed_key_is_the_key_of_its_hint`.
+In `tests/agent/`, the protocol version follows: `sessions::v1::a_failed_first_session_shows_the_error`.
+
+| To run | Command |
+| --- | --- |
+| One module | `cargo nextest run -p <crate> <module>::` |
+| One test | `cargo nextest run -p <crate> <module>::<test>` |
+| The tests of one crate | `cargo nextest run -p <crate>` |
+| Each check, once before a commit | `just check` |
+
+## Shared build cache
+
+`mise.toml` sets `RUSTC_WRAPPER` to `sccache`.
+So each worktree takes the compiled dependencies from one cache, and a new worktree does not build them again.
+`sccache --show-stats` shows the hits.
+A shell that does not activate mise needs `export RUSTC_WRAPPER=sccache`.
+The cache does not hold the workspace crates of an incremental build. Cargo builds them in each worktree.
+
+## Waits
+
+A test waits for an event, never for a fixed time.
+The rule is in [AGENTS.md](../AGENTS.md#tests-wait-for-events).
+
+- `Terminal::wait_until` checks its condition at each new output of the process.
+- `Terminal::wait_at_most` waits as `wait_until` does, and returns `false` at its limit, for a test that acts when nothing came.
+- A key guard, such as the 400 ms of a permission dialog, ignores input.
+  Send the input again until its effect shows, as `click_after_the_key_guard` does in `terminal_features.rs`.
+- To show that an input did nothing, send a second input whose effect shows, and check that the first left no trace before it.

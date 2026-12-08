@@ -13,6 +13,7 @@ AI agents write and review all changes. This page is a table of contents.
 | [docs/decisions/](docs/index.md#decision-records) | Learn why the project made each choice. |
 | [docs/spec-workflow.md](docs/spec-workflow.md) | Write and change specs. |
 | [docs/guardrails.md](docs/guardrails.md) | Understand each check and repair a failure. |
+| [docs/testing.md](docs/testing.md) | Lay out, run and write tests. |
 | [docs/references.md](docs/references.md) | Find the outside sources of truth. |
 
 The specs are in `openspec/`.
@@ -24,12 +25,22 @@ The specs are in `openspec/`.
 Write the spec change in `openspec/` before you write code.
 Follow [docs/spec-workflow.md](docs/spec-workflow.md).
 
-### Check before each push
+### Test loop
 
 1. Run `mise install` to get the tools that `mise.toml` names.
-2. Run `just check`.
-3. Repair each failure.
-4. Push only after `just check` passes.
+2. While you develop, run only the tests of the crate and the module that you change:
+   `cargo nextest run -p <crate> <module>::`. [Testing](docs/testing.md) tells how.
+3. Run `just check` once, before you commit. Repair each failure.
+4. A review or a merge runs `just check-once`. It skips the checks of a tree that passed before.
+5. Push only after `just check` passes.
+
+### Tests wait for events
+
+A test never sleeps for a fixed time to wait for an effect.
+It waits until the output, a file or the process shows the effect, with a time limit that fails the test.
+To prove that nothing happens, send a second input whose effect shows, then check the first.
+A test that measures a real time, such as a timeout of `lott`, can wait for that time.
+[Testing](docs/testing.md#waits) shows the helpers.
 
 ### Layer rules
 

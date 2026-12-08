@@ -124,7 +124,7 @@ The Unicode fallback keeps the present status marks `○ ● ✓ ✗ ⊘ ◌ ‖
 A scratch program outside the repository drew these frames.
 It called `lott_tui::view` on a `TestBackend` of 80 by 24, at commit `fa42c12`.
 Each file reference on this page is at commit `fa42c12`.
-The inline snapshots in `crates/lott-tui/tests/screen.rs` and `crates/lott-tui/tests/transcript.rs` show the same parts at 40 by 10.
+The inline snapshots in `crates/lott-tui/tests/it/screen.rs` and `crates/lott-tui/tests/it/transcript.rs` show the same parts at 40 by 10.
 
 Present transcript with a permission request:
 

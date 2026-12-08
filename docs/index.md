@@ -6,6 +6,7 @@
 | --- | --- |
 | [spec-workflow.md](spec-workflow.md) | Tells how to write and change specs. |
 | [guardrails.md](guardrails.md) | Tells what each check does and how to repair a failure. |
+| [testing.md](testing.md) | Tells how the tests are laid out, how to run a part of them, and how a test waits. |
 | [references.md](references.md) | Links the outside sources of truth. |
 | [visual-identity.md](visual-identity.md) | Tells what makes the look of `lott` its own, and why. |
 
@@ -27,6 +28,7 @@
 | [0012-terminal-default-theme-and-live-background.md](decisions/0012-terminal-default-theme-and-live-background.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and a live light and dark change. Record 0013 replaces it. |
 | [0013-remove-the-duet-theme.md](decisions/0013-remove-the-duet-theme.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and no theme `duet`. |
 | [0014-shape-of-the-tui-with-tool-rows.md](decisions/0014-shape-of-the-tui-with-tool-rows.md) | Records the shape of the terminal UI with tool rows: one `Explored` row for reads, searches and fetches, and one tool row for each other tool call. |
+| [0015-fast-test-loop.md](decisions/0015-fast-test-loop.md) | Records why a task runs a part of the tests while it develops, the checks once for each tree, and the tests in nextest. |
 
 ## Research
 

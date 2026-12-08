@@ -246,6 +246,32 @@ describe("commits", () => {
   });
 });
 
+describe("check-once", () => {
+  // A clean branch whose tree passed `just check` before.
+  function checked(message) {
+    const root = fixture();
+    succeed(root, "git", "init", "--quiet", "--initial-branch=main");
+    succeed(root, "git", "commit", "--quiet", "--allow-empty", "-m", "an old message on the base branch");
+    succeed(root, "git", "switch", "--quiet", "--create", "work");
+    writeFileSync(join(root, ".gitignore"), "*\n");
+    succeed(root, "git", "commit", "--quiet", "--allow-empty", "-m", message);
+    const tree = run(root, "git", "rev-parse", "HEAD^{tree}").output.trim();
+    write(root, { [`.git/lott-checked/${tree}`]: "" });
+    return root;
+  }
+
+  test("runs only the commit check on a tree that passed before", () => {
+    const root = checked("feat: add a thing");
+    const { status, output } = run(root, "just", "check-once");
+    assert.equal(status, 0, output);
+    assert.match(output, /Only the commit check runs/);
+  });
+
+  test("still fails on a bad commit message", () => {
+    fails(checked("add a thing"), "check-once", /add a thing/);
+  });
+});
+
 describe("cargo checks", () => {
   const crate = (source) =>
     workspace({}, { "crates/lott-core/src/lib.rs": source });

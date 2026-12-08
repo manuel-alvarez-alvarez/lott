@@ -22,6 +22,7 @@ mise exec -- just check
 ```
 
 If your shell activates mise, run `just check` directly.
+`mise.toml` also sets `RUSTC_WRAPPER=sccache`, so each worktree shares one cache. See [Testing](testing.md#shared-build-cache).
 The dependency check downloads the advisory database, so it needs a network connection.
 
 ## Checks
@@ -30,12 +31,26 @@ The dependency check downloads the advisory database, so it needs a network conn
 | --- | --- | --- | --- |
 | Format | `just fmt-check` | Rust code has the rustfmt format. | Run `cargo fmt --all`. |
 | Lint | `just lint` | Clippy gives no warning. | Correct the code at each location that Clippy shows. |
-| Tests | `just test` | Each test of the crates and of the guardrails passes. | Correct the code or the test that failed. |
+| Tests | `just test` | Each test of the crates, each documentation test and each guardrail test passes. | Correct the code or the test that failed. |
 | Specs | `just spec` | Each OpenSpec change and spec is valid in strict mode. | Correct each item that the validator shows. See [Spec workflow](spec-workflow.md). |
 | Layers | `just layers` | Each crate obeys the [layer rules](#layer-rules). | Remove or move the dependency that the message names. |
 | Dependencies | `just deps` | No dependency has a security advisory or a licence outside the allow-list. | See [Dependencies](#dependencies). |
 | Links | `just links` | Each relative link in a Markdown page points to a file and heading that exist. | Correct the path or the heading of each link in the list. |
 | Commits | `just commits` | Each commit message on the branch follows Conventional Commits. | Reword each commit in the list. See [Commits](#commits). |
+
+## Check once for each tree
+
+`just check-once` runs `just check` and then records the tree of `HEAD` in `.git/lott-checked/`.
+Each worktree of the repository shares that directory.
+A clean tree that has a record runs only the commit check, because a squash changes the messages and keeps the tree.
+A worktree with changes runs each check and records nothing.
+A review or a merge runs `just check-once`. See [AGENTS.md](../AGENTS.md#test-loop).
+
+## Tests
+
+`just test` runs the tests of the crates with [cargo-nextest](https://nexte.st). It runs each test in its own process.
+nextest does not run documentation tests, so `cargo test --doc` runs them.
+[Testing](testing.md) tells how the tests are laid out and how to run a part of them.
 
 ## Layer rules
 

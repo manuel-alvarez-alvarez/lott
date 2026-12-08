@@ -6,6 +6,10 @@ guard := "scripts/guard.sh"
 # Run each local check. `docs/guardrails.md` describes them.
 check: fmt-check lint test spec layers deps links commits
 
+# Run `just check` once for each tree. A clean tree that passed before runs the commit check only.
+check-once:
+    @scripts/check-once.sh
+
 # Check the format.
 fmt-check:
     @{{guard}} "Rust code has the rustfmt format." "Run 'cargo fmt --all'." \
@@ -19,7 +23,9 @@ lint:
 # Run the tests of the crates and of the guardrails.
 test:
     @{{guard}} "Each test passes." "Correct the code or the test that failed." \
-        cargo test --workspace --all-features --locked
+        cargo nextest run --workspace --all-features --locked
+    @{{guard}} "Each documentation test passes." "Correct the code or the example that failed." \
+        cargo test --workspace --all-features --locked --doc
     @{{guard}} "Each guardrail test passes." "Correct the guardrail or the test that failed." \
         node --test scripts/guardrails.test.mjs
 
