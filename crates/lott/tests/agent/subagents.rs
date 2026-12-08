@@ -149,7 +149,10 @@ fn ctrl_x_in_the_list_sends_cancel_for_the_child_only(version: Version) {
     terminal.press(b"\x18");
 
     wait_for_text(&terminal, "stopping");
-    terminal.wait_until("the agent read the cancel", |_| cancel.exists());
+    // The agent opens the file before it writes the line: wait for its end.
+    terminal.wait_until("the agent read the cancel", |_| {
+        std::fs::read_to_string(&cancel).is_ok_and(|text| text.ends_with('\n'))
+    });
     let sent = std::fs::read_to_string(&cancel).unwrap();
     assert!(sent.contains("session/cancel"), "{sent}");
     assert!(sent.contains("\"c1\""), "{sent}");

@@ -368,6 +368,25 @@ fn wait_for_line(terminal: &Terminal, line: &str) {
     });
 }
 
+/// Wait until `count` whole lines follow the line `line`, and return them.
+/// A line is whole when its line break is in the output.
+fn lines_after(terminal: &Terminal, line: &str, count: usize) -> Vec<String> {
+    let after = |terminal: &Terminal| {
+        let lines = output_lines(terminal);
+        let place = lines.iter().position(|l| l == line)?;
+        // The last part of the output has no line break yet.
+        lines
+            .get(place + 1..place + 1 + count)
+            .filter(|_| lines.len() > place + 1 + count)
+            .map(<[String]>::to_vec)
+    };
+    terminal.wait_until(
+        &format!("{count} lines follow the line {line:?}"),
+        |terminal| after(terminal).is_some(),
+    );
+    after(terminal).expect("the lines follow")
+}
+
 /// Wait until the output has `text`.
 fn wait_for_output(terminal: &Terminal, text: &str) {
     terminal.wait_until(&format!("the output has {text:?}"), |terminal| {
@@ -646,9 +665,7 @@ fn a_queued_prompt_prints_when_lott_sends_it(version: Version) {
     fixture.open_gate("gate");
     let sent = fixture.wait_for_lines("prompt.jsonl", 2);
     assert_eq!(prompt_text(&sent[1]), "then run it");
-    wait_for_line(&terminal, "You:");
-    let label = place_of(&terminal, "You:");
-    assert_eq!(output_lines(&terminal)[label + 1], "then run it");
+    assert_eq!(lines_after(&terminal, "You:", 1), ["then run it"]);
     quit(&mut terminal);
 }
 
@@ -973,9 +990,10 @@ fn a_shell_command_prints_its_item(version: Version) {
 
     terminal.press(b"!echo hi\r");
 
-    wait_for_line(&terminal, "Shell: echo hi \u{2014} exit 0");
-    let line = place_of(&terminal, "Shell: echo hi \u{2014} exit 0");
-    assert_eq!(output_lines(&terminal)[line + 1], "hi");
+    assert_eq!(
+        lines_after(&terminal, "Shell: echo hi \u{2014} exit 0", 1),
+        ["hi"]
+    );
     assert!(
         lines(&fixture.path("after.jsonl")).is_empty(),
         "no prompt goes to the agent"
@@ -1069,7 +1087,11 @@ fn an_action_runs_with_its_id(version: Version) {
     );
     let mut terminal = ready(&fixture);
     terminal.press(b"/new\r");
-    fixture.wait_for_lines("new.jsonl", 1);
+    // The agent saves the request before it answers: wait until `lott` has
+    // the new session.
+    terminal.wait_until("the new session is ready", |terminal| {
+        count_lines(terminal, "Session ready") == 2
+    });
     // The new session `s2` is the visible session.
     terminal.press(b"/session.next\r");
 
@@ -1332,8 +1354,10 @@ fn the_tool_call_lines_print_the_final_status(version: Version) {
             .output()
             .contains("Read src/main.rs \u{2014} in progress")
     );
-    let failed = place_of(&terminal, "Tool: cargo test \u{2014} failed");
-    assert_eq!(output_lines(&terminal)[failed + 1], "error: 2 tests failed");
+    assert_eq!(
+        lines_after(&terminal, "Tool: cargo test \u{2014} failed", 1),
+        ["error: 2 tests failed"]
+    );
     fixture.open_gate("gate");
     quit(&mut terminal);
 }
@@ -1781,10 +1805,8 @@ fn a_queued_prompt_has_a_menu_of_actions(version: Version) {
     wait_for_number(&terminal);
     terminal.press(b"2\r");
 
-    wait_for_line(&terminal, "Actions of: Queued 2: second");
-    let actions = place_of(&terminal, "Actions of: Queued 2: second");
     assert_eq!(
-        output_lines(&terminal)[actions + 1..actions + 5],
+        lines_after(&terminal, "Actions of: Queued 2: second", 4),
         ["1. Edit", "2. Remove", "3. Move up", "4. Move down"]
     );
     wait_for_number(&terminal);
@@ -1828,7 +1850,11 @@ fn a_switch_prints_the_waiting_request(version: Version) {
     let fixture = Fixture::in_version(version, script.read_line(Some("saved.jsonl".into())));
     let mut terminal = ready(&fixture);
     terminal.press(b"/new\r");
-    fixture.wait_for_lines("new.jsonl", 1);
+    // The agent saves the request before it answers: wait until `lott` has
+    // the new session.
+    terminal.wait_until("the new session is ready", |terminal| {
+        count_lines(terminal, "Session ready") == 2
+    });
     terminal.press(b"/session.next\r");
     wait_for_line(&terminal, "Session New session.");
 

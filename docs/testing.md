@@ -68,3 +68,14 @@ The rule is in [AGENTS.md](../AGENTS.md#tests-wait-for-events).
 - A key guard, such as the 400 ms of a permission dialog, ignores input.
   Send the input again until its effect shows, as `click_after_the_key_guard` does in `terminal_features.rs`.
 - To show that an input did nothing, send a second input whose effect shows, and check that the first left no trace before it.
+
+These races made tests fail in CI. Each wait goes to the state that the test reads:
+
+| Race | Wait for |
+| --- | --- |
+| A line shows, and the lines after it are still on their way. | The lines that the test reads, with their line breaks. `lines_after` in `screen_reader.rs` does it. |
+| A heading of a frame shows, and the rest of the frame is still on its way. | The text that the test reads, or a second frame after an input. |
+| The fake agent saved a request, and its answer is still on its way. | The effect of the answer on the screen, such as `Done in` or `Session ready`. |
+| A file exists, and its line is still on its way. | The line break at the end of the file. |
+| The screen of a test replays the old frames at a new size. | The output after the resize: `lott` clears the screen. |
+| The two versions of a test run at the same time, so a process list shows the process of the other version. | A command line that is the own one of the run, as `unique_sleep` in `shell_commands.rs` makes. |

@@ -1627,6 +1627,19 @@ fn the_help_hints_at_the_selection_with_the_terminal(version: Version) {
         });
         terminal.press(b"\x1bOP");
         wait_for_text(&terminal, "── Keys");
+        // The hint is on the last row of the help, after the heading. The
+        // help draws a second frame only after the first: move the selection,
+        // and look at the frame that shows the move.
+        let selected = |t: &Terminal| {
+            let screen = t.screen();
+            (0..30u16).find(|&row| screen.cell(row, 1).is_some_and(|cell| cell.inverse()))
+        };
+        terminal.wait_until("the help selects a row", |t| selected(t).is_some());
+        let first = selected(&terminal);
+        terminal.press(b"\x1b[B");
+        terminal.wait_until("the selection moved", |t| {
+            selected(t).is_some() && selected(t) != first
+        });
         let shown = flowing_text(&terminal.screen()).contains("Hold Shift");
         assert_eq!(shown, hint, "{mouse}: {}", terminal.screen().contents());
         terminal.press(b"\x1b");
@@ -2111,11 +2124,15 @@ fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Ver
     );
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "Permission · Run test");
-    // A short screen: the window shows a part of the long option only.
+    // A short screen: the window shows a part of the long option only. The
+    // screen of the test replays the old frames at the new size, so wait
+    // for the frame that `lott` draws after the resize: it clears the screen.
+    let mark = terminal.mark();
     terminal.resize(100, 10);
     terminal.wait_until("the long option is cut", |t| {
         let all = rows(t);
-        all.iter().any(|row| row.contains("a  wrapping"))
+        t.output_since(mark).contains("\x1b[2J")
+            && all.iter().any(|row| row.contains("a  wrapping"))
             && !all.iter().any(|row| row.contains("n  Deny"))
     });
     // The last visible row of the long option is a wrapped row without its number.
@@ -2235,13 +2252,19 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer(version: Version) {
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "item 059");
     terminal.press(b"\x1bOR");
-    wait_for_text(&terminal, "Transcript");
+    // The viewer opens at the end. Its last item and its footer are in its
+    // last rows, so the first rows are on the screen.
+    terminal.wait_until("the viewer shows its end", |t| {
+        let all = rows(t);
+        all.iter()
+            .any(|row| row.contains("Transcript · item 1 of 1"))
+            && all.iter().any(|row| row.contains("• item 059"))
+    });
     let before = rows(&terminal);
-    // The viewer opens at the end, so the wheel up scrolls it.
     terminal.press(&wheel_up(10, 5));
-    terminal.wait_until("the viewer scrolled", |t| rows(t) != before);
-    let after = rows(&terminal);
-    assert_eq!(after[3..8], before[..5], "{after:?}");
+    terminal.wait_until("the viewer scrolled by 3 rows", |t| {
+        rows(t)[3..8] == before[..5]
+    });
 }
 
 /// A fixture whose agent said the paragraphs `texts`, with the clipboard program `pbcopy`.

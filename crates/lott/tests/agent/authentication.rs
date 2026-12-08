@@ -1179,5 +1179,10 @@ fn failed_prompt_in_visible_session_reopens_and_retries(version: Version) {
         second["params"]["prompt"],
         json!([{ "type": "text", "text": "fix the test" }])
     );
+    // The agent saves the prompt before it answers: wait for the end of the
+    // turn, so that the quit keys quit and do not interrupt.
+    terminal.wait_until("the turn ends", |t| {
+        t.screen().contents().contains("Done in")
+    });
     quit(&mut terminal);
 }

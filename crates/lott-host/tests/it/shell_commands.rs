@@ -240,15 +240,17 @@ fn a_background_process_does_not_hold_the_command() {
 
 #[test]
 fn each_command_that_runs_gets_sigkill_at_a_quit() {
+    // `process_runs` sees each process of the machine, so the command line is the own one of this run.
+    let sleep = format!("sleep 600.4{}", std::process::id());
     let runner = runner(None);
-    let rx = start(&runner, 1, "sleep 600.4", Path::new("/"));
-    waits_for("the command runs", || process_runs("sleep 600.4"));
+    let rx = start(&runner, 1, &sleep, Path::new("/"));
+    waits_for("the command runs", || process_runs(&sleep));
 
     runner.kill_all();
 
     let finished = finish(&rx).expect("the command ends");
     assert_eq!(finished.exit, ShellExit::Signal("SIGKILL".to_owned()));
-    waits_for("the process is gone", || !process_runs("sleep 600.4"));
+    waits_for("the process is gone", || !process_runs(&sleep));
 }
 
 #[test]
