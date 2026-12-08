@@ -124,6 +124,12 @@ impl State {
             })
     }
 
+    /// Whether the item under the item cursor has a forkable cursor.
+    pub(crate) fn viewer_has_fork_point(&self) -> bool {
+        self.on_screen()
+            .is_some_and(|session| transcript::viewer_fork_point(session).is_some())
+    }
+
     /// The stop of the tool call at the cursor: `None` when the cursor is not
     /// on a tool call, and `Some(None)` when the agent lets `lott` stop neither
     /// the tool call nor one of its display terminals.

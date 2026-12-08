@@ -47,6 +47,10 @@ id!(
     CompactionId
 );
 id!(
+    /// The ID of a session cursor, from the agent. It is valid only in its session.
+    CursorId
+);
+id!(
     /// The ID of a request of the agent that waits for the user.
     RequestId
 );

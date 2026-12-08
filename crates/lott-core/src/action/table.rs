@@ -1096,6 +1096,14 @@ pub(super) static ACTIONS: &[Action] = &[
         defaults: &[(Viewer, &["o"])],
     },
     Action {
+        id: "view.fork_here",
+        description: "Fork the session at the cursor of the item",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Viewer, &["f"])],
+    },
+    Action {
         id: "view.open_media",
         description: "Open the image or the audio of the item with the system viewer",
         slash: None,

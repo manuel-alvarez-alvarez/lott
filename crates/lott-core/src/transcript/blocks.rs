@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use crate::icons::Icon;
 use crate::model::{
-    ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item, Message,
-    MessageKind, Note, NoteKind, Notice, ResourceBody, Session, SessionId, SessionMark,
+    AnchorPosition, ChildSummary, Compaction, CompactionStatus, ContentBlock, DROPPED_LINE, Item,
+    Message, MessageKind, Note, NoteKind, Notice, ResourceBody, Session, SessionId, SessionMark,
     SessionMessage, Severity, ShellCommand, Terminal, TerminalId, ToolCall, ToolCallId,
     ToolContent, ToolKind,
 };
@@ -71,6 +71,10 @@ pub(crate) struct ItemContext<'a> {
     /// The agent dropped the item from its context.
     pub dimmed: bool,
     pub spinner_step: Option<usize>,
+    /// The layout shows the fork facts: the viewer sets it, the main view does not.
+    pub fork_facts: bool,
+    /// The position of the fork fact of the item. The viewer sets it.
+    pub fork: Option<AnchorPosition>,
     pub options: RenderOptions,
 }
 
@@ -126,7 +130,36 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
         rows.insert(0, half_row(HalfRow::Lower));
         rows.push(half_row(HalfRow::Upper));
     }
+    if let Some(position) = ctx.fork
+        && !rows.is_empty()
+        && !matches!(ctx.role, ExploreRole::Lead { open: false, .. })
+    {
+        let at = rows
+            .iter()
+            .rposition(|row| row.half.is_none())
+            .map_or(rows.len(), |last| last + 1);
+        rows.insert(at, fork_fact_row(position, ctx.options));
+    }
     rows
+}
+
+/// The row of the fork fact: `<icon> fork after` or `<icon> fork before`, dim.
+fn fork_fact_row(position: AnchorPosition, options: RenderOptions) -> TranscriptRow {
+    let side = match position {
+        AnchorPosition::Before => "before",
+        _ => "after",
+    };
+    let text = format!("{} fork {side}", Icon::Fork.glyph(options.icons));
+    let mut row = TranscriptRow::from_spans(
+        vec![TranscriptSpan::new(
+            text,
+            SpanStyle::role(SpanRole::TextDim),
+        )],
+        RowBg::None,
+        usize::MAX - 1,
+    );
+    row.body = false;
+    row
 }
 
 /// A half row above or below a user message.

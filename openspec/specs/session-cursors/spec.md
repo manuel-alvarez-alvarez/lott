@@ -1,8 +1,10 @@
+# session-cursors Specification
+
 ## Purpose
 
 The session cursors capability stores the cursors that the agent announces, and forks a session at the item of a cursor.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Stored cursors
 `lott` SHALL store each cursor of a `cursor_update` in the session of `sessionId`, by `cursorId`.
@@ -37,7 +39,7 @@ The first update for a `cursorId` SHALL set the anchor. A later update MUST NOT 
 - **THEN** the cursor `c1` is not forkable
 
 ### Requirement: Fork fact
-In the transcript viewer, an item with a forkable cursor SHALL show the fact `<icon> fork after` or `<icon> fork before`, by the position of the anchor, with the role `text_dim`. The icon SHALL be the fork icon of the capability `icons`.
+In the transcript viewer, an item with a forkable cursor SHALL show the fact `<icon> fork after` or `<icon> fork before`, by the position of the anchor, with the role `text_dim`, in one more row after its last row. The icon SHALL be the fork icon of `icons`.
 A cursor SHALL belong to the item of its anchor, as the anchor table shows. With two or more forkable cursors on one item, `after` SHALL win, and then the cursor announced first.
 The main view SHALL NOT show the fact.
 
@@ -83,6 +85,11 @@ The fork SHALL be a starting session. The viewer SHALL close and the fork SHALL 
 - **WHEN** the item `m2` shows `⑂ fork after` for the cursor `c2` of the session `s1` of `/work/app`, and the user presses `f`
 - **THEN** `lott` sends `session/fork` with the `sessionId` `s1`, the `cwd` `/work/app` and the `cursorId` `c2`
 - **AND** after the response with the `sessionId` `s2`, the visible session is `s2`
+
+#### Scenario: Fork request fails
+- **WHEN** the user forks at the cursor `c2` and the agent answers `session/fork` with an error
+- **THEN** the visible session is the source session
+- **AND** the transcript of the source ends with an error note `Fork failed: <text of the error>`
 
 ### Requirement: Availability of the fork at a cursor
 `view.fork_here` SHALL be available only when the agent can fork sessions and the item has a forkable cursor. The reason SHALL be `No fork point here`.

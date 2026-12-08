@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::icons::IconForm;
-use crate::model::{Activity, Item, MessageKind, Session, SessionId, ToolKind, ToolStatus};
+use crate::model::{
+    Activity, AnchorPosition, Item, MessageKind, Session, SessionId, ToolKind, ToolStatus,
+};
 use crate::settings::{Detail, Settings, Thoughts};
 
 pub use blocks::format_binary_size;
@@ -202,6 +204,8 @@ struct CachedItem {
     diff_hidden: bool,
     /// The spinner step of an in-progress tool call.
     spinner: Option<usize>,
+    /// The position of the fork fact row of the item.
+    fork: Option<AnchorPosition>,
     spacing: SpacingKind,
     /// `source_offset` of each rendered row of this item.
     row_offsets: Vec<usize>,
@@ -284,6 +288,10 @@ impl LayoutCache {
                 |_| matches!(item, Item::ToolCall(call) if call.status == ToolStatus::InProgress),
             );
 
+            let fork = ctx
+                .fork_facts
+                .then(|| session.fork_point(idx).map(|point| point.position))
+                .flatten();
             let up_to_date = self.items.get(idx).is_some_and(|cached| {
                 cached.revision == rev
                     && cached.streaming == streaming
@@ -292,6 +300,7 @@ impl LayoutCache {
                     && cached.role == role
                     && cached.diff_hidden == diff_hidden
                     && cached.spinner == spinner
+                    && cached.fork == fork
             });
 
             if !up_to_date {
@@ -302,6 +311,7 @@ impl LayoutCache {
                     role,
                     thought_streams: streaming,
                     dimmed,
+                    fork,
                     ..*ctx
                 };
                 let rows = render_item(item, item_ctx);
@@ -315,6 +325,7 @@ impl LayoutCache {
                     role,
                     diff_hidden,
                     spinner,
+                    fork,
                     spacing,
                     row_offsets,
                 };
@@ -619,6 +630,8 @@ pub(crate) fn render_session_frame(
         thought_streams: false,
         dimmed: false,
         spinner_step,
+        fork_facts: false,
+        fork: None,
         options,
     };
     let items = session.timeline.items();
@@ -975,6 +988,8 @@ fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> 
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
+        fork_facts: false,
+        fork: None,
         options,
     }
 }
@@ -1120,6 +1135,15 @@ pub(crate) fn viewer_stops(session: &Session) -> Vec<Stop> {
 }
 
 /// The place of the cursor of the viewer. It is always a place that exists.
+/// The item under the viewer cursor and its fork point. An Explored row has
+/// none: it shows no fork fact.
+pub(crate) fn viewer_fork_point(session: &Session) -> Option<(usize, crate::model::ForkPoint)> {
+    let stop = viewer_stop(session).filter(|stop| !stop.explored)?;
+    session
+        .fork_point(stop.item)
+        .map(|point| (stop.item, point))
+}
+
 pub(crate) fn viewer_stop(session: &Session) -> Option<Stop> {
     let stops = viewer_stops(session);
     let at = Stop {

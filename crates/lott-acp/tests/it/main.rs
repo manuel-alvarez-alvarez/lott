@@ -17,6 +17,7 @@ mod prompt_attachments;
 mod prompt_turn;
 mod providers;
 mod session_config;
+mod session_cursors;
 mod session_start;
 mod sessions;
 mod tool_calls;

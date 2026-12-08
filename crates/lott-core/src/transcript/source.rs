@@ -435,6 +435,8 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
+        fork_facts: false,
+        fork: None,
         options: options(),
     };
     render_item(item, ctx)

@@ -1714,6 +1714,16 @@ impl State {
             return;
         };
         let text = safe_text(text);
+        if let Some(source) = &failed.fork_source
+            && let Some(session) = self.sessions.get_mut(source)
+        {
+            session
+                .timeline
+                .push(crate::model::Item::Note(crate::model::Note {
+                    kind: crate::model::NoteKind::Error,
+                    text: format!("Fork failed: {text}"),
+                }));
+        }
         if self.sessions.live().next().is_none() {
             // The draft stays in the composer. The queue is lost.
             self.draft = failed.draft;
@@ -1847,7 +1857,7 @@ impl State {
             }
             "prompt.paste_image" if self.composer().shell_mode() => Some(NO_IMAGES_IN_SHELL),
             "session.new" | "session.fork" | "session.rename" | "session.delete"
-            | "session.archive"
+            | "session.archive" | "view.fork_here"
                 if disconnected =>
             {
                 Some("The agent is not connected")
@@ -1856,6 +1866,10 @@ impl State {
             "session.fork" if !self.abilities.fork_session => {
                 Some("The agent cannot fork a session")
             }
+            "view.fork_here" if !self.abilities.fork_session => {
+                Some("The agent cannot fork a session")
+            }
+            "view.fork_here" if !self.viewer_has_fork_point() => Some(session_ops::NO_FORK_POINT),
             "session.rename" if !self.abilities.rename_session => {
                 Some("The agent cannot rename a session")
             }
@@ -2785,6 +2799,7 @@ impl State {
         match action.id {
             "session.close" => self.close_action(),
             "session.fork" => self.fork_action(),
+            "view.fork_here" => self.fork_here_action(),
             "session.rename" => self.rename_action(argument),
             "session.delete" => self.delete_action(),
             "session.archive" => self.archive_action(),

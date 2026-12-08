@@ -1011,7 +1011,7 @@ fn ignored_notes(run: &Loop) -> Vec<String> {
 }
 
 fn unknown_update() -> String {
-    session_update("s1", json!({ "sessionUpdate": "cursor_update" }))
+    session_update("s1", json!({ "sessionUpdate": "_vendor_update" }))
 }
 
 // Scenario: diagnostics > Note of ignored messages > Three ignored messages in a turn

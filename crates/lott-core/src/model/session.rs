@@ -102,6 +102,11 @@ pub struct Session {
     /// composer, oldest first.
     pub shell_chips: Vec<u64>,
     pub suggestions: Vec<PromptContent>,
+    /// The cursors that the agent announced, in the order of their first update.
+    pub cursors: Vec<super::Cursor>,
+    /// The session that this starting session forks at a cursor. A failed
+    /// setup writes its error note there.
+    pub(crate) fork_source: Option<SessionId>,
     /// The background work. `None`: the agent did not report it.
     pub background: Option<Vec<BackgroundWork>>,
     /// Whether the setup request of the session is still open.
@@ -337,6 +342,8 @@ impl Session {
             shell_chips: Vec::new(),
             review: crate::review::ReviewMemory::default(),
             suggestions: Vec::new(),
+            cursors: Vec::new(),
+            fork_source: None,
             background: None,
             setup: Setup::Ready,
             interrupting: false,
@@ -992,6 +999,7 @@ impl Session {
                 self.newest_item = Some(place);
             }
             // A child session shows no suggestion.
+            SessionUpdate::Cursor(update) => super::cursor::apply(&mut self.cursors, update),
             SessionUpdate::Suggestions(suggestions) => {
                 if self.parent.is_none() {
                     self.suggestions = suggestions;
@@ -2020,6 +2028,8 @@ pub enum SessionUpdate {
         block: ContentBlock,
     },
     Compaction(CompactionUpdate),
+    /// The agent made or changed a session cursor.
+    Cursor(super::CursorUpdate),
     /// A chunk appends one block to the summary of a compaction.
     CompactionSummaryChunk {
         id: CompactionId,

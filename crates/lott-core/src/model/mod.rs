@@ -9,6 +9,7 @@
 //! of an update is a [`Field`]: keep, cleared or a value.
 
 mod content;
+mod cursor;
 mod field;
 mod session;
 mod shell;
@@ -27,9 +28,10 @@ pub const HISTORY_CUT: &str = "The history is not complete";
 pub const LOST_NOTE: &str = "The agent no longer has this session";
 
 pub use content::{
-    CompactionId, ContentBlock, MessageId, PlanId, PromptContent, PromptId, RequestId,
+    CompactionId, ContentBlock, CursorId, MessageId, PlanId, PromptContent, PromptId, RequestId,
     ResourceBody, SessionId, TerminalId, ToolCallId, timeline_prompt_content,
 };
+pub use cursor::{AnchorEntity, AnchorPosition, Cursor, CursorAnchor, CursorUpdate, ForkPoint};
 pub use field::Field;
 pub use session::{
     Activity, AdvertisedCommand, BackgroundWork, ChildState, ChildSummary, Choice,

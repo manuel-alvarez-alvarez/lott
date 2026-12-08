@@ -239,10 +239,10 @@ fn unknown_update_row_starts_with_warning_and_ends_with_ignored_reason() {
         Direction::Receive,
         EntryKind::Notification,
         Some("session/update"),
-        Some("cursor_update"),
+        Some("_vendor_update"),
         None,
         90,
-        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"cursor_update"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"_vendor_update"}}}"#,
         Some(IgnoreReason::UnknownUpdate),
     );
     state.update(Event::Key(Key::plain(KeyCode::F(12))));

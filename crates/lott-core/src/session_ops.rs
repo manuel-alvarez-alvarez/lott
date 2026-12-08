@@ -2,10 +2,14 @@
 //! rename, the additional directories and the local session index.
 
 use super::*;
-use crate::model::{HISTORY_CUT, Item, MessageKind, Note, Place, ToolStatus};
+use crate::model::{
+    AnchorPosition, ForkPoint, HISTORY_CUT, Item, MessageKind, Note, Place, ToolStatus,
+};
 use crate::session_index::{SessionEntry, SessionIndex};
 use crate::session_list::{first_user_message_line, session_title, stored_session_title};
 
+/// The reason of `view.fork_here` on an item with no usable cursor.
+pub(crate) const NO_FORK_POINT: &str = "No fork point here";
 /// The first note of a session that `lott` opened with a resume.
 pub const EARLIER_HIDDEN: &str = "Earlier messages are not shown";
 /// The reason of a session action while the agent is not connected.
@@ -367,6 +371,24 @@ impl State {
 
     /// `session.fork`: fork the visible session or the selected row.
     pub(crate) fn fork_action(&mut self) {
+        self.fork(None);
+    }
+
+    /// `view.fork_here`: fork the visible session at the cursor of the item
+    /// under the item cursor of the viewer.
+    pub(crate) fn fork_here_action(&mut self) {
+        let Some(session) = self.on_screen() else {
+            return self.say(NO_FORK_POINT.to_owned());
+        };
+        match crate::transcript::viewer_fork_point(session) {
+            Some(point) => self.fork(Some(point)),
+            None => self.say(NO_FORK_POINT.to_owned()),
+        }
+    }
+
+    /// Fork a session. With `at`, the copy ends at the cursor of the item at
+    /// that index of the visible session. With none, it is the whole session.
+    fn fork(&mut self, at: Option<(usize, ForkPoint)>) {
         let options = self.display_options();
         let (source, cwd, title, items) = match self.action_target() {
             Target::None => return self.say(NO_SESSION.to_owned()),
@@ -377,6 +399,14 @@ impl State {
                 if let Some(reason) = Self::not_usable(session) {
                     return self.say(reason.to_owned());
                 }
+                let all = session.timeline.items();
+                let kept = match &at {
+                    Some((index, point)) if point.position == AnchorPosition::After => {
+                        &all[..=*index]
+                    }
+                    Some((index, _)) => &all[..*index],
+                    None => all,
+                };
                 (
                     session.id.clone(),
                     session
@@ -384,7 +414,7 @@ impl State {
                         .clone()
                         .unwrap_or_else(|| self.directory.clone()),
                     session_title(session, options),
-                    Some(session.timeline.items().to_vec()),
+                    Some(kept.to_vec()),
                 )
             }
             Target::Stored(stored) => {
@@ -398,12 +428,18 @@ impl State {
         if self.views.overlay() == Some(Overlay::SessionList) {
             self.close_overlay();
         }
+        if at.is_some() && self.views.overlay() == Some(Overlay::TranscriptViewer) {
+            self.close_overlay();
+        }
         let local = self.sessions.start(
             cwd.clone(),
             self.additional_dirs.clone(),
             &self.settings.transcript,
         );
         if let Some(fork) = self.sessions.starting_mut(local) {
+            if at.is_some() {
+                fork.fork_source = Some(source.clone());
+            }
             let note = match items {
                 Some(items) => {
                     for item in items {
@@ -419,7 +455,11 @@ impl State {
                             }
                         }
                     }
-                    format!("Forked from {title}")
+                    if at.is_some() {
+                        format!("Forked from {title} at this point")
+                    } else {
+                        format!("Forked from {title}")
+                    }
                 }
                 None => format!("Forked from {title}. {EARLIER_HIDDEN}."),
             };
@@ -434,6 +474,7 @@ impl State {
             id: source,
             cwd,
             additional_directories: self.additional_dirs.clone(),
+            cursor: at.map(|(_, point)| point.cursor),
         });
     }
 

@@ -23,7 +23,8 @@ pub(crate) fn initialize() -> Value {
                 "configOptions": { "boolean": {} },
                 "notices": {},
                 "compaction": {},
-                "promptSuggestions": {}
+                "promptSuggestions": {},
+                "cursors": {}
             },
             "_meta": { "terminal_output": true, "terminal-auth": true }
         }

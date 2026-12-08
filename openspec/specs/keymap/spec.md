@@ -19,11 +19,12 @@ When the context has no action for a key, the key SHALL go to the `global` conte
 | View | Context |
 | --- | --- |
 | A permission dialog | `dialog` |
-| A confirmation: of quit, close, delete, restart and logout, the consent dialog of a registry agent and the login command confirmation | `confirm` |
+| A confirmation: of quit, close, delete, archive, restart and logout, the consent dialog of a registry agent and the login command confirmation | `confirm` |
 | A question form | `form` |
 | The diff review | `review` |
 | The transcript viewer, the plan view, the status view, the protocol log | `viewer` |
 | The session list | `sessions` |
+| The provider sheet | `providers` |
 | A different overlay with a list: the palette, a picker, the queue, the help | `list` |
 | The slash list or the mention list | `popup` |
 | The composer | `composer` |
@@ -249,12 +250,13 @@ The `sessions` context SHALL have the keys of the `list` context and the default
 
 | Action | Keys | Effect |
 | --- | --- | --- |
-| `sessions.scope` | `tab` | Change between this directory and all directories. |
+| `sessions.scope` | `tab` | Change between this directory and all directories, and with the archive capability also to `Archived`. |
 | `session.new` | `ctrl+n` | Make a new session. |
 | `session.rename` | `ctrl+r` | Set the title of the selected session. |
 | `session.fork` | `ctrl+f` | Fork the selected session. |
 | `session.close` | `ctrl+w` | Close the selected live session. |
 | `session.delete` | `delete`, `ctrl+d` | Delete the selected stored session. |
+| `session.archive` | `ctrl+a` | Archive the selected session, or in the scope `Archived` put it back. |
 
 ### Requirement: Default keys of dialogs
 The `dialog` context SHALL have the default keys of the dialog key table.
@@ -462,3 +464,34 @@ The `permissions` capability gives the keys that the guard drops in a permission
 #### Scenario: Esc during the guard
 - **WHEN** the consent dialog shows and the user presses `Esc` after 100 ms
 - **THEN** the consent dialog is closed
+
+### Requirement: Default keys of the provider sheet
+The `providers` context SHALL have the keys of the actions `list.up` to `list.cancel` of the `list` context, and the default key of the table.
+The sheet has no filter text, so that the key of `providers.disable` makes no character. `list.accept` SHALL have no effect in this context.
+A key that the context does not bind SHALL go to the `global` context.
+
+#### Scenario: Provider key table
+- **WHEN** the configuration changes no key and the provider sheet is open
+- **THEN** each key of this table has the effect of its row
+
+| Action | Keys | Effect |
+| --- | --- | --- |
+| `providers.disable` | `x` | Disable the selected provider until the agent restarts. |
+
+#### Scenario: Letter x elsewhere
+- **WHEN** the palette is open and the user types `x`
+- **THEN** the filter text is `x`
+- **AND** `lott` sends no `providers/disable`
+
+### Requirement: Default keys of the viewer fork
+The `viewer` context SHALL have the default key of `view.fork_here`.
+`view.fork_here` SHALL be available only on an item with a forkable cursor, as `session-cursors` says.
+
+#### Scenario: Key of the fork
+- **WHEN** the configuration changes no key and the viewer is open on an item with a forkable cursor
+- **THEN** the key `f` runs `view.fork_here`
+
+#### Scenario: Letter f in the viewer search
+- **WHEN** the viewer is open, the search input has the focus and the user types `f`
+- **THEN** the search text is `f`
+- **AND** `lott` sends no `session/fork`

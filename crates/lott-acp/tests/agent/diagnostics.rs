@@ -341,7 +341,7 @@ fn all_eight_ignored_causes_produce_their_reason(version: Version) {
         ),
         (
             "unknown update",
-            session_update("s1", json!({ "sessionUpdate": "cursor_update" })),
+            session_update("s1", json!({ "sessionUpdate": "_vendor_update" })),
             IgnoreReason::UnknownUpdate,
             "unknown update",
         ),

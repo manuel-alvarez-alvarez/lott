@@ -1434,6 +1434,7 @@ impl Machine {
                 id,
                 cwd,
                 additional_directories,
+                cursor,
             } => {
                 if self.abilities.fork_session {
                     let tracked = ModelCommand::ForkSession {
@@ -1441,6 +1442,7 @@ impl Machine {
                         id: id.clone(),
                         cwd: cwd.clone(),
                         additional_directories: additional_directories.clone(),
+                        cursor: cursor.clone(),
                     };
                     let pending = Pending::Setup {
                         local: Some(local),
@@ -1450,13 +1452,17 @@ impl Machine {
                     self.request_setup(
                         "session/fork",
                         |abilities, servers| {
-                            write::setup(
+                            let mut params = write::setup(
                                 abilities,
                                 Some(&id.0),
                                 &cwd,
                                 &additional_directories,
                                 servers,
-                            )
+                            );
+                            if let Some(cursor) = &cursor {
+                                params["cursorId"] = json!(cursor.0);
+                            }
+                            params
                         },
                         pending,
                         tracked,
@@ -2310,6 +2316,7 @@ impl Machine {
                         )
                     })
             }
+            "cursor_update" => read::cursor_update(update),
             _ => return Some(IgnoreReason::UnknownUpdate),
         };
         self.flawed |= flawed;

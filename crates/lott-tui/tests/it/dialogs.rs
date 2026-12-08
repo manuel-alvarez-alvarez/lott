@@ -677,7 +677,7 @@ fn the_archive_confirmation_is_a_band_with_the_title_archive_session() {
             .any(|row| row.contains("Archive this session? It still works.")),
         "{text:#?}"
     );
-    assert!(footer(&text).starts_with("Enter yes  Esc no"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Enter yes  Esc no"), "{text:#?}");
 }
 
 // Scenario: app-shell > Colours of a band > Colours of a request band

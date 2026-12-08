@@ -1,9 +1,9 @@
 # Tasks
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
-Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only.
-Each test is in the crate that owns its seam, by the layer rules of [guardrails.md](../../../docs/guardrails.md#layer-rules): `lott-host` for the configuration file, `lott-acp` for the wire, `lott-core` for the model and the keys, and `lott-tui` for the drawing.
+Each test is in the crate that owns its seam, by the layer rules of [guardrails.md](../../../../docs/guardrails.md#layer-rules): `lott-host` for the configuration file, `lott-acp` for the wire, `lott-core` for the model and the keys, and `lott-tui` for the drawing.
 In the test tables, `(new)` marks a test that does not exist yet. A scenario that the table does not name keeps its present test, which the task updates.
 The groups are independent, with two links. The group `providers` owns the gate rows of `session/archive` in `Method gates`. The group `MCP servers` owns the gate rows of `session.mcp` and `session.archive` in `Capabilities of version 2`. The group `archive` writes its code against these rows.
 
@@ -167,10 +167,10 @@ Requirements:
 
 Part `cursors`.
 
-- [ ] 4.1 Advertise `session.cursors` in version 1, store each cursor of a `cursor_update` with the patch rules, and stop the log from marking `cursor_update` as unknown.
-- [ ] 4.2 Add the fork icon to the icon table of the code and show the fork fact in the viewer. Place each anchor by the anchor table.
-- [ ] 4.3 Fork at the cursor of the item with `view.fork_here`, and build the timeline of that fork.
-- [ ] 4.4 Show no fact and no action for an item with no usable cursor.
+- [x] 4.1 Advertise `session.cursors` in version 1, store each cursor of a `cursor_update` with the patch rules, and stop the log from marking `cursor_update` as unknown.
+- [x] 4.2 Add the fork icon to the icon table of the code and show the fork fact in the viewer. Place each anchor by the anchor table.
+- [x] 4.3 Fork at the cursor of the item with `view.fork_here`, and build the timeline of that fork.
+- [x] 4.4 Show no fact and no action for an item with no usable cursor.
 
 Requirements:
 
@@ -183,43 +183,44 @@ Requirements:
 
 | Scenario | Test file | Test name |
 | --- | --- | --- |
-| `session-cursors` > Stored cursors > Cursor with a fork capability | `crates/lott-core/tests/it/session_cursors.rs` | `cursor_with_a_fork_capability` (new) |
-| `session-cursors` > Stored cursors > Anchor does not change | `crates/lott-core/tests/it/session_cursors.rs` | `anchor_does_not_change` (new) |
-| `session-cursors` > Stored cursors > First update with no anchor | `crates/lott-core/tests/it/session_cursors.rs` | `first_update_with_no_anchor` (new) |
-| `session-cursors` > Patch of cursor capabilities > Update with no capabilities key | `crates/lott-core/tests/it/session_cursors.rs` | `update_with_no_capabilities_key` (new) |
-| `session-cursors` > Patch of cursor capabilities > Capabilities cleared | `crates/lott-core/tests/it/session_cursors.rs` | `capabilities_cleared` (new) |
-| `session-cursors` > Patch of cursor capabilities > Capabilities replaced | `crates/lott-core/tests/it/session_cursors.rs` | `capabilities_replaced` (new) |
-| `session-cursors` > Fork fact > Anchor table | `crates/lott-tui/tests/it/viewer.rs` | `anchor_table` (new) |
-| `session-cursors` > Fork fact > Fact after a message | `crates/lott-tui/tests/it/viewer.rs` | `fact_after_a_message` (new) |
-| `session-cursors` > Fork fact > Fact before a tool call | `crates/lott-tui/tests/it/viewer.rs` | `fact_before_a_tool_call` (new) |
-| `session-cursors` > Fork fact > Fact in each icon form | `crates/lott-tui/tests/it/viewer.rs` | `fact_in_each_icon_form` (new) |
-| `session-cursors` > Fork fact > Both positions | `crates/lott-tui/tests/it/viewer.rs` | `both_positions` (new) |
-| `session-cursors` > Fork fact > Main view | `crates/lott-tui/tests/it/viewer.rs` | `main_view` (new) |
-| `session-cursors` > Fork at a cursor > Fork at an item | `crates/lott-acp/tests/it/session_cursors.rs` | `fork_at_an_item` (new) |
-| `session-cursors` > Availability of the fork at a cursor > Item with no cursor | `crates/lott-acp/tests/it/session_cursors.rs` | `item_with_no_cursor` (new) |
-| `session-cursors` > Availability of the fork at a cursor > Cursor that lost the capability | `crates/lott-acp/tests/it/session_cursors.rs` | `cursor_that_lost_the_capability` (new) |
-| `session-cursors` > Availability of the fork at a cursor > Agent cannot fork | `crates/lott-acp/tests/it/session_cursors.rs` | `agent_cannot_fork` (new) |
-| `session-cursors` > Timeline of a fork at a cursor > Fork after a message | `crates/lott-core/tests/it/session_cursors.rs` | `fork_after_a_message` (new) |
-| `session-cursors` > Timeline of a fork at a cursor > Fork before a message | `crates/lott-core/tests/it/session_cursors.rs` | `fork_before_a_message` (new) |
-| `session-cursors` > Items with no usable cursor > Unknown anchor type | `crates/lott-tui/tests/it/viewer.rs` | `unknown_anchor_type` (new) |
-| `session-cursors` > Items with no usable cursor > Unknown position | `crates/lott-tui/tests/it/viewer.rs` | `unknown_position` (new) |
-| `session-cursors` > Items with no usable cursor > Message not in the timeline | `crates/lott-tui/tests/it/viewer.rs` | `message_not_in_the_timeline` (new) |
-| `icons` > Fork icon > Fork icon table | `crates/lott-core/tests/it/icons.rs` | `fork_icon_table` (new) |
-| `icons` > Fork icon > Width of the fork icon | `crates/lott-core/tests/it/icons.rs` | `width_of_the_fork_icon` (new) |
-| `acp-v1` > Initialize parameters > Parameters of the request | `crates/lott-acp/tests/agent/acp_v1.rs` | `parameters_of_the_request` (new) |
-| `acp-v1` > Initialize parameters > No session cursors | `crates/lott-acp/tests/agent/acp_v1.rs` | `no_session_cursors` (new) |
-| `acp-v1` > Session updates > Session update table | `crates/lott-acp/tests/agent/acp_v1.rs` | `session_update_table` (new) |
-| `acp-v1` > Session updates > Update after the turn | `crates/lott-acp/tests/agent/acp_v1.rs` | `update_after_the_turn` (new) |
-| `acp-v1` > Session updates > Cursor update | `crates/lott-acp/tests/agent/acp_v1.rs` | `cursor_update` (new) |
-| `acp-v1` > Unknown and malformed updates > Unknown update | `crates/lott-acp/tests/agent/acp_v1.rs` | `unknown_update` (new) |
-| `acp-v1` > Unknown and malformed updates > Tool call without an ID | `crates/lott-acp/tests/agent/acp_v1.rs` | `tool_call_without_an_id` (new) |
-| `diagnostics` > Marks for ignored messages > Reason table | `crates/lott-acp/tests/agent/diagnostics.rs` | `reason_table` (new) |
-| `diagnostics` > Marks for ignored messages > Unknown update | `crates/lott-acp/tests/agent/diagnostics.rs` | `unknown_update` (new) |
-| `diagnostics` > Marks for ignored messages > Message that lott applies | `crates/lott-acp/tests/agent/diagnostics.rs` | `message_that_lott_applies` (new) |
-| `acp-v2` > Updates without a capability > Notice on a version 2 connection | `crates/lott-acp/tests/agent/acp_v2.rs` | `notice_on_a_version_2_connection` (new) |
-| `acp-v2` > Updates without a capability > Compaction update without a status | `crates/lott-acp/tests/agent/acp_v2.rs` | `compaction_update_without_a_status` (new) |
-| `acp-v2` > Updates without a capability > Compaction status of null | `crates/lott-acp/tests/agent/acp_v2.rs` | `compaction_status_of_null` (new) |
-| `acp-v2` > Updates without a capability > Cursor update on a version 2 connection | `crates/lott-acp/tests/agent/acp_v2.rs` | `cursor_update_on_a_version_2_connection` (new) |
-| `keymap` > Default keys of the viewer fork > Key of the fork | `crates/lott-core/tests/it/keymap.rs` | `key_of_the_fork` (new) |
-| `keymap` > Default keys of the viewer fork > Letter f in the viewer search | `crates/lott-core/tests/it/keymap.rs` | `letter_f_in_the_viewer_search` (new) |
+| `session-cursors` > Stored cursors > Cursor with a fork capability | `crates/lott-core/tests/it/session_cursors.rs` | `a_cursor_with_a_fork_capability_is_stored_and_forkable` |
+| `session-cursors` > Stored cursors > Anchor does not change | `crates/lott-core/tests/it/session_cursors.rs` | `a_later_update_does_not_change_the_anchor` |
+| `session-cursors` > Stored cursors > First update with no anchor | `crates/lott-core/tests/it/session_cursors.rs` | `a_first_update_with_no_anchor_makes_no_cursor` |
+| `session-cursors` > Patch of cursor capabilities > Update with no capabilities key | `crates/lott-core/tests/it/session_cursors.rs` | `an_update_with_no_capabilities_key_keeps_the_cursor_forkable` |
+| `session-cursors` > Patch of cursor capabilities > Capabilities cleared | `crates/lott-core/tests/it/session_cursors.rs` | `capabilities_of_null_make_the_cursor_not_forkable` |
+| `session-cursors` > Patch of cursor capabilities > Capabilities replaced | `crates/lott-core/tests/it/session_cursors.rs` | `an_object_without_fork_replaces_the_capabilities` |
+| `session-cursors` > Fork fact > Anchor table | `crates/lott-tui/tests/it/viewer.rs` | `anchor_table` |
+| `session-cursors` > Fork fact > Fact after a message | `crates/lott-tui/tests/it/viewer.rs` | `fact_after_a_message` |
+| `session-cursors` > Fork fact > Fact before a tool call | `crates/lott-tui/tests/it/viewer.rs` | `fact_before_a_tool_call` |
+| `session-cursors` > Fork fact > Fact in each icon form | `crates/lott-tui/tests/it/viewer.rs` | `fact_in_each_icon_form` |
+| `session-cursors` > Fork fact > Both positions | `crates/lott-tui/tests/it/viewer.rs` | `both_positions` |
+| `session-cursors` > Fork fact > Main view | `crates/lott-tui/tests/it/viewer.rs` | `main_view` |
+| `session-cursors` > Fork at a cursor > Fork at an item | `crates/lott-acp/tests/it/session_cursors.rs` | `fork_at_an_item` |
+| `session-cursors` > Fork at a cursor > Fork request fails | `crates/lott-acp/tests/it/session_cursors.rs` | `a_failed_fork_writes_an_error_note_in_the_source` |
+| `session-cursors` > Availability of the fork at a cursor > Item with no cursor | `crates/lott-acp/tests/it/session_cursors.rs` | `item_with_no_cursor` |
+| `session-cursors` > Availability of the fork at a cursor > Cursor that lost the capability | `crates/lott-acp/tests/it/session_cursors.rs` | `cursor_that_lost_the_capability` |
+| `session-cursors` > Availability of the fork at a cursor > Agent cannot fork | `crates/lott-acp/tests/it/session_cursors.rs` | `agent_cannot_fork` |
+| `session-cursors` > Timeline of a fork at a cursor > Fork after a message | `crates/lott-core/tests/it/session_cursors.rs` | `a_fork_after_a_message_has_the_items_up_to_it_and_the_note` |
+| `session-cursors` > Timeline of a fork at a cursor > Fork before a message | `crates/lott-core/tests/it/session_cursors.rs` | `a_fork_before_a_message_has_the_items_before_it_and_the_note` |
+| `session-cursors` > Items with no usable cursor > Unknown anchor type | `crates/lott-tui/tests/it/viewer.rs` | `unknown_anchor_type` |
+| `session-cursors` > Items with no usable cursor > Unknown position | `crates/lott-tui/tests/it/viewer.rs` | `unknown_position` |
+| `session-cursors` > Items with no usable cursor > Message not in the timeline | `crates/lott-tui/tests/it/viewer.rs` | `message_not_in_the_timeline` |
+| `icons` > Fork icon > Fork icon table | `crates/lott-core/tests/it/icons.rs` | `the_fork_icon_has_the_character_of_its_row_in_each_form` |
+| `icons` > Fork icon > Width of the fork icon | `crates/lott-core/tests/it/icons.rs` | `the_fork_icon_takes_one_column_in_each_form` |
+| `acp-v1` > Initialize parameters > Parameters of the request | `crates/lott-acp/tests/agent/acp_v1.rs` | `initialize_has_the_client_capabilities_of_the_spec` |
+| `acp-v1` > Initialize parameters > No session cursors | `crates/lott-acp/tests/agent/acp_v1.rs` | `initialize_has_session_cursors` |
+| `acp-v1` > Session updates > Session update table | `crates/lott-acp/tests/agent/acp_v1.rs` | `each_session_update_has_its_model_effect` |
+| `acp-v1` > Session updates > Update after the turn | `crates/lott-acp/tests/agent/acp_v1.rs` | `an_update_applies_after_the_turn` |
+| `acp-v1` > Session updates > Cursor update | `crates/lott-acp/tests/agent/acp_v1.rs` | `a_cursor_update_makes_the_cursor` |
+| `acp-v1` > Unknown and malformed updates > Unknown update | `crates/lott-acp/tests/agent/acp_v1.rs` | `an_unknown_update_changes_nothing` |
+| `acp-v1` > Unknown and malformed updates > Tool call without an ID | `crates/lott-acp/tests/agent/acp_v1.rs` | `tool_call_without_an_id` |
+| `diagnostics` > Marks for ignored messages > Reason table | `crates/lott-acp/tests/agent/diagnostics.rs` | `reason_table` |
+| `diagnostics` > Marks for ignored messages > Unknown update | `crates/lott-acp/tests/agent/diagnostics.rs` | `unknown_update` |
+| `diagnostics` > Marks for ignored messages > Message that lott applies | `crates/lott-acp/tests/agent/diagnostics.rs` | `message_that_lott_applies` |
+| `acp-v2` > Updates without a capability > Notice on a version 2 connection | `crates/lott-acp/tests/agent/acp_v2.rs` | `notice_on_a_version_2_connection` |
+| `acp-v2` > Updates without a capability > Compaction update without a status | `crates/lott-acp/tests/agent/acp_v2.rs` | `compaction_update_without_a_status` |
+| `acp-v2` > Updates without a capability > Compaction status of null | `crates/lott-acp/tests/agent/acp_v2.rs` | `compaction_status_of_null` |
+| `acp-v2` > Updates without a capability > Cursor update on a version 2 connection | `crates/lott-acp/tests/agent/acp_v2.rs` | `a_cursor_update_makes_the_cursor_with_no_capability` |
+| `keymap` > Default keys of the viewer fork > Key of the fork | `crates/lott-core/tests/it/session_cursors.rs` | `the_key_f_runs_the_fork_at_the_cursor_of_the_item` |
+| `keymap` > Default keys of the viewer fork > Letter f in the viewer search | `crates/lott-core/tests/it/session_cursors.rs` | `the_letter_f_in_the_viewer_search_is_text` |
 

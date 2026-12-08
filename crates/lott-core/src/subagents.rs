@@ -12,12 +12,13 @@ const CANNOT_STOP: &str = "The agent does not let you stop this subagent";
 const NOT_KNOWN: &str = "Subagent not known";
 
 /// The actions that a child session does not take.
-pub(crate) const CHILD_ACTIONS: [&str; 6] = [
+pub(crate) const CHILD_ACTIONS: [&str; 7] = [
     "prompt.submit",
     "prompt.send_now",
     "session.close",
     "session.delete",
     "session.fork",
+    "view.fork_here",
     "session.rename",
 ];
 

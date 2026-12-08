@@ -10,7 +10,7 @@ The acp-v1 capability owns the wire rules of ACP version 1: each message that `l
 `lott` SHALL send `initialize` with `protocolVersion` 1, with `clientInfo`, and with the client capabilities of the scenario `Parameters of the request`.
 `clientInfo.name` SHALL be `lott`. `clientInfo.version` SHALL be the `lott` version.
 `lott` MUST NOT declare `fs.readTextFile`, `fs.writeTextFile` or `terminal` as supported.
-`lott` MUST NOT send the key `session.cursors`.
+`lott` SHALL send `session.cursors` as `{}`, to announce that it keeps session cursors.
 
 #### Scenario: Parameters of the request
 - **WHEN** `lott` version `0.1.0` starts an agent with the default settings
@@ -31,7 +31,8 @@ The acp-v1 capability owns the wire rules of ACP version 1: each message that `l
       "configOptions": { "boolean": {} },
       "notices": {},
       "compaction": {},
-      "promptSuggestions": {}
+      "promptSuggestions": {},
+      "cursors": {}
     },
     "_meta": { "terminal_output": true, "terminal-auth": true }
   }
@@ -40,7 +41,7 @@ The acp-v1 capability owns the wire rules of ACP version 1: each message that `l
 
 #### Scenario: No session cursors
 - **WHEN** the agent reads the `initialize` request
-- **THEN** `clientCapabilities.session` has no key `cursors`
+- **THEN** `clientCapabilities.session.cursors` is `{}`
 
 ### Requirement: Request IDs
 Each request of `lott` SHALL have an integer `id`.
@@ -106,6 +107,11 @@ The capability paths of the table are relative to `agentCapabilities` in the `in
 | `session/delete` | request | `sessionCapabilities.delete` is an object. |
 | `session/fork` | request | `sessionCapabilities.fork` is an object. |
 | `session/set_title` | request | `sessionCapabilities.title` is an object. |
+| `session/archive` | request | `sessionCapabilities.archive` is an object. |
+| `session/unarchive` | request | `sessionCapabilities.archive` is an object. |
+| `providers/list` | request | `providers` is an object. |
+| `providers/set` | request | `providers` is an object. |
+| `providers/disable` | request | `providers` is an object, and the provider is not required. |
 | `session/set_mode` | request | The session has `modes` and no config options. |
 | `session/set_config_option` | request | The session has config options. |
 | `session/prompt` | request | None. |
@@ -120,6 +126,14 @@ The capability paths of the table are relative to `agentCapabilities` in the `in
 #### Scenario: Agent with session fork
 - **WHEN** the `initialize` result has `"sessionCapabilities": {"fork": {}}` and the user runs `session.fork`
 - **THEN** `lott` sends a `session/fork` request
+
+#### Scenario: Agent with archive
+- **WHEN** the `initialize` result has `"sessionCapabilities": {"archive": {}}` and the user archives a stored session
+- **THEN** `lott` sends a `session/archive` request
+
+#### Scenario: Agent with providers
+- **WHEN** the `initialize` result has `"providers": {}` and the file has a provider
+- **THEN** `lott` sends a `providers/set` request
 
 ### Requirement: Tolerant capability values
 `lott` SHALL read a capability as present only when its value has the type that the method table names.
@@ -148,7 +162,7 @@ The capability `prompt-attachments` owns what `lott` does with content that it c
 - **THEN** the `session/prompt` request has no block of the type `resource`
 
 ### Requirement: Session setup parameters
-`lott` SHALL send the key `mcpServers` with the value `[]` in `session/new`, `session/load`, `session/resume` and `session/fork`.
+`lott` SHALL send the key `mcpServers` in `session/new`, `session/load`, `session/resume` and `session/fork`. The value SHALL be the servers that `mcp-servers` allows, and `[]` with none.
 `cwd` SHALL be an absolute path.
 `lott` SHALL send `additionalDirectories` only when the agent has `sessionCapabilities.additionalDirectories` and the session has one or more additional directories.
 `lott` MUST NOT send `systemPrompt`, `configOptions` or `_meta` in these requests.
@@ -415,11 +429,16 @@ The discriminator is `update.sessionUpdate`. The session is `sessionId`.
 | `session_message` | Make or change the Session message item `messageId`. |
 | `session_message_chunk` | Append one content block to the Session message item `messageId`. |
 | `prompt_suggestions_update` | Replace the prompt suggestions. |
+| `cursor_update` | Make or change the cursor `cursorId`, by `session-cursors`. |
 | Any other value | No effect. The protocol log has the message with a mark. |
 
 #### Scenario: Update after the turn
 - **WHEN** no `session/prompt` request is pending and the agent sends `available_commands_update` with the command `web`
 - **THEN** the session has the agent command `web`
+
+#### Scenario: Cursor update
+- **WHEN** the agent sends `cursor_update` with `"cursorId": "c1"` and an anchor for a live session
+- **THEN** the session has the cursor `c1`
 
 ### Requirement: Message chunks
 A chunk SHALL carry its kind, one content block from `content`, and the `messageId` when the agent gives one.
@@ -677,7 +696,7 @@ In each case, `lott` SHALL write the message to the protocol log and SHALL show 
 The connection SHALL stay open.
 
 #### Scenario: Unknown update
-- **WHEN** the agent sends `session/update` with `"sessionUpdate": "cursor_update"` and then an `agent_message_chunk` with the text `Hi`
+- **WHEN** the agent sends `session/update` with `"sessionUpdate": "_vendor_update"` and then an `agent_message_chunk` with the text `Hi`
 - **THEN** the timeline has an agent message with the text `Hi`
 - **AND** the timeline has no item and no note for the first update
 

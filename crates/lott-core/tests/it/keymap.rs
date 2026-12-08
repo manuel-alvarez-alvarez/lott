@@ -252,6 +252,7 @@ const VIEWER: &[Row] = &[
     ("view.open_editor", &["v"]),
     ("view.cancel_item", &["x"]),
     ("view.open_subagent", &["o"]),
+    ("view.fork_here", &["f"]),
     ("view.next_section", &["tab"]),
     ("view.close", &["q", "esc"]),
 ];

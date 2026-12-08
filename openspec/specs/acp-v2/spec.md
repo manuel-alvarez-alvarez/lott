@@ -122,6 +122,10 @@ A capability SHALL be present only when its value is a JSON object. Each other v
 | `session/delete` | `capabilities.session.delete` is an object. |
 | `session/fork` | `capabilities.session.fork` is an object. |
 | `session/set_title` | `capabilities.session.title` is an object. |
+| `session/archive`, `session/unarchive` and the filter `archived` | `capabilities.session.archive` is an object. |
+| `stdio` MCP servers in the setup requests | `capabilities.session.mcp.stdio` is an object. |
+| `http` MCP servers in the setup requests | `capabilities.session.mcp.http` is an object. |
+| `providers/list`, `providers/set` and `providers/disable` | `capabilities.providers` is an object. |
 | `additionalDirectories` in the setup requests | `capabilities.session.additionalDirectories` is an object. |
 | `image` blocks in a prompt | `capabilities.session.prompt.image` is an object. |
 | `audio` blocks in a prompt | `capabilities.session.prompt.audio` is an object. |
@@ -136,6 +140,14 @@ A capability SHALL be present only when its value is a JSON object. Each other v
 #### Scenario: Boolean in place of an object
 - **WHEN** the result has `"capabilities": {"session": {"prompt": {"image": true}}}`
 - **THEN** `lott` sends no `image` block in a prompt
+
+#### Scenario: Agent with archive
+- **WHEN** the result has `"capabilities": {"session": {"archive": {}}}` and the user archives a stored session
+- **THEN** `lott` sends `session/archive`
+
+#### Scenario: Agent with MCP
+- **WHEN** the result has `"capabilities": {"session": {"mcp": {"stdio": {}}}}`
+- **THEN** `lott` sends the `stdio` servers and no `http` server
 
 ### Requirement: Agent without sessions
 When the `initialize` result has no `capabilities.session` object, `lott` MUST NOT send a method that starts with `session/`.
@@ -671,8 +683,8 @@ An entry with a different `status` or a `priority` that `lott` does not know SHA
 - **THEN** the plan has that entry with the status `pending` and an unknown priority
 
 ### Requirement: Updates without a capability
-On a version 2 connection, `lott` SHALL apply `notice`, `compaction_update`, `compaction_summary_chunk`, `subagent_update`, `session_message` and `session_message_chunk` as `acp-v1` defines.
-`lott` declares no capability for them in `initialize`.
+On a version 2 connection, `lott` SHALL apply `notice`, `compaction_update`, `compaction_summary_chunk`, `subagent_update`, `session_message`, `session_message_chunk` and `cursor_update` as `acp-v1` defines.
+`lott` declares no capability for them in `initialize`, and needs none for `cursor_update`.
 In `compaction_update`, an absent `status` SHALL keep the status, and a `status` of `null` SHALL set it to `in_progress`.
 
 #### Scenario: Notice on a version 2 connection
@@ -686,6 +698,11 @@ In `compaction_update`, an absent `status` SHALL keep the status, and a `status`
 #### Scenario: Compaction status of null
 - **WHEN** the compaction `c1` has the status `failed` and the agent sends `compaction_update` with `"status": null`
 - **THEN** the Compaction item `c1` has the status `in_progress`
+
+#### Scenario: Cursor update on a version 2 connection
+- **WHEN** a version 2 agent sends `cursor_update` with `"cursorId": "c1"` and an anchor
+- **THEN** the session has the cursor `c1`
+- **AND** the `initialize` request had no cursor capability
 
 ### Requirement: State of a child session of version 2
 A child session SHALL get its activity from two sources: the `state` of a `subagent_update` on its parent, and a `state_update` with its own `sessionId`.

@@ -6,8 +6,9 @@ use std::time::SystemTime;
 
 use insta::assert_snapshot;
 use lott_core::model::{
-    ContentBlock, Field, MessageKind, Note, NoteKind, SessionEvent, SessionUpdate, ToolCallId,
-    ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
+    AnchorEntity, AnchorPosition, CompactionUpdate, ContentBlock, CursorAnchor, CursorUpdate,
+    Field, MessageKind, Note, NoteKind, SessionEvent, SessionMessageUpdate, SessionUpdate,
+    ToolCallId, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
 };
 use lott_core::settings::{Detail, Thoughts};
 use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
@@ -1333,4 +1334,290 @@ fn status_row_with_no_count() {
     let row = status(&state, 60, 12);
     assert!(row.starts_with(" [ ] tool"), "{row}");
     assert!(!row.contains("item 57 of 57"), "{row}");
+}
+
+// The fork fact of a cursor
+
+fn cursor(state: &mut State, id: &str, entity: AnchorEntity, position: AnchorPosition) {
+    state.update(update(SessionUpdate::Cursor(CursorUpdate {
+        id: id.into(),
+        anchor: Some(CursorAnchor { entity, position }),
+        forkable: Field::Value(true),
+    })));
+}
+
+fn fork_rows(rows: &[String]) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| row.contains(" fork after") || row.contains(" fork before"))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+// Scenario: session-cursors > Fork fact > Anchor table
+#[test]
+fn anchor_table() {
+    type Make = fn(&mut State);
+    let table: [(&str, AnchorEntity, Make, &str); 6] = [
+        (
+            "user_message",
+            AnchorEntity::UserMessage("a1".into()),
+            |state| user(state, "a1", "ask the thing"),
+            "ask the thing",
+        ),
+        (
+            "agent_message",
+            AnchorEntity::AgentMessage("a1".into()),
+            |state| agent(state, "a1", "the answer"),
+            "the answer",
+        ),
+        (
+            "agent_thought",
+            AnchorEntity::AgentThought("a1".into()),
+            |state| thought(state, "a1", "pondering"),
+            "pondering",
+        ),
+        (
+            "session_message",
+            AnchorEntity::SessionMessage("a1".into()),
+            |state| {
+                state.update(update(SessionUpdate::SessionMessage(Box::new(
+                    SessionMessageUpdate {
+                        id: "a1".into(),
+                        content: Field::Value(vec![ContentBlock::Text("hello peer".into())]),
+                        ..SessionMessageUpdate::default()
+                    },
+                ))));
+            },
+            "hello peer",
+        ),
+        (
+            "tool_call",
+            AnchorEntity::ToolCall("a1".into()),
+            |state| {
+                tool(
+                    state,
+                    "a1",
+                    "Run tests",
+                    ToolKind::Execute,
+                    ToolStatus::Completed,
+                )
+            },
+            "Run tests",
+        ),
+        (
+            "compaction",
+            AnchorEntity::Compaction("a1".into()),
+            |state| {
+                state.update(update(SessionUpdate::Compaction(CompactionUpdate {
+                    id: "a1".into(),
+                    ..CompactionUpdate::default()
+                })));
+            },
+            "ompact",
+        ),
+    ];
+    for (name, entity, make, text) in table {
+        // The item has a forkable cursor, and another item has none.
+        let mut state = state_with(60, 14, |settings| {
+            settings.transcript.thoughts = Thoughts::Shown;
+        });
+        make(&mut state);
+        agent(&mut state, "other", "an item with no cursor");
+        cursor(&mut state, "c1", entity, AnchorPosition::After);
+        press(&mut state, "f3");
+        let rows = screen(&state, 60, 14);
+        let facts = fork_rows(&rows);
+        assert_eq!(facts.len(), 1, "{name}: {rows:#?}");
+        let item = rows
+            .iter()
+            .position(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("{name}: no row with {text}: {rows:#?}"));
+        assert!(item < facts[0], "{name}: {rows:#?}");
+        assert!(
+            rows[item + 1..facts[0]]
+                .iter()
+                .all(|row| row.trim().is_empty() || row.contains(text)),
+            "{name}: the fact is in the item: {rows:#?}"
+        );
+    }
+}
+
+// Scenario: session-cursors > Fork fact > Fact after a message
+#[test]
+fn fact_after_a_message() {
+    let mut state = state_with(60, 14, |settings| {
+        settings.ui.theme = Some(rgb_theme::NAME.into());
+        settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    });
+    state.set_theme_files(vec![rgb_theme::file()]);
+    agent(&mut state, "m1", "one");
+    agent(&mut state, "m2", "two");
+    cursor(
+        &mut state,
+        "c2",
+        AnchorEntity::AgentMessage("m2".into()),
+        AnchorPosition::After,
+    );
+    press(&mut state, "f3");
+    let rows = screen(&state, 60, 14);
+    let fact = fork_rows(&rows);
+    assert_eq!(fact.len(), 1, "{rows:#?}");
+    assert!(rows[fact[0] - 1].contains("two"), "{rows:#?}");
+    assert!(rows[fact[0]].ends_with("⑂ fork after"), "{rows:#?}");
+    // The fact has the role `text_dim`.
+    let terminal = draw(&state, 60, 14);
+    let buffer = terminal.backend().buffer();
+    let x = u16::try_from(rows[fact[0]].chars().position(|c| c == '⑂').unwrap()).unwrap();
+    let y = u16::try_from(fact[0]).unwrap();
+    assert_eq!(buffer[(x, y)].fg, Color::Rgb(0x90, 0x95, 0x9d));
+    assert_eq!(buffer[(x + 4, y)].fg, Color::Rgb(0x90, 0x95, 0x9d));
+}
+
+// Scenario: session-cursors > Fork fact > Fact before a tool call
+#[test]
+fn fact_before_a_tool_call() {
+    let mut state = sized(60, 14);
+    tool(
+        &mut state,
+        "call_1",
+        "Run tests",
+        ToolKind::Execute,
+        ToolStatus::Completed,
+    );
+    cursor(
+        &mut state,
+        "c1",
+        AnchorEntity::ToolCall("call_1".into()),
+        AnchorPosition::Before,
+    );
+    press(&mut state, "f3");
+    let rows = screen(&state, 60, 14);
+    let fact = fork_rows(&rows);
+    assert_eq!(fact.len(), 1, "{rows:#?}");
+    assert!(rows[fact[0]].ends_with("⑂ fork before"), "{rows:#?}");
+    assert!(rows[fact[0] - 1].contains("Run tests"), "{rows:#?}");
+}
+
+// Scenario: session-cursors > Fork fact > Fact in each icon form
+#[test]
+fn fact_in_each_icon_form() {
+    for (icons, ascii, icon) in [
+        (lott_core::settings::Icons::Nerd, false, "\u{F0617}"),
+        (lott_core::settings::Icons::Unicode, false, "⑂"),
+        (lott_core::settings::Icons::Unicode, true, "Y"),
+    ] {
+        let mut state = state_with(60, 14, |settings| {
+            settings.ui.icons = icons;
+            settings.ui.ascii = ascii;
+        });
+        agent(&mut state, "m2", "two");
+        cursor(
+            &mut state,
+            "c2",
+            AnchorEntity::AgentMessage("m2".into()),
+            AnchorPosition::After,
+        );
+        press(&mut state, "f3");
+        let rows = screen(&state, 60, 14);
+        let fact = fork_rows(&rows);
+        assert_eq!(fact.len(), 1, "{rows:#?}");
+        let text = rows[fact[0]].trim_start_matches(['▌', '|', ' ']);
+        assert!(text.starts_with(icon), "{icon}: {rows:#?}");
+        assert!(text.ends_with(" fork after"), "{icon}: {rows:#?}");
+        let width: usize = lott_core::safety::display_width(icon);
+        assert_eq!(width, 1);
+    }
+}
+
+// Scenario: session-cursors > Fork fact > Both positions
+#[test]
+fn both_positions() {
+    let mut state = sized(60, 14);
+    agent(&mut state, "m2", "two");
+    for (id, position) in [
+        ("c1", AnchorPosition::Before),
+        ("c2", AnchorPosition::After),
+    ] {
+        cursor(
+            &mut state,
+            id,
+            AnchorEntity::AgentMessage("m2".into()),
+            position,
+        );
+    }
+    press(&mut state, "f3");
+    let rows = screen(&state, 60, 14);
+    let fact = fork_rows(&rows);
+    assert_eq!(fact.len(), 1, "{rows:#?}");
+    assert!(rows[fact[0]].ends_with("⑂ fork after"), "{rows:#?}");
+}
+
+// Scenario: session-cursors > Fork fact > Main view
+#[test]
+fn main_view() {
+    let mut state = sized(60, 14);
+    agent(&mut state, "m2", "two");
+    cursor(
+        &mut state,
+        "c2",
+        AnchorEntity::AgentMessage("m2".into()),
+        AnchorPosition::After,
+    );
+    let before = screen(&state, 60, 14);
+    assert!(fork_rows(&before).is_empty(), "{before:#?}");
+    press(&mut state, "f3");
+    assert_eq!(fork_rows(&screen(&state, 60, 14)).len(), 1);
+    press(&mut state, "q");
+    assert_eq!(screen(&state, 60, 14), before);
+}
+
+// Scenario: session-cursors > Items with no usable cursor > Unknown anchor type
+#[test]
+fn unknown_anchor_type() {
+    let mut state = sized(60, 14);
+    agent(&mut state, "m2", "two");
+    press(&mut state, "f3");
+    let before = screen(&state, 60, 14);
+    state.update(update(SessionUpdate::Cursor(CursorUpdate {
+        id: "c1".into(),
+        anchor: Some(CursorAnchor {
+            entity: AnchorEntity::Unknown,
+            position: AnchorPosition::Other,
+        }),
+        forkable: Field::Value(true),
+    })));
+    assert_eq!(screen(&state, 60, 14), before);
+}
+
+// Scenario: session-cursors > Items with no usable cursor > Unknown position
+#[test]
+fn unknown_position() {
+    let mut state = sized(60, 14);
+    agent(&mut state, "m2", "two");
+    press(&mut state, "f3");
+    let before = screen(&state, 60, 14);
+    cursor(
+        &mut state,
+        "c1",
+        AnchorEntity::AgentMessage("m2".into()),
+        AnchorPosition::Other,
+    );
+    assert_eq!(screen(&state, 60, 14), before);
+}
+
+// Scenario: session-cursors > Items with no usable cursor > Message not in the timeline
+#[test]
+fn message_not_in_the_timeline() {
+    let mut state = sized(60, 14);
+    agent(&mut state, "m2", "two");
+    press(&mut state, "f3");
+    let before = screen(&state, 60, 14);
+    cursor(
+        &mut state,
+        "c1",
+        AnchorEntity::AgentMessage("m9".into()),
+        AnchorPosition::After,
+    );
+    assert_eq!(screen(&state, 60, 14), before);
 }

@@ -130,7 +130,10 @@ impl ViewerState {
         read: impl FnOnce(&LayoutCache) -> R,
     ) -> R {
         let options = render_options(settings, width, Face::default());
-        let ctx = layout_context(session, options);
+        let ctx = ItemContext {
+            fork_facts: true,
+            ..layout_context(session, options)
+        };
         let mut cache = self.cache.lock().unwrap();
         cache.refresh(session, &session.transcript, &ctx, options);
         read(&cache)
@@ -459,6 +462,7 @@ pub(crate) fn frame(
         child_title,
         spinner_step,
         now: face.now,
+        fork_facts: true,
         ..layout_context(session, options)
     };
     let needle = search
@@ -554,6 +558,7 @@ pub(crate) fn frame(
             role: roles[idx],
             thought_streams: streaming,
             dimmed: session.is_dimmed(idx),
+            fork: session.fork_point(idx).map(|point| point.position),
             ..ctx
         };
         let rendered = render_item(item, item_ctx);
@@ -637,6 +642,8 @@ pub(crate) fn shows_when_folded(
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
+        fork_facts: false,
+        fork: None,
         options: RenderOptions {
             width: 4096,
             ..options
@@ -752,6 +759,7 @@ pub(crate) fn match_row(
             .copied()
             .unwrap_or(view.detail),
         role: roles[found.item],
+        fork: session.fork_point(found.item).map(|point| point.position),
         ..layout_context(session, options)
     };
     let rows = render_item(item, ctx);

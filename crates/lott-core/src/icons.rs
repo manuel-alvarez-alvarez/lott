@@ -80,6 +80,7 @@ icons! {
     Cancelled => "\u{F073A}", "⊘", "-";
     Stopped => "\u{F0667}", "◌", ".";
     Paused => "\u{F03E6}", "‖", "=";
+    Fork => "\u{F0617}", "⑂", "Y";
 }
 
 impl Icon {

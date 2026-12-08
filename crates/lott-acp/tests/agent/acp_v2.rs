@@ -134,6 +134,7 @@ pub fn trials() -> Vec<Trial> {
         a_notice_makes_a_notice_item,
         a_compaction_update_without_a_status_keeps_it,
         a_null_compaction_status_is_in_progress,
+        a_cursor_update_makes_the_cursor_with_no_capability,
         the_last_state_source_gives_the_child_activity,
         each_unknown_value_has_its_effect,
         an_unknown_stop_reason_ends_the_turn_as_text,
@@ -664,6 +665,7 @@ fn each_absent_capability_keeps_its_methods_and_content() {
         id: "s1".into(),
         cwd: CWD.into(),
         additional_directories: Vec::new(),
+        cursor: None,
     });
     run.command(ModelCommand::SetTitle {
         session: "s1".into(),
@@ -2051,6 +2053,27 @@ fn a_null_compaction_status_is_in_progress() {
         json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": null }),
     );
     assert_eq!(compaction(&run).status, CompactionStatus::InProgress);
+}
+
+// Scenario: acp-v2 > Updates without a capability > Cursor update on a version 2 connection
+fn a_cursor_update_makes_the_cursor_with_no_capability() {
+    let mut run = Loop::session();
+    let anchor = json!({ "type": "user_message", "messageId": "m1", "position": "after" });
+    run.update(
+        "s1",
+        json!({ "sessionUpdate": "cursor_update", "cursorId": "c1", "anchor": anchor }),
+    );
+    let cursors = &run.s1().cursors;
+    assert_eq!(cursors.len(), 1);
+    assert_eq!(cursors[0].id.0, "c1");
+    let initialize = &run.sent("initialize")[0]["params"];
+    assert!(initialize["capabilities"]["session"].is_object());
+    assert!(
+        initialize["capabilities"]["session"]
+            .get("cursors")
+            .is_none()
+    );
+    assert!(run.ignored.is_empty());
 }
 
 // State of a child session of version 2

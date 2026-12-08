@@ -25,6 +25,7 @@ mod prompt_turn;
 mod providers;
 mod registry_start;
 mod session_config;
+mod session_cursors;
 mod sessions;
 mod shell_commands;
 mod state;

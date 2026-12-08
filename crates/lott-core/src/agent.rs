@@ -85,6 +85,8 @@ pub enum ModelCommand {
         id: SessionId,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
+        /// The cursor of the source where the fork ends. `None`: the whole session.
+        cursor: Option<crate::model::CursorId>,
     },
     /// Replace the MCP servers that the adapter sends in each setup request.
     /// The model sends it before the first setup request of a connection and

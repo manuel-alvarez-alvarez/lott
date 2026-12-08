@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use libtest_mimic::Trial;
 use lott_acp::Acp;
 use lott_core::model::{
-    Activity, Choice, CompactionStatus, ConfigValue, ContentBlock, ContextUse, Cost, EntryStatus,
-    FieldKind, FormSchema, Item, ItemKey, LocalId, Message, MessageKind, Note, NoteKind,
-    OptionKind, PendingRequest, Plan, Priority, PromptId, QuestionMode, RequestId, RequestKind,
-    ResourceBody, Session, SessionEvent, SessionUpdate, Severity, StopReason, ToolCall,
-    ToolContent, ToolKind, ToolStatus, TurnError,
+    Activity, AnchorEntity, AnchorPosition, Choice, CompactionStatus, ConfigValue, ContentBlock,
+    ContextUse, Cost, CursorAnchor, EntryStatus, FieldKind, FormSchema, Item, ItemKey, LocalId,
+    Message, MessageKind, Note, NoteKind, OptionKind, PendingRequest, Plan, Priority, PromptId,
+    QuestionMode, RequestId, RequestKind, ResourceBody, Session, SessionEvent, SessionUpdate,
+    Severity, StopReason, ToolCall, ToolContent, ToolKind, ToolStatus, TurnError,
 };
 use lott_core::settings::Provider;
 use lott_core::{
@@ -66,7 +66,7 @@ macro_rules! trials_in_both_versions {
 pub fn trials() -> Vec<Trial> {
     let mut tests = trials![
         initialize_has_the_client_capabilities_of_the_spec,
-        initialize_has_no_session_cursors,
+        initialize_has_session_cursors,
         request_ids_start_at_1_and_increase,
         a_new_agent_process_starts_again_at_1,
         an_invalid_line_is_logged_and_the_next_update_applies,
@@ -119,6 +119,7 @@ pub fn trials() -> Vec<Trial> {
         an_extension_notification_sends_nothing,
         each_session_update_has_its_model_effect,
         an_update_applies_after_the_turn,
+        a_cursor_update_makes_the_cursor,
         a_chunk_keeps_its_message_id,
         a_null_message_id_is_absent,
         a_tool_call_with_an_id_and_a_title_has_the_defaults,
@@ -506,7 +507,8 @@ fn initialize_has_the_client_capabilities_of_the_spec() {
                 "configOptions": { "boolean": {} },
                 "notices": {},
                 "compaction": {},
-                "promptSuggestions": {}
+                "promptSuggestions": {},
+                "cursors": {}
             },
             "_meta": { "terminal_output": true, "terminal-auth": true }
         }
@@ -517,11 +519,10 @@ fn initialize_has_the_client_capabilities_of_the_spec() {
 }
 
 // Scenario: acp-v1 > Initialize parameters > No session cursors
-fn initialize_has_no_session_cursors() {
+fn initialize_has_session_cursors() {
     let harness = Harness::agent(json!({}));
     let session = &harness.last("initialize")["params"]["clientCapabilities"]["session"];
-    assert!(session.is_object());
-    assert!(session.get("cursors").is_none());
+    assert_eq!(session["cursors"], json!({}));
 }
 
 // Request IDs
@@ -659,6 +660,7 @@ fn no_method_is_sent_without_its_gate() {
             id: s1(),
             cwd: place().0,
             additional_directories: place().1,
+            cursor: None,
         },
         ModelCommand::SetTitle {
             session: s1(),
@@ -722,6 +724,7 @@ fn session_fork_with_the_capability() {
         id: "s1".into(),
         cwd: CWD.into(),
         additional_directories: Vec::new(),
+        cursor: None,
     });
     assert_eq!(
         harness.last("session/fork")["params"],
@@ -1767,6 +1770,17 @@ fn each_session_update_has_its_model_effect() {
     );
     h.update("s1", json!({ "sessionUpdate": "session_message_chunk", "messageId": "m1", "content": text("!") }));
     h.update("s1", json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": [{ "prompt": [text("Run")] }] }));
+    let anchor = json!({ "type": "agent_message", "messageId": "m1", "position": "after" });
+    h.update(
+        "s1",
+        json!({ "sessionUpdate": "cursor_update", "cursorId": "c1", "anchor": anchor, "capabilities": { "fork": {} } }),
+    );
+    assert!(
+        h.get("s1")
+            .cursors
+            .iter()
+            .any(|c| c.id.0 == "c1" && c.forkable)
+    );
     h.update("s1", json!({ "sessionUpdate": "mystery_update" }));
     let session = h.get("s1");
     let kinds: Vec<&str> = session
@@ -1816,6 +1830,32 @@ fn an_update_applies_after_the_turn() {
         .map(|c| c.name.as_str())
         .collect();
     assert_eq!(names, ["web"]);
+}
+
+// Scenario: acp-v1 > Session updates > Cursor update
+fn a_cursor_update_makes_the_cursor() {
+    let mut harness = Harness::session(json!({}));
+    let anchor = json!({ "type": "tool_call", "toolCallId": "call_1", "position": "before" });
+    harness.update(
+        "s1",
+        json!({ "sessionUpdate": "cursor_update", "cursorId": "c1", "anchor": anchor }),
+    );
+    harness.update(
+        "s1",
+        json!({ "sessionUpdate": "cursor_update", "cursorId": "c1", "capabilities": { "fork": {} } }),
+    );
+    let cursors = &harness.get("s1").cursors;
+    assert_eq!(cursors.len(), 1);
+    assert_eq!(cursors[0].id.0, "c1");
+    assert!(cursors[0].forkable);
+    assert_eq!(
+        cursors[0].anchor,
+        CursorAnchor {
+            entity: AnchorEntity::ToolCall("call_1".into()),
+            position: AnchorPosition::Before,
+        }
+    );
+    assert!(harness.ignored.is_empty());
 }
 
 // Message chunks
@@ -2432,7 +2472,7 @@ fn an_unknown_update_changes_nothing() {
     let mut harness = Harness::session(json!({}));
     harness.update(
         "s1",
-        json!({ "sessionUpdate": "cursor_update", "cursor": 3 }),
+        json!({ "sessionUpdate": "_vendor_update", "cursor": 3 }),
     );
     assert!(harness.get("s1").timeline.items().is_empty());
     harness.update("s1", chunk("agent_message_chunk", "Hi"));

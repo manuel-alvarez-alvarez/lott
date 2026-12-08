@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lott_core::model::{
-    AdvertisedCommand, Choice, ConfigOption, ConfigValue, ContentBlock, EntryStatus, Field,
-    FieldKind, FormField, FormSchema, FormValue, Location, OptionKind, PermissionOption, PlanEntry,
-    Priority, ReportedState, ResourceBody, SelectGroup, SelectValue, Severity, StopReason,
+    AdvertisedCommand, AnchorEntity, AnchorPosition, Choice, ConfigOption, ConfigValue,
+    ContentBlock, CursorAnchor, CursorUpdate, EntryStatus, Field, FieldKind, FormField, FormSchema,
+    FormValue, Location, MessageId, OptionKind, PermissionOption, PlanEntry, Priority,
+    ReportedState, ResourceBody, SelectGroup, SelectValue, SessionUpdate, Severity, StopReason,
     ToolContent, ToolKind, ToolStatus, TurnError,
 };
 use lott_core::{AuthKind, AuthMethod};
@@ -642,4 +643,55 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * month_index + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// The update `cursor_update`, the same in each version. `None`: a field
+/// that the update must have is absent or has the wrong type, or an anchor of
+/// a known type is malformed.
+pub(crate) fn cursor_update(update: &Object) -> Option<SessionUpdate> {
+    let id = string(update, "cursorId")?;
+    let forkable = match update.get("capabilities") {
+        None => Field::Keep,
+        Some(Value::Null) => Field::Clear,
+        Some(Value::Object(capabilities)) => Field::Value(has_object(capabilities, "fork")),
+        // A value of the wrong type keeps the stored capabilities.
+        Some(_) => Field::Keep,
+    };
+    let anchor = match update.get("anchor") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(cursor_anchor(value.as_object()?)?),
+    };
+    Some(SessionUpdate::Cursor(CursorUpdate {
+        id: id.into(),
+        anchor,
+        forkable,
+    }))
+}
+
+fn cursor_anchor(anchor: &Object) -> Option<CursorAnchor> {
+    let kind = string(anchor, "type")?;
+    let message =
+        |make: fn(MessageId) -> AnchorEntity| string(anchor, "messageId").map(|id| make(id.into()));
+    let entity = match kind.as_str() {
+        "user_message" => message(AnchorEntity::UserMessage),
+        "agent_message" => message(AnchorEntity::AgentMessage),
+        "agent_thought" => message(AnchorEntity::AgentThought),
+        "session_message" => message(AnchorEntity::SessionMessage),
+        "tool_call" => string(anchor, "toolCallId").map(|id| AnchorEntity::ToolCall(id.into())),
+        "compaction" => {
+            string(anchor, "compactionId").map(|id| AnchorEntity::Compaction(id.into()))
+        }
+        _ => {
+            return Some(CursorAnchor {
+                entity: AnchorEntity::Unknown,
+                position: AnchorPosition::Other,
+            });
+        }
+    }?;
+    let position = match string(anchor, "position")?.as_str() {
+        "before" => AnchorPosition::Before,
+        "after" => AnchorPosition::After,
+        _ => AnchorPosition::Other,
+    };
+    Some(CursorAnchor { entity, position })
 }

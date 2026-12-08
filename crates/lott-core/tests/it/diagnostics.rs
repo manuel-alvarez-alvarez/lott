@@ -252,7 +252,7 @@ fn search_finds_ignored_messages_and_navigates_with_next_and_previous() {
         Direction::Receive,
         EntryKind::Notification,
         Some("session/update"),
-        Some("cursor_update"),
+        Some("_vendor_update"),
         None,
         80,
         r#"{"jsonrpc":"2.0","method":"session/update"}"#,

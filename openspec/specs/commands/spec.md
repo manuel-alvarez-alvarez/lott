@@ -25,7 +25,7 @@ An action SHALL be available or not available. An action that is not available S
 ### Requirement: Client commands
 `lott` SHALL have each action of the client command table.
 Each action SHALL have the slash name, the argument and the effect of its row. The capability in the last column owns the effect.
-The contexts `list`, `popup`, `sessions`, `dialog`, `confirm`, `form`, `viewer` and `review` have more actions. The `keymap` capability lists them.
+The contexts `list`, `popup`, `sessions`, `providers`, `dialog`, `confirm`, `form`, `viewer` and `review` have more actions. The `keymap` capability lists them. The actions `session.archive`, `providers.disable` and `view.fork_here` are in those lists, with no slash name.
 
 #### Scenario: Client command table
 - **WHEN** the user opens the command palette with no filter
@@ -55,6 +55,7 @@ The contexts `list`, `popup`, `sessions`, `dialog`, `confirm`, `form`, `viewer` 
 | `session.next_waiting` | none | none | Show the next live session that waits for the user | `sessions` |
 | `session.close` | `/close` | none | Close the visible session | `sessions` |
 | `session.fork` | `/fork` | none | Fork the visible session | `sessions` |
+| `providers.view` | `/providers` | none | Open the provider sheet | `providers` |
 | `session.rename` | `/rename` | title | Set the title of the visible session | `sessions` |
 | `session.config` | `/config` | none | Open the list of config options | `session-config` |
 | `session.mode` | `/mode` | value name | Open the mode picker, or set the mode | `session-config` |
@@ -270,4 +271,4 @@ The help SHALL show the groups in two columns when the sheet is 80 columns wide 
 | `Transcript` | `transcript`, `view`, `plan`, `diff`, `review` |
 | `Sessions` | `session`, `sessions`, `subagent` |
 | `Dialogs and lists` | `list`, `confirm`, `permission`, `form` |
-| `App` | `app`, `config`, `theme`, `agent` |
+| `App` | `app`, `config`, `theme`, `agent`, `providers` |

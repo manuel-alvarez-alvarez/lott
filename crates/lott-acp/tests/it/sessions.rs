@@ -1276,6 +1276,8 @@ mod operations {
     }
 
     // Scenario: sessions > Archive a session > Archive a stored row
+    // Scenario: acp-v1 > Method gates > Agent with archive
+    // Scenario: acp-v2 > Capabilities of version 2 > Agent with archive
     fn archive_a_stored_row(version: Version) {
         let mut run = archivable(version);
         run.press("ctrl+a");

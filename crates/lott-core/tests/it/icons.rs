@@ -6,7 +6,7 @@ use lott_core::icons::{Icon, IconEnvironment, IconForm, find_form};
 use lott_core::settings::{Icons, Settings};
 
 /// The icon table: the Nerd Font code point, the Unicode form and the ASCII form.
-const ICON_TABLE: [(Icon, char, &str, &str); 28] = [
+const ICON_TABLE: [(Icon, char, &str, &str); 29] = [
     (Icon::User, '\u{F0013}', "»", ">"),
     (Icon::Agent, '\u{F167A}', "◇", "~"),
     (Icon::Thought, '\u{F1345}', "∴", ":"),
@@ -35,6 +35,7 @@ const ICON_TABLE: [(Icon, char, &str, &str); 28] = [
     (Icon::Cancelled, '\u{F073A}', "⊘", "-"),
     (Icon::Stopped, '\u{F0667}', "◌", "."),
     (Icon::Paused, '\u{F03E6}', "‖", "="),
+    (Icon::Fork, '\u{F0617}', "⑂", "Y"),
 ];
 
 fn environment(pairs: &[(&str, &str)]) -> IconEnvironment {
@@ -261,4 +262,21 @@ fn no_icon_of_a_run() {
         assert!(!name.contains("run"), "{icon:?}");
     }
     assert_eq!(Icon::ALL.len(), ICON_TABLE.len());
+}
+
+// Scenario: icons > Fork icon > Fork icon table
+#[test]
+fn the_fork_icon_has_the_character_of_its_row_in_each_form() {
+    assert_eq!(Icon::Fork.glyph(IconForm::Nerd), "\u{F0617}");
+    assert_eq!(Icon::Fork.glyph(IconForm::Unicode), "⑂");
+    assert_eq!(Icon::Fork.glyph(IconForm::Ascii), "Y");
+}
+
+// Scenario: icons > Fork icon > Width of the fork icon
+#[test]
+fn the_fork_icon_takes_one_column_in_each_form() {
+    for form in [IconForm::Nerd, IconForm::Unicode, IconForm::Ascii] {
+        let glyph = Icon::Fork.glyph(form);
+        assert_eq!(lott_core::safety::display_width(glyph), 1, "{form:?}");
+    }
 }

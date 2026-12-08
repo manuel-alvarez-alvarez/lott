@@ -132,7 +132,7 @@ The reason SHALL be the text of the reason table.
 | A `$/cancel_request` for a request that is not pending | `unknown request` |
 
 #### Scenario: Unknown update
-- **WHEN** the agent sends `session/update` with `"sessionUpdate": "cursor_update"`
+- **WHEN** the agent sends `session/update` with `"sessionUpdate": "_vendor_update"`
 - **THEN** the row of that message starts with `⚠` and ends with `ignored: unknown update`
 
 #### Scenario: Message that lott applies
@@ -424,6 +424,8 @@ Until a handshake succeeds, the view SHALL show no capability line.
 | `embedded context` | Send the text of a file in a prompt |
 | `logout` | Log out of the agent |
 | `steering` | Send a prompt with `_session/steering` |
+| `session/archive` | Archive and put back a session |
+| `providers` | Set, list and disable providers |
 
 #### Scenario: Agent with the base of the protocol
 - **WHEN** the version 1 `initialize` result has no `agentCapabilities`
@@ -450,7 +452,7 @@ The lines under a heading SHALL start in column 4. The copy of the status SHALL 
 
 #### Scenario: Headings in order
 - **WHEN** the status view is open on a connected agent and the footer showed one message
-- **THEN** the view shows the headings `lott`, `Agent`, `Session`, `Terminal`, `Capabilities` and `Messages`, in this order
+- **THEN** the view shows the headings `lott`, `Agent`, `Session`, `MCP servers`, `Terminal`, `Capabilities` and `Messages`, in this order
 
 ### Requirement: Note of ignored messages
 For the messages that `Marks for ignored messages` marks, the timeline SHALL get one dim information note for each turn: `lott ignored <N> messages · <key> log`, or `1 message`.
@@ -476,3 +478,22 @@ The note SHALL go in the session of the message, or else in the visible session.
 #### Scenario: Messages outside a turn
 - **WHEN** no turn runs and the agent sends two messages that `lott` ignores
 - **THEN** the timeline has one note `lott ignored 2 messages · F12 log`
+
+### Requirement: Secrets of servers and providers
+`lott` gives header values to the agent in `providers/set` and in `mcpServers`, and environment values in a `stdio` server.
+`lott` MUST NOT write such a value in a sheet, the status view, the log in memory or the log file.
+In the two logs, `lott` SHALL replace each header value of `providers/set` and each `value` of `headers` and `env` in `mcpServers` with `***`. The names SHALL stay.
+
+#### Scenario: Header of a provider in the log
+- **WHEN** `lott` sends `providers/set` with the header `Authorization` of `Bearer s3cret`
+- **THEN** the detail of that entry in the protocol log shows `"Authorization": "***"`
+- **AND** the log file does not hold `s3cret`
+
+#### Scenario: Servers in the log
+- **WHEN** `lott` sends `session/new` with the `http` server `docs` with the header `X-Key` of `s3cret` and the `stdio` server `fs` with the env `TOKEN` of `s3cret`
+- **THEN** the log shows `"value": "***"` for both entries and the names `X-Key` and `TOKEN`
+- **AND** the log file does not hold `s3cret`
+
+#### Scenario: Status view
+- **WHEN** the file has a provider with a header of `s3cret`, and the user opens the status view and copies it
+- **THEN** the view and the clipboard do not hold `s3cret`
