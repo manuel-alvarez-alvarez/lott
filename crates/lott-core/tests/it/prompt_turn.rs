@@ -265,12 +265,13 @@ fn the_status_row_has_the_text_of_each_activity() {
     let now = seconds(base, 12);
 
     let state = running_at(base);
-    assert_eq!(row(&state, now).as_deref(), Some("Working 12s"));
+    assert_eq!(row(&state, now).as_deref(), Some("Working · 12s"));
     assert!(state.status_row(now).unwrap().spinner);
 
     let mut waiting = running_at(base);
-    waiting.update_at(update("s1", permission("r1")), base);
-    assert_eq!(row(&waiting, now).as_deref(), Some("Waiting for you"));
+    waiting.update_at(update("s1", permission("r1")), now);
+    assert_eq!(row(&waiting, now).as_deref(), Some("Waiting for you · 12s"));
+    assert!(!waiting.status_row(now).unwrap().spinner);
 
     let mut unknown = running_at(base);
     unknown.update_at(update("s1", report(ReportedState::Unknown, None)), base);
@@ -281,7 +282,7 @@ fn the_status_row_has_the_text_of_each_activity() {
         update("s1", report(ReportedState::Other("_review".into()), None)),
         base,
     );
-    assert_eq!(row(&busy, now).as_deref(), Some("Working (_review) 12s"));
+    assert_eq!(row(&busy, now).as_deref(), Some("Working (_review) · 12s"));
 
     let mut done = running_at(base);
     done.update_at(idle("s1", Some(StopReason::EndTurn)), now);
@@ -301,7 +302,7 @@ fn the_status_row_names_the_configured_interrupt_key() {
     state.update_at(opened("s1"), base);
     state.update_at(running("s1"), base);
 
-    assert_eq!(row(&state, base).as_deref(), Some("Working 0s"));
+    assert_eq!(row(&state, base).as_deref(), Some("Working · 0s"));
 }
 
 // Scenario: prompt-turn > Elapsed time > Time format table
@@ -315,7 +316,7 @@ fn the_elapsed_time_has_the_format_of_the_table() {
     let state = running_at(base);
     assert_eq!(
         row(&state, seconds(base, 62)).as_deref(),
-        Some("Working 1m 02s")
+        Some("Working · 1m 02s")
     );
 }
 
@@ -332,7 +333,7 @@ fn the_time_of_a_request_that_waits_does_not_count() {
 
     assert_eq!(
         row(&state, seconds(base, 45)).as_deref(),
-        Some("Working 15s")
+        Some("Working · 15s")
     );
 }
 
@@ -657,7 +658,7 @@ fn an_interrupt_cancels_the_tool_calls_and_shows_interrupting() {
         state.take_commands(),
         [ModelCommand::Interrupt("s1".into())]
     );
-    assert_eq!(row(&state, Instant::now()).as_deref(), Some("Interrupting"));
+    assert!(row(&state, Instant::now()).is_some_and(|r| r.starts_with("Interrupting · ")));
     assert!(!state.status_row(Instant::now()).unwrap().spinner);
     assert_eq!(tool_status(&state, "t1"), ToolStatus::Cancelled);
 }
@@ -691,7 +692,7 @@ fn the_turn_end_after_an_interrupt_clears_the_row_and_writes_the_note() {
     let mut state = idle_session();
     state.update(running("s1"));
     state.update(key("esc"));
-    assert_eq!(row(&state, Instant::now()).as_deref(), Some("Interrupting"));
+    assert!(row(&state, Instant::now()).is_some_and(|r| r.starts_with("Interrupting · ")));
 
     state.update(idle("s1", Some(StopReason::Cancelled)));
 
@@ -743,7 +744,7 @@ fn an_interrupted_turn_has_no_time_limit() {
 
     assert_eq!(
         row(&state, seconds(base, 60)).as_deref(),
-        Some("Interrupting")
+        Some("Interrupting · 1m 00s")
     );
     assert_ne!(
         session(&state, "s1").activity(),
@@ -778,8 +779,8 @@ fn esc_does_the_first_step_of_the_table_that_applies() {
 fn the_status_row_names_no_interrupt_key_with_one_key_or_none() {
     let base = Instant::now();
     for (keys, text) in [
-        (vec!["ctrl+q", "ctrl+w"], "Working 0s"),
-        (vec![], "Working 0s"),
+        (vec!["ctrl+q", "ctrl+w"], "Working · 0s"),
+        (vec![], "Working · 0s"),
     ] {
         let mut settings = Settings::default();
         let entries: KeyEntries = [(
@@ -1547,6 +1548,7 @@ fn an_agent_command_in_a_busy_session_is_queued() {
             name: "compact".into(),
             description: "Compact context".into(),
             hint: None,
+            skill: false,
         }]),
     ));
     state.update(running("s1"));

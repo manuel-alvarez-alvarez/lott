@@ -1659,7 +1659,9 @@ impl Machine {
         let call = match (subject, subject_type.as_deref()) {
             (Some(subject), Some("tool_call")) => {
                 let call = object(subject, "toolCall").ok_or(invalid)?;
-                Some(read::tool_call(call, &mut flawed).ok_or(invalid)?)
+                // Content that is hidden from the user never reaches the model.
+                let call = shared::visible(call).unwrap_or(std::borrow::Cow::Borrowed(call));
+                Some(read::tool_call(&call, &mut flawed).ok_or(invalid)?)
             }
             _ => None,
         };
@@ -1842,6 +1844,9 @@ impl Machine {
         if !self.sessions.contains_key(&session) {
             return Some(IgnoreReason::UnknownSession);
         }
+        // Content that is hidden from the user never reaches the model.
+        let update = shared::visible(update)?;
+        let update = &*update;
         let Some(kind) = string(update, "sessionUpdate") else {
             return Some(IgnoreReason::Malformed);
         };

@@ -1913,6 +1913,8 @@ impl Machine {
         let params = params.ok_or(invalid)?;
         let session = string(params, "sessionId").ok_or(invalid)?;
         let tool_call = object(params, "toolCall").ok_or(invalid)?;
+        // Content that is hidden from the user never reaches the model.
+        let tool_call = &*read::visible(tool_call).unwrap_or(std::borrow::Cow::Borrowed(tool_call));
         let tool_call_id = string(tool_call, "toolCallId").ok_or(invalid)?;
         let options = params
             .get("options")
@@ -2080,6 +2082,9 @@ impl Machine {
         if !self.sessions.contains_key(&session) {
             return Some(IgnoreReason::UnknownSession);
         }
+        // Content that is hidden from the user never reaches the model.
+        let update = read::visible(update)?;
+        let update = &*update;
         let Some(kind) = string(update, "sessionUpdate") else {
             return Some(IgnoreReason::Malformed);
         };

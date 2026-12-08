@@ -401,7 +401,7 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
     "                                        "
     "                                        "
-    " ⠋  Working 0s                          "
+    " ⠋  Working · 0s                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
     " Enter queue  Ctrl+X interrupt and send "

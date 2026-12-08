@@ -313,7 +313,7 @@ fn the_footer_shows_the_hints_of_the_band_with_the_keys_of_the_key_map() {
     let (state, _) = asking(Settings::default(), (80, 24), "Edit a.rs", 3, yes_no());
     let text = screen(&state, 80, 24);
     assert!(
-        footer(&text).starts_with("Enter answer  Ctrl+F full request  Esc interrupt"),
+        footer(&text).starts_with(" Enter answer  Ctrl+F full request  Esc interrupt"),
         "{text:#?}"
     );
 }
@@ -345,7 +345,7 @@ fn the_smallest_screen_shows_the_title_one_cut_row_the_options_and_the_hints() {
     assert!(joined.contains("… +30 lines"), "{joined}");
     assert!(joined.contains("y  Yes"), "{joined}");
     assert!(joined.contains("n  No"), "{joined}");
-    assert!(footer(&text).starts_with("Enter answer"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Enter answer"), "{text:#?}");
 }
 
 // Scenario: permissions > Full view > Open the full view
@@ -355,7 +355,7 @@ fn the_full_view_shows_the_back_hint() {
     press(&mut state, "ctrl+f", now + Duration::from_millis(10));
     let text = screen(&state, 80, 24);
     assert!(!text.join("\n").contains("lines · "), "{text:#?}");
-    assert!(footer(&text).starts_with("Esc back"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Esc back"), "{text:#?}");
 }
 
 // Scenario: composer > Composer under a dialog > Dialog table
@@ -422,13 +422,13 @@ fn the_hints_of_a_form_follow_the_focus() {
     let (mut state, now) = questioning(Settings::default(), &["name"], "Fill in");
     let text = screen(&state, 80, 24);
     assert!(
-        footer(&text).starts_with("Tab next  Enter next  Esc cancel"),
+        footer(&text).starts_with(" Tab next  Enter next  Esc cancel"),
         "{text:#?}"
     );
     press(&mut state, "tab", now + Duration::from_millis(500));
     let text = screen(&state, 80, 24);
     assert!(
-        footer(&text).starts_with("Tab next  Enter submit  Esc cancel"),
+        footer(&text).starts_with(" Tab next  Enter submit  Esc cancel"),
         "{text:#?}"
     );
 }
@@ -452,7 +452,7 @@ fn the_quit_confirmation_is_a_band_with_its_title_text_and_hints() {
         "{text:#?}"
     );
     assert!(
-        footer(&text).starts_with("Enter quit  Esc stay"),
+        footer(&text).starts_with(" Enter quit  Esc stay"),
         "{text:#?}"
     );
 }
@@ -470,7 +470,7 @@ fn the_restart_confirmation_has_its_title_and_hints() {
         "{text:#?}"
     );
     assert!(
-        footer(&text).starts_with("Enter restart  Esc keep the agent"),
+        footer(&text).starts_with(" Enter restart  Esc keep the agent"),
         "{text:#?}"
     );
 }
@@ -519,7 +519,7 @@ fn the_way_back_hint_follows_the_key_of_the_interrupt() {
     let settings = with_keys("global", "app.interrupt", &["ctrl+q"]);
     let (mut state, now) = asking(settings, (80, 24), "Edit a.rs", 50, yes_no());
     press(&mut state, "ctrl+f", now + Duration::from_millis(10));
-    assert!(footer(&screen(&state, 80, 24)).starts_with("Ctrl+Q back"));
+    assert!(footer(&screen(&state, 80, 24)).starts_with(" Ctrl+Q back"));
     press(&mut state, "ctrl+q", now + Duration::from_millis(20));
     let text = screen(&state, 80, 24);
     assert!(text.join("\n").contains("… +"), "{text:#?}");
@@ -593,7 +593,7 @@ fn the_hints_on_a_choice_field_name_choose_first() {
     );
     let text = screen(&state, 80, 24);
     assert!(
-        footer(&text).starts_with("Space choose  Tab next  Enter next  Esc cancel"),
+        footer(&text).starts_with(" Space choose  Tab next  Enter next  Esc cancel"),
         "{text:#?}"
     );
 }
@@ -621,7 +621,7 @@ fn the_logout_and_rename_dialogs_have_their_titles_and_hints() {
         text.iter().any(|row| row.starts_with("▌   Log out")),
         "{text:#?}"
     );
-    assert!(footer(&text).starts_with("Enter yes  Esc no"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Enter yes  Esc no"), "{text:#?}");
     press(&mut state, "esc", now);
     state.update_at(Event::Run(action::action("session.rename").unwrap()), now);
     let text = screen(&state, 80, 24);
@@ -630,7 +630,7 @@ fn the_logout_and_rename_dialogs_have_their_titles_and_hints() {
         "{text:#?}"
     );
     assert!(
-        footer(&text).starts_with("Enter save  Esc cancel"),
+        footer(&text).starts_with(" Enter save  Esc cancel"),
         "{text:#?}"
     );
 }
@@ -651,7 +651,7 @@ fn the_close_confirmation_is_a_band_with_the_title_close_session() {
             .any(|row| row.contains("Close this session? It still works.")),
         "{text:#?}"
     );
-    assert!(footer(&text).starts_with("Enter yes  Esc no"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Enter yes  Esc no"), "{text:#?}");
 }
 
 // Scenario: app-shell > Colours of a band > Colours of a request band
@@ -746,7 +746,7 @@ fn a_dialog_over_the_session_list_shows_its_hints_on_the_smallest_screen() {
     press(&mut state, "down", now);
     press(&mut state, "delete", now);
     let text = screen(&state, 40, 10);
-    assert!(footer(&text).starts_with("Enter yes  Esc no"), "{text:#?}");
+    assert!(footer(&text).starts_with(" Enter yes  Esc no"), "{text:#?}");
     assert!(
         text.iter().any(|row| row.contains("Delete session")),
         "{text:#?}"
@@ -859,7 +859,7 @@ fn the_quit_confirmation_names_the_changed_keys() {
     );
     state.update_at(Event::Run(action::action("app.quit").unwrap()), now);
     let text = screen(&state, 80, 24);
-    assert!(footer(&text).starts_with("F5 quit  F6 stay"), "{text:#?}");
+    assert!(footer(&text).starts_with(" F5 quit  F6 stay"), "{text:#?}");
 }
 
 // Scenario: accessibility > ASCII symbols > Permission band in ASCII
@@ -969,4 +969,24 @@ fn diff_after_the_answer() {
         .filter(|row| row.contains("+ line "))
         .collect();
     assert_eq!(diff.len(), 3, "{rows:#?}");
+}
+
+// Scenario: app-shell > Column of the dialog hints > Hints of the quit band
+#[test]
+fn hints_of_the_quit_band() {
+    let now = Instant::now();
+    let mut state = busy_session(now);
+    state.update_at(Event::Run(action::action("app.quit").unwrap()), now);
+    let text = screen(&state, 80, 24);
+    let last = footer(&text);
+    assert!(last.starts_with(" Enter quit  Esc stay"), "{text:#?}");
+    assert_eq!(last.chars().next(), Some(' '), "column 0 is empty");
+}
+
+// Scenario: app-shell > Column of the dialog hints > Hints of a permission band
+#[test]
+fn hints_of_a_permission_band() {
+    let (state, _) = asking(Settings::default(), (80, 24), "Edit a.rs", 3, yes_no());
+    let text = screen(&state, 80, 24);
+    assert!(footer(&text).starts_with(" Enter answer"), "{text:#?}");
 }

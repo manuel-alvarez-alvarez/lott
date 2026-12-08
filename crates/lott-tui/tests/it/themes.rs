@@ -980,3 +980,65 @@ fn body_at_16_colours() {
     }
     ansi_only_bytes(&state);
 }
+
+// Scenario: themes > Planes of the fixed themes > Band of a request in a fixed theme
+#[test]
+fn band_of_a_request_in_a_fixed_theme() {
+    use lott_core::model::{OptionKind, PendingRequest, PermissionOption, RequestKind};
+    let mut state = themed("dark", Colors::TrueColor);
+    call(
+        &mut state,
+        "t1",
+        "Edit a.rs",
+        ToolStatus::Pending,
+        Vec::new(),
+    );
+    state.update(update(SessionUpdate::RequestWaiting(PendingRequest {
+        id: "r1".into(),
+        kind: RequestKind::Permission {
+            details: None,
+            tool_call: Some("t1".into()),
+            options: vec![PermissionOption {
+                id: "y".into(),
+                name: "Yes".into(),
+                kind: OptionKind::AllowOnce,
+            }],
+        },
+    })));
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+
+    let (_, title) = find(buffer, "Permission");
+    let plane = Color::Rgb(0x2a, 0x24, 0x16);
+    // The plane starts in column 3 and the last column stays empty.
+    for x in 3..buffer.area.width - 1 {
+        assert_eq!(buffer[(x, title)].bg, plane, "column {x} of the title row");
+    }
+    let (x, text) = find(buffer, "asks to use");
+    assert_eq!(buffer[(x, text)].bg, plane, "the text row");
+}
+
+// Scenario: themes > No plane for code and diffs in the terminal theme > Code block in the terminal theme
+#[test]
+fn code_block_in_the_terminal_theme() {
+    let mut state = themed("terminal", Colors::TrueColor);
+    agent(&mut state, "```rust\nfn main() {}\n```");
+    call(
+        &mut state,
+        "t1",
+        "Edit a",
+        ToolStatus::Completed,
+        vec![diff("/work/a.txt", "a\n", "b\n")],
+    );
+
+    let terminal = draw(&state);
+    let buffer = terminal.backend().buffer();
+
+    let (x, y) = find(buffer, "fn main");
+    assert_eq!(buffer[(x, y)].bg, Color::Reset, "the code block");
+    let (x, y) = find(buffer, "+ b");
+    assert_eq!(buffer[(x, y)].bg, Color::Reset, "the added line");
+    let (x, y) = find(buffer, "- a");
+    assert_eq!(buffer[(x, y)].bg, Color::Reset, "the removed line");
+}

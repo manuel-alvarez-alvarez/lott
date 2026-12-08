@@ -56,12 +56,12 @@ A theme SHALL give each role one colour and zero or more styles. The styles SHAL
 | `syntax_operator` | An operator in code |
 | `syntax_punctuation` | Punctuation in code |
 | `canvas_background` | The base plane that `lott` paints under each cell |
-| `thought_background` | The card of a thought |
-| `attention` | The bar, the icon and the option keys of a request, and the run row that waits for the user |
+| `thought_background` | The card of a shown thought |
+| `attention` | The bar, the icon and the option keys of a request, and the row of a tool call that waits for the user |
 | `attention_background` | The band of a request |
 | `avatar` | The agent icon |
-| `gutter` | A gutter icon that has no role of its own |
-| `tool_text` | The words of a run row and of a tool row |
+| `gutter` | A gutter icon that has no role of its own, such as the kind icon of a tool row |
+| `tool_text` | The title and the facts of a tool row, and the words of an Explored row |
 
 #### Scenario: Custom colour reaches the screen
 - **WHEN** a custom theme sets `error = "#ff00ff"` and a tool call fails
@@ -172,7 +172,7 @@ A fixed theme MUST NOT change with the background that `lott` finds.
 
 #### Scenario: Fixed values
 - **WHEN** a test reads the theme `dark` and the theme `light`
-- **THEN** each role that is not `canvas_background`, `thought_background` or `attention_background` has one RGB value in each theme
+- **THEN** each role that is not `canvas_background` has one RGB value in each theme
 - **AND** each pair of the contrast pair table has a ratio of 4.5 or more
 
 #### Scenario: Fixed theme on a light terminal
@@ -559,7 +559,7 @@ Each change of the theme, of the background or of the colour depth SHALL draw th
 
 ### Requirement: New roles in the fixed themes
 In the themes `dark`, `light`, `dark-colorblind` and `light-colorblind`, each role of the new role table SHALL have the value of its row, from the same theme.
-The three background roles SHALL be `default`, because these themes paint no canvas.
+`canvas_background` SHALL be `default`, because these themes paint no canvas.
 
 #### Scenario: New role table
 - **WHEN** `ui.theme` is one of the four fixed themes
@@ -568,8 +568,8 @@ The three background roles SHALL be `default`, because these themes paint no can
 | Role | Value |
 | --- | --- |
 | `canvas_background` | `default` |
-| `thought_background` | `default` |
-| `attention_background` | `default` |
+| `thought_background` | The value of the plane table of `Planes of the fixed themes` |
+| `attention_background` | The value of the plane table of `Planes of the fixed themes` |
 | `attention` | The value of `warning` |
 | `avatar` | The value of `accent` |
 | `gutter` | The value of `text_dim` |
@@ -633,3 +633,34 @@ A fixed theme MUST NOT change after a palette report.
 - **WHEN** `ui.background` is `light`, `ui.theme` is `terminal`, and the terminal sends `CSI ? 997 ; 1 n`
 - **THEN** the background is `light`
 - **AND** the screen does not change
+
+### Requirement: Planes of the fixed themes
+The themes `dark`, `light`, `dark-colorblind` and `light-colorblind` SHALL give the band of a request and the card of a shown thought a plane: the RGB value of the plane table.
+The text on each plane SHALL have a contrast of 4.5 to 1 or more, the level that the contrast pair table uses.
+
+#### Scenario: Plane table
+- **WHEN** `ui.theme` is a theme of this table
+- **THEN** `attention_background` and `thought_background` have the values of its row
+
+| Theme | `attention_background` | `thought_background` |
+| --- | --- | --- |
+| `dark` | `#2a2416` | `#24242c` |
+| `dark-colorblind` | `#2a2416` | `#24242c` |
+| `light` | `#fff6e0` | `#f4f4f8` |
+| `light-colorblind` | `#fff6e0` | `#f4f4f8` |
+
+#### Scenario: Contrast on the planes
+- **WHEN** a test reads each of the four fixed themes
+- **THEN** the pairs `text` on `attention_background`, `attention` on `attention_background`, `text` on `thought_background` and `thought` on `thought_background` each have a ratio of 4.5 or more
+
+#### Scenario: Band of a request in a fixed theme
+- **WHEN** `ui.theme` is `dark`, the colour depth is `truecolor`, and a permission request opens
+- **THEN** the cells of the band have the background `#2a2416`
+
+### Requirement: No plane for code and diffs in the terminal theme
+The theme `terminal` SHALL give `code_background`, `diff_added_background` and `diff_removed_background` the value `default`, for the dark and the light background.
+The reason is that these planes fight the colours of the terminal of the user. A diff then shows by its signs and its text colours.
+
+#### Scenario: Code block in the terminal theme
+- **WHEN** `ui.theme` is `terminal` and the transcript shows a code block and a diff
+- **THEN** the cells of the code block and of the diff lines have the default background

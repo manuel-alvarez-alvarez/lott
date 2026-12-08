@@ -247,12 +247,15 @@ fn select_value(value: &Value, group: Option<&SelectGroup>) -> Option<SelectValu
 }
 
 /// One entry of `availableCommands`. `Ok(None)`: an entry of a type that is
-/// not `command`, which `lott` does not show. `Err(())`: a malformed entry.
+/// not `command` and not `skill`, which `lott` does not show. `Err(())`: a
+/// malformed entry.
 pub(crate) fn command(value: &Value) -> Result<Option<AdvertisedCommand>, ()> {
     let entry = value.as_object().ok_or(())?;
-    if entry.get("type").and_then(Value::as_str).ok_or(())? != "command" {
-        return Ok(None);
-    }
+    let skill = match entry.get("type").and_then(Value::as_str).ok_or(())? {
+        "command" => false,
+        "skill" => true,
+        _ => return Ok(None),
+    };
     let hint = object(entry, "input")
         .filter(|input| input.get("type").and_then(Value::as_str) == Some("text"))
         .and_then(|input| string(input, "hint"));
@@ -260,6 +263,7 @@ pub(crate) fn command(value: &Value) -> Result<Option<AdvertisedCommand>, ()> {
         name: string(entry, "name").ok_or(())?,
         description: string(entry, "description").ok_or(())?,
         hint,
+        skill,
     }))
 }
 

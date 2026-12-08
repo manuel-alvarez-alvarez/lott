@@ -3,7 +3,7 @@
 In the planning of the goal "UI/UX revamp" on 2026-12-08, the user agreed a new look for the tool calls, the transcript items and the chrome.
 The user compared the look with other coding agents, saw mockups, and answered the open points of this change on the same day.
 Today all tool calls between two messages fold into one run row in words. The user wants each tool call in view, with its output, and only the reads, searches and fetches in one row.
-Record [0014](../../../docs/decisions/0014-shape-of-the-tui-with-tool-rows.md) replaces record 0011 and gives the reasons.
+Record [0014](../../../../docs/decisions/0014-shape-of-the-tui-with-tool-rows.md) replaces record 0011 and gives the reasons.
 
 ## What Changes
 

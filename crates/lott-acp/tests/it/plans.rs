@@ -96,7 +96,7 @@ fn a_legacy_plan_and_a_named_plan_are_two_plans_that_a_removal_ends() {
         vec![plan_entry("b", "low", "in_progress")],
     ));
     assert_eq!(lp.session().plans.len(), 2);
-    assert_eq!(lp.rows(), ["Plan 0/1 ▸ b (+1 plan)"]);
+    assert_eq!(lp.rows(), ["Plan 0/1 ▸ ↓ b (+1 plan)"]);
     lp.line(&plan_removed("s1", "p2"));
     assert_eq!(lp.rows(), ["Plan 0/1 ▸ ! a"]);
 }

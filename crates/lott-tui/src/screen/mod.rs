@@ -22,7 +22,7 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use std::time::{Instant, SystemTime};
 
 use crate::footer;
@@ -202,27 +202,6 @@ fn inline_style(pal: &Palette, style: InlineStyle) -> Style {
         out = out.crossed_out();
     }
     out
-}
-
-/// The border characters of `ui.ascii`.
-const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::border::Set {
-    top_left: "+",
-    top_right: "+",
-    bottom_left: "+",
-    bottom_right: "+",
-    vertical_left: "|",
-    vertical_right: "|",
-    horizontal_top: "-",
-    horizontal_bottom: "-",
-};
-
-/// A block with a border. With `ui.ascii`, the border has ASCII characters.
-pub(crate) fn bordered(state: &State) -> Block<'static> {
-    if state.settings().ui.ascii {
-        Block::bordered().border_set(ASCII_BORDER)
-    } else {
-        Block::bordered()
-    }
 }
 
 /// Without colour, the selected row starts with `>`. The other rows start

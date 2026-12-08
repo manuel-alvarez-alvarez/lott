@@ -407,3 +407,133 @@ mod operations {
         assert!(screen.contains("port"), "{screen}");
     }
 }
+
+// ---- The second row of the session list ----
+
+use std::time::{Duration, SystemTime};
+
+use lott_core::catalog::SelectedAgent;
+use lott_core::{Abilities, SessionEntry, SessionIndex, StoredSession};
+use ratatui::style::Modifier;
+
+fn stored(id: &str, title: &str) -> StoredSession {
+    StoredSession {
+        id: id.into(),
+        cwd: PathBuf::from("/work"),
+        title: Some(title.to_owned()),
+        updated_at: Some(SystemTime::now() - Duration::from_secs(120)),
+    }
+}
+
+/// A state with the session list open and the stored sessions `sessions`. The
+/// local index has `entries`, as `(id, first prompt, messages)`.
+fn listed(sessions: Vec<StoredSession>, entries: &[(&str, &str, usize)]) -> State {
+    let mut settings = lott_core::Settings::default();
+    settings.ui.theme = Some("dark".into());
+    settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    let mut state = State::new(settings, Vec::new());
+    state.update(Event::Agent(AgentEvent::Connected {
+        name: "Fake Agent".into(),
+    }));
+    state.set_selected_agent(SelectedAgent::Named {
+        name: "fake".into(),
+    });
+    let agent = state.agent_identity().expect("an agent identity");
+    state.load_session_index(SessionIndex::new(
+        entries
+            .iter()
+            .map(|(id, prompt, messages)| SessionEntry {
+                agent: agent.clone(),
+                id: (*id).into(),
+                cwd: PathBuf::from("/work"),
+                title: None,
+                updated_at: SystemTime::now(),
+                first_prompt: Some((*prompt).to_owned()),
+                messages: Some(*messages),
+            })
+            .collect(),
+    ));
+    state.update(Event::Agent(AgentEvent::Abilities {
+        abilities: Abilities {
+            list_sessions: true,
+            ..Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    }));
+    state.update(Event::Run(
+        lott_core::action::action("session.list").unwrap(),
+    ));
+    state.update(Event::Agent(AgentEvent::SessionList {
+        sessions,
+        next_cursor: None,
+    }));
+    state
+}
+
+fn rows_at(state: &State, columns: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
+    let mut terminal = Terminal::new(TestBackend::new(columns, 14)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer().clone();
+    let rows = (0..buffer.area.height)
+        .map(|y| {
+            (0..columns)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    (rows, buffer)
+}
+
+// Scenario: sessions > Second row of the session list > Session that lott opened before
+#[test]
+fn session_that_lott_opened_before() {
+    let state = listed(
+        vec![stored("s1", "Parser")],
+        &[("s1", "fix the parser", 14)],
+    );
+
+    let (rows, buffer) = rows_at(&state, 60);
+
+    let at = rows
+        .iter()
+        .position(|row| row.contains("Parser"))
+        .expect("the row of s1");
+    let second: String = rows[at + 1].chars().skip(4).collect();
+    assert_eq!(second.trim_end(), "fix the parser · 14 messages");
+    let cell = &buffer[(4, u16::try_from(at + 1).unwrap())];
+    assert_ne!(cell.fg, buffer[(4, u16::try_from(at).unwrap())].fg, "dim");
+    assert!(!cell.modifier.contains(Modifier::BOLD));
+}
+
+// Scenario: sessions > Second row of the session list > Session that lott did not open
+#[test]
+fn session_that_lott_did_not_open() {
+    let state = listed(vec![stored("s9", "Nine"), stored("s8", "Eight")], &[]);
+
+    let (rows, _) = rows_at(&state, 60);
+
+    let place = |name: &str| rows.iter().position(|row| row.contains(name)).unwrap();
+    assert_eq!(place("Eight").abs_diff(place("Nine")), 1, "{rows:#?}");
+}
+
+// Scenario: sessions > Second row of the session list > Long first prompt
+#[test]
+fn long_first_prompt() {
+    let prompt = "x".repeat(100);
+    let state = listed(vec![stored("s1", "Parser")], &[("s1", &prompt, 3)]);
+
+    let (rows, _) = rows_at(&state, 40);
+
+    let at = rows
+        .iter()
+        .position(|row| row.contains("Parser"))
+        .expect("the row of s1");
+    let second = rows[at + 1].trim_end();
+    assert!(second.ends_with('…'), "{second:?}");
+    assert!(
+        rows[at + 2].trim().is_empty() || !rows[at + 2].contains('x'),
+        "the second row does not wrap: {rows:#?}"
+    );
+}

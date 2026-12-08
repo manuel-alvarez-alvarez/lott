@@ -61,7 +61,8 @@ fn elapsed_columns(buffer: &Buffer, y: u16) -> std::ops::Range<u16> {
     let text: Vec<&str> = (0..buffer.area.width)
         .map(|x| buffer[(x, y)].symbol())
         .collect();
-    let start = text.iter().position(|s| *s == "W").expect("Working") + "Working ".len();
+    let start =
+        text.iter().position(|s| *s == "W").expect("Working") + "Working · ".chars().count();
     let end = start
         + text[start..]
             .iter()
@@ -1146,7 +1147,7 @@ fn the_login_confirmation_covers_the_smallest_screen() {
     press(&mut state, "enter");
     let rows = screen_rows(&state, 40, 10);
     // The band takes the rows above the footer, and the footer shows the hints.
-    assert!(rows[9].starts_with("Enter run"), "{rows:#?}");
+    assert!(rows[9].starts_with(" Enter run"), "{rows:#?}");
     assert!(
         rows.iter()
             .any(|row| row.starts_with('▌') && row.contains("Run this command to log in?")),
@@ -1384,4 +1385,26 @@ fn an_image_label_has_the_ascii_icon_and_keeps_its_separators() {
             .any(|row| row.trim() == "~  i Image · image/png · 2.0 KiB"),
         "{rows:#?}"
     );
+}
+
+// Scenario: plans > Entry priority > Low priority in ASCII
+#[test]
+fn low_priority_in_ascii() {
+    let mut state = conversation(|s| s.ui.ascii = true);
+    state.update(session_update(SessionUpdate::Plan {
+        id: "default".into(),
+        plan: Plan::Items(vec![PlanEntry {
+            content: "a".to_owned(),
+            priority: Priority::Low,
+            status: EntryStatus::Pending,
+        }]),
+    }));
+    state.update(Event::Run(
+        lott_core::action::action("plan.toggle").unwrap(),
+    ));
+
+    let terminal = screen_size(&state, 60, 20);
+    let rows = lines(terminal.backend().buffer());
+
+    assert!(has_row(&rows, "[ ] v a"), "{rows:#?}");
 }

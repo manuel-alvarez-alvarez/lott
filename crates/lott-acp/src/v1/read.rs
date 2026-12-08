@@ -4,6 +4,7 @@
 //! malformed value, and never fails on an unknown part. A list reader drops
 //! each malformed item and sets the `flawed` mark.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -91,6 +92,43 @@ fn strings(value: &Value) -> Vec<String> {
         .as_array()
         .map(|items| items.iter().filter_map(text).collect())
         .unwrap_or_default()
+}
+
+/// Whether a content block has an `annotations.audience` list that leaves out
+/// the user. An empty list leaves out the user. A block with no list shows.
+fn hidden_block(block: &Value) -> bool {
+    block
+        .get("annotations")
+        .and_then(|annotations| annotations.get("audience"))
+        .and_then(Value::as_array)
+        .is_some_and(|audience| !audience.iter().any(|who| who.as_str() == Some("user")))
+}
+
+/// Whether an item is a block that is hidden from the user, or a tool content
+/// item that holds one.
+fn hidden_item(item: &Value) -> bool {
+    hidden_block(item)
+        || (item.get("type").and_then(Value::as_str) == Some("content")
+            && item.get("content").is_some_and(hidden_block))
+}
+
+/// The update with no content that is hidden from the user. `None`: the update
+/// is one hidden block, so it has no effect.
+pub(crate) fn visible(update: &Object) -> Option<Cow<'_, Object>> {
+    if update.get("content").is_some_and(hidden_item) {
+        return None;
+    }
+    let mut kept = Cow::Borrowed(update);
+    for key in ["content", "summary"] {
+        if let Some(Value::Array(items)) = update.get(key)
+            && items.iter().any(hidden_item)
+        {
+            let shown = items.iter().filter(|item| !hidden_item(item)).cloned();
+            kept.to_mut()
+                .insert(key.to_owned(), Value::Array(shown.collect()));
+        }
+    }
+    Some(kept)
 }
 
 /// One content block. A block of an unknown type keeps its type name.
@@ -335,6 +373,7 @@ pub(crate) fn command(value: &Value) -> Option<AdvertisedCommand> {
         name: string(command, "name")?,
         description: string(command, "description")?,
         hint: object(command, "input").and_then(|input| string(input, "hint")),
+        skill: false,
     })
 }
 

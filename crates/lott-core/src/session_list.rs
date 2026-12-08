@@ -14,6 +14,7 @@ use crate::safety::{
     DisplayOptions, TextPlace, clean_path, clean_single_line_with, display_width,
     truncate_start_ellipsis, truncate_to_width_ellipsis,
 };
+use crate::session_index::SessionIndex;
 
 /// Maximum column width for a title derived from the first user message.
 const FIRST_MESSAGE_TITLE_WIDTH: usize = 60;
@@ -55,6 +56,8 @@ pub enum SessionListRow {
         title: String,
         directory: Option<String>,
         time: Option<String>,
+        /// The text of the second row: the first prompt and the message count.
+        detail: Option<String>,
     },
     Stored {
         id: SessionId,
@@ -62,6 +65,8 @@ pub enum SessionListRow {
         title: String,
         directory: Option<String>,
         time: Option<String>,
+        /// The text of the second row: the first prompt and the message count.
+        detail: Option<String>,
     },
     Loading,
     Error(String),
@@ -70,6 +75,17 @@ pub enum SessionListRow {
 }
 
 impl SessionListRow {
+    /// The text of the second row of a session: the first prompt, ` · ` and
+    /// the message count. `None`: the session has one row.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            SessionListRow::Live { detail, .. } | SessionListRow::Stored { detail, .. } => {
+                detail.as_deref()
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this row represents an actual session (live or stored).
     pub fn is_session(&self) -> bool {
         matches!(
@@ -239,10 +255,33 @@ fn matches_filter(needle: &str, title: &str, cwd: Option<&Path>, home: Option<&P
     false
 }
 
+/// The text of the second row of the session `id` of `agent`, from the local
+/// index: `<first prompt> · <N> messages`. `None`: the entry has no first prompt.
+fn detail_of(
+    index: &SessionIndex,
+    agent: Option<&str>,
+    id: &SessionId,
+    options: DisplayOptions,
+) -> Option<String> {
+    let entry = index.entry(agent?, id)?;
+    let prompt = clean_single_line_with(entry.first_prompt.as_deref()?, TextPlace::Plain, options);
+    if prompt.is_empty() {
+        return None;
+    }
+    let dot = if options.ascii { " - " } else { " · " };
+    Some(match entry.messages {
+        Some(1) => format!("{prompt}{dot}1 message"),
+        Some(count) => format!("{prompt}{dot}{count} messages"),
+        None => prompt,
+    })
+}
+
 /// Build the session list view for the current state and clock `now`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_view(
     list: &SessionListState,
+    index: &SessionIndex,
+    agent: Option<&str>,
     sessions: &Sessions,
     home: Option<&Path>,
     can_list: bool,
@@ -283,6 +322,7 @@ pub(crate) fn build_view(
             title,
             directory,
             time,
+            detail: detail_of(index, agent, &session.id, options),
         });
     }
 
@@ -311,6 +351,7 @@ pub(crate) fn build_view(
             title,
             directory,
             time,
+            detail: detail_of(index, agent, &entry.id, options),
         });
     }
 

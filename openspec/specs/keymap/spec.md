@@ -330,6 +330,7 @@ The `viewer` context SHALL have the default keys of the viewer key table.
 | `view.open_editor` | `v` | Open the transcript in the external editor. |
 | `view.cancel_item` | `x` | Stop the tool call, the terminal or the subagent of the item. |
 | `view.open_subagent` | `o` | Open the child session of the item. |
+| `view.open_media` | `shift+o` | Open the image or the audio of the item with the system viewer. |
 | `view.next_section` | `tab` | Go to the next section of the protocol log. |
 | `view.close` | `q`, `esc` | Close the viewer. |
 

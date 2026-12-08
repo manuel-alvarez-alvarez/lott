@@ -133,6 +133,11 @@ fn status(state: &State, columns: u16, rows: u16) -> String {
     screen(state, columns, rows)[usize::from(rows) - 4].clone()
 }
 
+/// The title rule of the viewer: the first row of the screen.
+fn title(state: &State, columns: u16, rows: u16) -> String {
+    screen(state, columns, rows)[0].clone()
+}
+
 fn many_agent_messages(state: &mut State, count: usize) {
     for n in 1..=count {
         agent(state, &format!("m{n}"), &format!("item {n}"));
@@ -148,13 +153,10 @@ fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
 
     let rows = screen(&state, 40, 12);
     assert_eq!(rows[7], "▌◇  item 57");
+    assert!(rows[0].starts_with("── Transcript "), "{}", rows[0]);
+    assert!(rows[0].ends_with(" item 57 of 57 ──"), "{}", rows[0]);
     assert!(
-        rows[8].ends_with("Transcript · item 57 of 57"),
-        "{}",
-        rows[8]
-    );
-    assert!(
-        rows[..7].iter().all(|row| !row.starts_with('▌')),
+        rows[1..7].iter().all(|row| !row.starts_with('▌')),
         "only the rows of the cursor item have the mark"
     );
 }
@@ -166,7 +168,7 @@ fn the_viewer_of_an_empty_timeline_shows_no_items() {
     press(&mut state, "f3");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[0], "No items");
+    assert_eq!(rows[1], "No items");
 }
 
 // Scenario: transcript > Transcript viewer > Close the viewer
@@ -194,15 +196,15 @@ fn new_items_do_not_move_the_cursor_or_the_rows_of_the_viewer() {
         press(&mut state, "j");
     }
     let before = screen(&state, 40, 12);
-    assert!(status(&state, 40, 12).ends_with("Transcript · item 12 of 57"));
+    assert!(title(&state, 40, 12).ends_with(" item 12 of 57 ──"));
 
     for n in 58..=60 {
         agent(&mut state, &format!("m{n}"), &format!("item {n}"));
     }
 
     let after = screen(&state, 40, 12);
-    assert_eq!(after[..7], before[..7]);
-    assert!(status(&state, 40, 12).ends_with("Transcript · item 12 of 60"));
+    assert_eq!(after[1..7], before[1..7]);
+    assert!(title(&state, 40, 12).ends_with(" item 12 of 60 ──"));
 }
 
 // Scenario: transcript > Movement in the viewer > Up at the first item
@@ -214,7 +216,7 @@ fn k_at_the_first_item_keeps_the_cursor() {
     press(&mut state, "g");
     press(&mut state, "k");
 
-    assert!(status(&state, 40, 12).ends_with("Transcript · item 1 of 5"));
+    assert!(title(&state, 40, 12).ends_with(" item 1 of 5 ──"));
 }
 
 // Scenario: transcript > Movement in the viewer > Half a page down
@@ -226,14 +228,14 @@ fn ctrl_d_scrolls_half_the_viewer_height_and_the_cursor_has_a_row_in_view() {
     press(&mut state, "f3");
     press(&mut state, "g");
     let before = screen(&state, 40, 25);
-    assert_eq!(before[0], "▌◇  item 1");
+    assert_eq!(before[1], "▌◇  item 1");
 
     press(&mut state, "ctrl+d");
 
     let after = screen(&state, 40, 25);
     // The item rows are every second row: item n is at row 2 * (n - 1).
-    assert_eq!(after[0], "▌◇  item 6");
-    let cursor_rows: Vec<&String> = after[..20].iter().filter(|r| r.starts_with('▌')).collect();
+    assert_eq!(after[1], "▌◇  item 6");
+    let cursor_rows: Vec<&String> = after[1..20].iter().filter(|r| r.starts_with('▌')).collect();
     assert_eq!(cursor_rows.len(), 1, "the cursor item has a row in view");
 }
 
@@ -255,7 +257,7 @@ fn the_next_tool_key_moves_to_the_tool_call_below() {
     press(&mut state, "g");
     press(&mut state, "]");
 
-    assert!(status(&state, 40, 20).ends_with("Transcript · item 4 of 4"));
+    assert!(title(&state, 40, 20).ends_with(" item 4 of 4 ──"));
     let rows = screen(&state, 40, 20);
     assert!(rows.iter().any(|row| row.starts_with("▌▷  Run check")));
 }
@@ -270,7 +272,7 @@ fn the_previous_prompt_key_at_the_first_user_message_keeps_the_cursor() {
     press(&mut state, "g");
     press(&mut state, "{");
 
-    assert!(status(&state, 40, 20).ends_with("Transcript · item 1 of 2"));
+    assert!(title(&state, 40, 20).ends_with(" item 1 of 2 ──"));
 }
 
 // Scenario: transcript > Open and fold in the viewer > Open one thought
@@ -384,7 +386,7 @@ fn slash_opens_the_input_and_enter_runs_the_search() {
     typed(&mut state, "port");
     press(&mut state, "enter");
 
-    assert!(status(&state, 40, 12).ends_with("Transcript · item 1 of 1 · /port 1/1"));
+    assert!(status(&state, 40, 12).ends_with("/port 1/1"));
 }
 
 // Scenario: transcript > Search input > Leave the input
@@ -428,7 +430,7 @@ fn a_search_with_an_upper_case_letter_counts_the_case() {
     agent(&mut state, "a1", "Port and port");
     searched(&mut state, "Port");
 
-    assert!(status(&state, 60, 12).ends_with("Transcript · item 1 of 1 · /Port 1/1"));
+    assert!(status(&state, 60, 12).ends_with("/Port 1/1"));
 }
 
 // Scenario: transcript > Search matches > Match in folded detail
@@ -529,7 +531,7 @@ fn a_search_with_no_match_says_so_and_keeps_the_cursor() {
     typed(&mut state, "zzzz");
     press(&mut state, "enter");
 
-    assert!(status(&state, 60, 12).ends_with("Transcript · item 1 of 2 · /zzzz No match"));
+    assert!(status(&state, 60, 12).ends_with("/zzzz No match"));
     assert_eq!(screen(&state, 60, 12)[..6], before[..6]);
 }
 
@@ -610,8 +612,8 @@ fn c_with_two_code_blocks_opens_a_list_of_labels_and_first_lines() {
     press(&mut state, "c");
 
     let rows = screen(&state, 40, 14);
-    assert!(rows.contains(&format!("│{:<38}│", "rust  fn main() {")));
-    assert!(rows.contains(&format!("│{:<38}│", "sh  cargo run")));
+    assert!(rows.iter().any(|row| row.ends_with("rust  fn main() {")));
+    assert!(rows.iter().any(|row| row.ends_with("sh  cargo run")));
     press(&mut state, "down");
     press(&mut state, "enter");
     assert_eq!(state.take_copy().expect("a copy").text, "cargo run");
@@ -626,7 +628,7 @@ fn c_on_a_note_shows_no_code_block_here() {
         text: "a plain note".into(),
     })));
     press(&mut state, "f3");
-    assert!(screen(&state, 40, 12)[0].starts_with("▌·  a plain note"));
+    assert!(screen(&state, 40, 12)[1].starts_with("▌·  a plain note"));
     press(&mut state, "c");
 
     assert_eq!(state.footer_message(), Some("No code block here"));
@@ -653,6 +655,7 @@ fn open_an_explored_row() {
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
+        "── Transcript ─────────── item 1 of 1 ──"
         "▌⌕  Explored 2 files                  ✓ "
         "                                        "
         "                                        "
@@ -660,8 +663,7 @@ fn open_an_explored_row() {
         "                                        "
         "                                        "
         "                                        "
-        "                                        "
-        "Enter open     Transcript · item 1 of 1 "
+        " Enter open  [ ] tool  a all  Esc close "
         "────────────────────────────────────────"
         " »                                    ⏎ "
         "                                        "
@@ -670,6 +672,7 @@ fn open_an_explored_row() {
     press(&mut state, "enter");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
+        "── Transcript ─────────── item 1 of 3 ──"
         "▌▾  Explored 2 files                  ✓ "
         "▌   ≡ Read a                          ✓ "
         "▌   ≡ Read b                          ✓ "
@@ -677,8 +680,7 @@ fn open_an_explored_row() {
         "                                        "
         "                                        "
         "                                        "
-        "                                        "
-        "Enter fold     Transcript · item 1 of 3 "
+        " Enter fold  [ ] tool  a all  Esc close "
         "────────────────────────────────────────"
         " »                                    ⏎ "
         "                                        "
@@ -700,19 +702,19 @@ fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
     searched(&mut state, "port race");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[0], "▌◇  alpha beta gamma delta epsilon port");
-    assert_eq!(rows[1], "▌   race gamma");
+    assert_eq!(rows[1], "▌◇  alpha beta gamma delta epsilon port");
+    assert_eq!(rows[2], "▌   race gamma");
     let terminal = draw(&state, 40, 12);
     let buffer = terminal.backend().buffer();
     let current = Color::Rgb(120, 80, 0);
     // The text of a row starts in column 4, after the gutter.
     for x in 35..=38 {
-        assert_eq!(buffer[(x, 0)].bg, current, "port, column {x}");
+        assert_eq!(buffer[(x, 1)].bg, current, "port, column {x}");
     }
     for x in 4..=7 {
-        assert_eq!(buffer[(x, 1)].bg, current, "race, column {x}");
+        assert_eq!(buffer[(x, 2)].bg, current, "race, column {x}");
     }
-    assert_ne!(buffer[(9, 1)].bg, current, "gamma has no highlight");
+    assert_ne!(buffer[(9, 2)].bg, current, "gamma has no highlight");
 }
 
 // Scenario: transcript > Copy a code block > One code block
@@ -754,7 +756,7 @@ fn the_selected_explored_row_marks_each_of_its_rows_with_the_bar_in_the_role_acc
     press(&mut state, "enter");
     let terminal = draw(&state, 60, 12);
     let buffer = terminal.backend().buffer();
-    for y in 0..3 {
+    for y in 1..4 {
         assert_eq!(buffer[(0, y)].symbol(), "▌", "row {y}");
         assert_eq!(
             buffer[(0, y)].fg,
@@ -766,9 +768,9 @@ fn the_selected_explored_row_marks_each_of_its_rows_with_the_bar_in_the_role_acc
     press(&mut state, "down");
     let terminal = draw(&state, 60, 12);
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(0, 0)].symbol(), " ");
-    assert_eq!(buffer[(0, 1)].symbol(), "▌");
-    assert_eq!(buffer[(0, 2)].symbol(), " ");
+    assert_eq!(buffer[(0, 1)].symbol(), " ");
+    assert_eq!(buffer[(0, 2)].symbol(), "▌");
+    assert_eq!(buffer[(0, 3)].symbol(), " ");
 }
 
 fn run_in_viewer() -> State {
@@ -786,7 +788,7 @@ fn run_in_viewer() -> State {
 fn the_status_row_of_the_viewer_offers_open_on_a_folded_tool_row() {
     let state = run_in_viewer();
     let row = status(&state, 80, 20);
-    assert!(row.starts_with("Enter open"), "{row}");
+    assert!(row.starts_with(" Enter open"), "{row}");
 }
 
 // Scenario: transcript > Hints of the viewer > Hints of the viewer
@@ -796,7 +798,7 @@ fn the_status_row_of_the_viewer_shows_its_hints_on_an_opened_tool_row() {
     press(&mut state, "enter");
     let row = status(&state, 80, 20);
     assert!(
-        row.starts_with("Enter fold  [ ] tool  a all  Esc close"),
+        row.starts_with(" Enter fold  [ ] tool  a all  Esc close"),
         "{row}"
     );
 }
@@ -810,7 +812,7 @@ fn an_open_thought_that_cannot_fold_has_no_toggle_hint() {
     thought(&mut state, "k1", "first one\nsecond one");
     press(&mut state, "f3");
     let row = status(&state, 80, 20);
-    assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
+    assert!(row.starts_with(" [ ] tool  a all  Esc close"), "{row}");
 }
 
 /// A run of four tool calls with two bodies, at the times of the sketch of the
@@ -915,7 +917,7 @@ fn the_child_rows_of_an_opened_explored_row_touch() {
     press(&mut state, "f3");
     let rows = screen(&state, 52, 12);
     assert_eq!(
-        rows[..4],
+        rows[1..5],
         [
             " ▾  Explored 3 files                              ✓",
             "    ≡ Read a                                      ✓",
@@ -947,7 +949,7 @@ fn child_row_at_the_smallest_screen() {
         );
     }
     press(&mut state, "f3");
-    let row: Vec<char> = screen(&state, 40, 10)[1].chars().collect();
+    let row: Vec<char> = screen(&state, 40, 10)[2].chars().collect();
     assert_eq!(row[4], '≡');
     assert_eq!(row[6..21].iter().collect::<String>(), "Read src/lib.rs");
     assert_eq!(row[33..39].iter().collect::<String>(), "✓ 1.2s");
@@ -1001,14 +1003,14 @@ fn explored_row_opened_with_enter() {
     press(&mut state, "f3");
     press(&mut state, "enter");
     let rows = screen(&state, 60, 12);
-    assert_eq!(rows[0].chars().nth(1), Some('▾'));
+    assert_eq!(rows[1].chars().nth(1), Some('▾'));
     let from_column_4 = |row: &str| row.chars().skip(4).collect::<String>();
     assert!(
-        from_column_4(&rows[1]).starts_with("≡ Read src/parser.rs"),
+        from_column_4(&rows[2]).starts_with("≡ Read src/parser.rs"),
         "{rows:?}"
     );
     assert!(
-        from_column_4(&rows[2]).starts_with("⌕ Search for parse"),
+        from_column_4(&rows[3]).starts_with("⌕ Search for parse"),
         "{rows:?}"
     );
 }
@@ -1044,7 +1046,7 @@ fn count_of_the_items() {
     press(&mut state, "f3");
     press(&mut state, "up");
     assert!(
-        status(&state, 60, 20).ends_with("Transcript · item 4 of 5"),
+        title(&state, 60, 20).ends_with(" item 4 of 5 ──"),
         "{}",
         status(&state, 60, 20)
     );
@@ -1082,7 +1084,7 @@ fn a_shown_think_call_has_no_toggle_hint() {
     think_call(&mut state);
     press(&mut state, "f3");
     let row = status(&state, 80, 20);
-    assert!(row.starts_with("[ ] tool  a all  Esc close"), "{row}");
+    assert!(row.starts_with(" [ ] tool  a all  Esc close"), "{row}");
 }
 
 // ---- The media of an item ----
@@ -1269,4 +1271,66 @@ fn a_long_row_of_the_media_sheet_keeps_the_last_column_empty() {
     assert_eq!(buffer[(1, y)].symbol(), "▣");
     assert_eq!(buffer[(78, y)].symbol(), "…");
     assert_eq!(buffer[(79, y)].symbol(), " ");
+}
+
+// Scenario: transcript > Transcript viewer > Gutter of the viewer
+#[test]
+fn gutter_of_the_viewer() {
+    let mut state = sized(80, 12);
+    agent(&mut state, "a1", "hello there");
+    press(&mut state, "f3");
+
+    let rows = screen(&state, 80, 12);
+    let row: Vec<char> = rows
+        .iter()
+        .find(|row| row.contains("hello there"))
+        .expect("the row of the message")
+        .chars()
+        .collect();
+    assert_eq!(row[1], '◇', "the agent icon is in column 1");
+    assert_eq!(row[2..4], [' ', ' '], "the gutter is empty");
+    assert_eq!(row[4..15].iter().collect::<String>(), "hello there");
+}
+
+// Scenario: transcript > Copy a code block > Sheet of the code blocks
+#[test]
+fn sheet_of_the_code_blocks() {
+    let mut state = sized(80, 14);
+    agent(
+        &mut state,
+        "a1",
+        "```rust\nfn main() {\n}\n```\n```sh\ncargo run\n```",
+    );
+    press(&mut state, "f3");
+    press(&mut state, "c");
+
+    let rows = screen(&state, 80, 14);
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("── Code blocks "))
+        .expect("the title rule of the sheet");
+    assert!(rows[at].ends_with(" 2 ──"), "{}", rows[at]);
+    assert!(
+        rows[at + 1].starts_with("▌   rust  fn main() {"),
+        "{rows:#?}"
+    );
+    assert!(rows[at + 2].starts_with("    sh  cargo run"), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains('│') && !row.contains('┌')),
+        "the list has no box border: {rows:#?}"
+    );
+}
+
+// Scenario: transcript > Hints of the viewer > Status row with no count
+#[test]
+fn status_row_with_no_count() {
+    let mut state = sized(60, 12);
+    many_agent_messages(&mut state, 57);
+    press(&mut state, "f3");
+
+    assert!(title(&state, 60, 12).ends_with(" item 57 of 57 ──"));
+    let row = status(&state, 60, 12);
+    assert!(row.starts_with(" [ ] tool"), "{row}");
+    assert!(!row.contains("item 57 of 57"), "{row}");
 }

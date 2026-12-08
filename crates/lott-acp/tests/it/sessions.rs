@@ -544,6 +544,8 @@ mod operations {
             cwd: cwd.into(),
             title: Some(format!("Title {id}")),
             updated_at: SystemTime::now() - Duration::from_secs(age),
+            first_prompt: None,
+            messages: None,
         }
     }
 

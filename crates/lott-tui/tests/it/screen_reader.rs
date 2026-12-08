@@ -1290,6 +1290,8 @@ fn the_session_menu_uses_the_ascii_separator() {
             cwd: PathBuf::from("/work"),
             title: Some("Old work".into()),
             updated_at: SystemTime::now() - Duration::from_secs(3600),
+            first_prompt: None,
+            messages: None,
         },
     ]));
 

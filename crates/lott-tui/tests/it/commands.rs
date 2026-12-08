@@ -39,6 +39,7 @@ fn state() -> State {
             name: "web".into(),
             description: "Search the web".into(),
             hint: Some("query to search for".into()),
+            skill: false,
         }]),
     })));
     state

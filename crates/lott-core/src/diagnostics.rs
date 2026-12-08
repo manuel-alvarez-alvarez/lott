@@ -8,6 +8,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::model::SessionId;
 use crate::safety::{
     DisplayOptions, MAX_DISPLAY_LINE_CHARS, TextPlace, clean_for_copy, clean_multiline_with,
     clean_single_line_with, truncate_to_width,
@@ -236,6 +237,8 @@ pub struct LogEntry {
     /// Bytes omitted past the kept prefix (`0` when the entry was not cut).
     pub omitted_bytes: usize,
     pub ignored: Option<IgnoreReason>,
+    /// The session that an ignored message names in its `sessionId`.
+    pub session: Option<SessionId>,
 }
 
 impl LogEntry {
@@ -253,6 +256,13 @@ impl LogEntry {
         text: String,
         ignored: Option<IgnoreReason>,
     ) -> Self {
+        // The session is read before the text is cut.
+        let session = ignored
+            .and_then(|_| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|message| {
+                let id = message.get("params")?.get("sessionId")?.as_str()?;
+                Some(SessionId::from(id))
+            });
         let (kept, omitted_bytes) = if text.len() > MAX_ENTRY_BYTES {
             let cut = floor_char_boundary(&text, MAX_ENTRY_BYTES);
             let kept = text[..cut].to_owned();
@@ -274,6 +284,7 @@ impl LogEntry {
             text: kept,
             omitted_bytes,
             ignored,
+            session,
         }
     }
 

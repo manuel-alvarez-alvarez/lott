@@ -1117,6 +1117,7 @@ fn long_row_with_directory_cuts_directory_from_start_before_cutting_title() {
         title: "Port race".into(),
         directory: Some("/very/long/workspace/path/to/nested/project".into()),
         time: Some("2m".into()),
+        detail: None,
     };
     let formatted =
         lott_core::session_list::format_row(&row, 40, lott_core::safety::DisplayOptions::unicode());

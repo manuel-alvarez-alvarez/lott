@@ -167,3 +167,98 @@ fn ascii_wins_over_the_icon_setting() {
         );
     }
 }
+
+// ---- Icons of the rows ----
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use lott_core::AgentEvent;
+use lott_core::Event;
+use lott_core::model::{
+    ChildState, Field, ReportedState, SessionEvent, SessionUpdate, SubagentUpdate, ToolCallId,
+    ToolCallUpdate, ToolKind, ToolStatus,
+};
+
+fn state_in(form: &str) -> State {
+    let mut settings = Settings::default();
+    match form {
+        "nerd" => settings.ui.icons = Icons::Nerd,
+        "unicode" => settings.ui.icons = Icons::Unicode,
+        _ => settings.ui.ascii = true,
+    }
+    let mut state = State::new(settings, Vec::new());
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Opened {
+        id: "s1".into(),
+        cwd: PathBuf::from("/work"),
+        additional_directories: Vec::new(),
+    })));
+    state
+}
+
+fn update(update: SessionUpdate) -> Event {
+    Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: Some(SystemTime::UNIX_EPOCH),
+        update,
+    }))
+}
+
+fn call(id: &str, title: &str, kind: ToolKind) -> SessionUpdate {
+    SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(title.into()),
+        kind: Field::Value(kind),
+        status: Field::Value(ToolStatus::Completed),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+/// The icon in the gutter of the first row that has `text`, or that starts
+/// the item that has it.
+fn gutter_of(state: &State, text: &str) -> String {
+    state
+        .transcript_frame(80, 200)
+        .rows
+        .into_iter()
+        .find(|row| row.plain_text().contains(text))
+        .and_then(|row| row.gutter.map(|gutter| gutter.text))
+        .unwrap_or_else(|| panic!("no row with {text:?}"))
+}
+
+// Scenario: icons > Icon set > Icons of the new rows
+#[test]
+fn icons_of_the_new_rows() {
+    for (form, explored, switch, subagent) in [
+        ("nerd", "\u{F0349}", "\u{F1396}", "\u{F14DD}"),
+        ("unicode", "⌕", "◐", "◈"),
+        ("ascii", "s", "%", "&"),
+    ] {
+        let mut state = state_in(form);
+        state.update(update(call("t1", "Read a.rs", ToolKind::Read)));
+        state.update(update(call("t2", "Switch to plan", ToolKind::SwitchMode)));
+        state.update(update(SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value("Scout".into()),
+            state: Field::Value(ChildState {
+                state: ReportedState::Running,
+                stop_reason: None,
+            }),
+            ..SubagentUpdate::default()
+        }))));
+
+        assert_eq!(gutter_of(&state, "Explored"), explored, "{form}");
+        assert_eq!(gutter_of(&state, "Switch to plan"), switch, "{form}");
+        assert_eq!(gutter_of(&state, "Scout"), subagent, "{form}");
+    }
+}
+
+// Scenario: icons > Icon set > No icon of a run
+#[test]
+fn no_icon_of_a_run() {
+    for icon in Icon::ALL {
+        let name = format!("{icon:?}").to_lowercase();
+        assert!(!name.contains("run"), "{icon:?}");
+    }
+    assert_eq!(Icon::ALL.len(), ICON_TABLE.len());
+}

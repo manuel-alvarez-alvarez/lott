@@ -126,10 +126,16 @@ fn entry_style(status: &EntryStatus) -> SpanStyle {
 fn content_spans(entry: &PlanEntry, options: RenderOptions) -> Vec<TranscriptSpan> {
     let style = entry_style(&entry.status);
     let mut spans = Vec::new();
-    if entry.priority == Priority::High {
+    let priority_mark = match entry.priority {
+        Priority::High => Some("!"),
+        Priority::Low if options.ascii => Some("v"),
+        Priority::Low => Some("↓"),
+        _ => None,
+    };
+    if let Some(priority_mark) = priority_mark {
         let mut mark_style = style;
         mark_style.strike = false;
-        spans.push(TranscriptSpan::new("! ", mark_style));
+        spans.push(TranscriptSpan::new(format!("{priority_mark} "), mark_style));
     }
     spans.extend(parse_inline(&entry.content, style, display(options)));
     spans

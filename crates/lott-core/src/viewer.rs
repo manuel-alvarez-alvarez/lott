@@ -86,9 +86,10 @@ impl State {
         total.saturating_sub(footer + composer_box)
     }
 
-    /// The rows of the viewer for items: its height less the status row.
+    /// The rows of the viewer for items: its height less the title rule and
+    /// the status row.
     pub(crate) fn viewer_rows(&self) -> usize {
-        usize::from(self.overlay_height()).saturating_sub(1).max(1)
+        usize::from(self.overlay_height()).saturating_sub(2).max(1)
     }
 
     fn child_info(&self) -> impl Fn(&SessionId) -> Option<(Option<String>, Option<String>)> + '_ {
@@ -232,7 +233,7 @@ impl State {
         let Some(session) = self.on_screen() else {
             return Some(ViewerFrame {
                 empty: true,
-                status: "Transcript · item 0 of 0".to_owned(),
+                fact: "item 0 of 0".to_owned(),
                 ..ViewerFrame::default()
             });
         };

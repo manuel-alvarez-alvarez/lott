@@ -1,6 +1,6 @@
 //! The shared primitives of the visual identity: the gutter row, the fact at
 //! the right edge, the selected row, the list columns, the title rule of a
-//! sheet, the band, the note mark, the canvas, the fade and the one spinner
+//! sheet, the band, the note mark, the canvas and the one spinner
 //! clock. Each test draws a primitive on a buffer in memory.
 
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 
 use crate::rgb_theme;
@@ -454,48 +454,6 @@ fn a_note_has_the_mark_of_its_kind_in_column_1_and_its_text_from_column_4() {
         let drawn = buffer(&note_lines(&state, kind, "Port 8080 is busy", 60), 60);
         assert_eq!(cells(&drawn, 0)[1], mark, "{kind:?}");
     }
-}
-
-// Scenario: app-shell > Fade in > Fade of an agent message
-#[test]
-fn a_fade_reaches_the_final_colour_after_150_ms_and_not_before() {
-    let state = rgb();
-    let final_style = Style::new().fg(Color::Rgb(0xe4, 0xe6, 0xe9));
-    let mut seen = Vec::new();
-    for ms in [0, 49, 50, 100, 149] {
-        let style = lott_tui::fade(&state, final_style, Duration::from_millis(ms));
-        assert_ne!(style, final_style, "at {ms} ms");
-        seen.push(style.fg);
-    }
-    assert_eq!(seen[0], seen[1], "one step lasts 50 ms");
-    assert_ne!(seen[1], seen[2]);
-    assert_ne!(seen[2], seen[3]);
-    assert_eq!(lott_tui::FADE_TIME, Duration::from_millis(150));
-    assert_eq!(
-        lott_tui::fade(&state, final_style, Duration::from_millis(150)),
-        final_style
-    );
-}
-
-// Scenario: app-shell > Fade in > No fade without motion
-#[test]
-fn no_fade_without_motion_or_below_truecolor() {
-    let final_style = Style::new().fg(Color::Rgb(0xe4, 0xe6, 0xe9));
-    let still = rgb_with(|settings| {
-        settings.ui.colors = Colors::TrueColor;
-        settings.ui.animations = false;
-    });
-    assert_eq!(
-        lott_tui::fade(&still, final_style, Duration::ZERO),
-        final_style
-    );
-    let sixteen = rgb_with(|settings| {
-        settings.ui.colors = Colors::Ansi16;
-    });
-    assert_eq!(
-        lott_tui::fade(&sixteen, final_style, Duration::ZERO),
-        final_style
-    );
 }
 
 fn session_update(update: SessionUpdate) -> Event {

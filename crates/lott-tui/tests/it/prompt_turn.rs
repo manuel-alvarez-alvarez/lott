@@ -115,7 +115,52 @@ fn the_screen_shows_the_status_row_with_the_elapsed_time() {
 
     let row = status_row(&state, base + Duration::from_secs(12));
 
-    assert_eq!(row, "⠋ Working 12s");
+    assert_eq!(row, "⠋ Working · 12s");
+}
+
+// Scenario: prompt-turn > Status row > Status table
+#[test]
+fn the_status_row_shows_the_act_and_the_turn_time() {
+    let base = Instant::now();
+    let mut state = running_state(Settings::default(), base);
+    open_call(&mut state, "t1", ToolKind::Execute, |call| {
+        call.content = Field::Value(vec![ToolContent::Terminal("term1".into())]);
+    });
+    session_update(
+        &mut state,
+        SessionUpdate::Terminal(lott_core::model::TerminalUpdate {
+            id: "term1".into(),
+            command: Field::Value("cargo test".into()),
+            ..lott_core::model::TerminalUpdate::default()
+        }),
+    );
+
+    let rows = render(&state, 60, 12, base + Duration::from_secs(12));
+
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Running cargo test"))
+        .expect("the status row shows the act");
+    assert_eq!(body(row), "Running cargo test · 12s");
+    assert!(!rows.iter().any(|row| row.contains("Working")));
+}
+
+// Scenario: prompt-turn > Status row > Status row during an interrupt
+#[test]
+fn status_row_during_an_interrupt() {
+    let mut settings = Settings::default();
+    settings.ui.animations = false;
+    let base = Instant::now();
+    let mut state = running_state(settings, base);
+    state.update_at(Event::Key(Key::parse("esc").unwrap()), base);
+
+    let rows = render(&state, 60, 12, base + Duration::from_secs(48));
+
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Interrupting"))
+        .expect("the status row shows");
+    assert_eq!(body(row), "Interrupting · 48s");
 }
 
 #[test]

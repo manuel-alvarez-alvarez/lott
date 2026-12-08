@@ -117,7 +117,7 @@ fn the_full_view_takes_the_screen_above_the_footer() {
     // The band takes each row above the footer, and the footer shows the way back.
     assert!(rows[0].contains("Permission · Edit a.rs"), "{rows:?}");
     assert!(rows[13].contains("n  No"), "{rows:?}");
-    assert_eq!(rows[15], "Esc back", "{rows:?}");
+    assert_eq!(rows[15], " Esc back", "{rows:?}");
 }
 
 #[test]

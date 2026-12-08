@@ -2252,18 +2252,15 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer(version: Version) {
     let mut terminal = fixture.lott(&Start::default());
     wait_for_text(&terminal, "item 059");
     terminal.press(b"\x1bOR");
-    // The viewer opens at the end. Its last item and its footer are in its
-    // last rows, so the first rows are on the screen.
+    // The viewer opens at the end. Its title rule shows the item count, and
+    // the frame that draws the viewer draws that rule with the rows.
     terminal.wait_until("the viewer shows its end", |t| {
-        let all = rows(t);
-        all.iter()
-            .any(|row| row.contains("Transcript · item 1 of 1"))
-            && all.iter().any(|row| row.contains("• item 059"))
+        rows(t).iter().any(|row| row.contains("item 1 of 1"))
     });
     let before = rows(&terminal);
     terminal.press(&wheel_up(10, 5));
     terminal.wait_until("the viewer scrolled by 3 rows", |t| {
-        rows(t)[3..8] == before[..5]
+        rows(t)[4..9] == before[1..6]
     });
 }
 

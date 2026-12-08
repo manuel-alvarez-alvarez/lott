@@ -444,10 +444,13 @@ pub(super) fn draw_composer_note(state: &State, text: &str, regions: Regions, fr
 pub(crate) fn hints_line(state: &State, hints: &[Hint], width: u16) -> Line<'static> {
     let pal = Palette::of(state);
     let mut shown = hints.to_vec();
-    while display_width(&lott_core::join_hints(&shown)) > usize::from(width) && !shown.is_empty() {
+    // The hints start in column 1, the column of the hints of the footer.
+    while display_width(&lott_core::join_hints(&shown)) + 1 > usize::from(width)
+        && !shown.is_empty()
+    {
         shown.pop();
     }
-    let mut spans = Vec::new();
+    let mut spans = vec![Span::raw(" ")];
     for (index, hint) in shown.into_iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled("  ", pal.dim()));

@@ -1,7 +1,8 @@
 //! The file `sessions.json`: the local session index of `sessions`.
 //!
 //! The file is one JSON object: `{"version": 1, "sessions": [...]}`. Each
-//! entry has the keys `agent`, `sessionId`, `cwd`, `title` and `updatedAt`.
+//! entry has the keys `agent`, `sessionId`, `cwd`, `title` and `updatedAt`,
+//! and the optional keys `firstPrompt` and `messages`.
 
 use std::io;
 use std::path::PathBuf;
@@ -48,6 +49,11 @@ fn entry(value: &Value) -> Option<SessionEntry> {
         cwd: PathBuf::from(text("cwd")?),
         title,
         updated_at: time(text("updatedAt")?)?,
+        first_prompt: text("firstPrompt").map(str::to_owned),
+        messages: object
+            .get("messages")
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok()),
     })
 }
 
@@ -78,6 +84,12 @@ pub fn write_session_index(dirs: &Dirs, entries: &[SessionEntry]) -> io::Result<
                 entry.title.clone().map_or(Value::Null, Value::from),
             );
             object.insert("updatedAt".into(), rfc3339_utc(entry.updated_at).into());
+            if let Some(prompt) = &entry.first_prompt {
+                object.insert("firstPrompt".into(), prompt.clone().into());
+                if let Some(count) = entry.messages {
+                    object.insert("messages".into(), count.into());
+                }
+            }
             Value::Object(object)
         })
         .collect();

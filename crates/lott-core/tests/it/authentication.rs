@@ -421,6 +421,7 @@ fn close_uses_lott_prefixed_slash_name_when_agent_advertises_login() {
                 name: "login".into(),
                 description: "Agent login".into(),
                 hint: None,
+                skill: false,
             }]),
         })),
         now,

@@ -14,7 +14,7 @@ use lott_core::catalog::SelectedAgent;
 use lott_core::diagnostics::{
     Direction, EntryKind, IgnoreReason, LogEntry, MAX_ERROR_LINE_CHARS, WireItem, WireTap,
 };
-use lott_core::model::{ContentBlock, LocalId, PromptId, SessionId};
+use lott_core::model::{ContentBlock, Item, LocalId, PromptId, SessionId};
 use lott_core::settings::Protocol;
 use lott_core::settings::{AgentSettings, Provider};
 use lott_core::{
@@ -509,7 +509,17 @@ fn unknown_notification_and_stderr_do_not_change_transcript_or_footer(version: V
 
     let locked = state.lock().unwrap();
     let session = locked.visible().expect("session is visible");
-    assert!(session.timeline.items().is_empty());
+    // The one new item is the note of the ignored notification.
+    let items: Vec<String> = session
+        .timeline
+        .items()
+        .iter()
+        .map(|item| match item {
+            Item::Note(note) => note.text.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(items, ["lott ignored 1 message · F12 log"]);
     assert!(locked.notes().is_empty());
     assert_eq!(locked.footer_message(), None);
     assert_eq!(locked.message(), None);

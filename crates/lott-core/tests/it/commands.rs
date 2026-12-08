@@ -43,6 +43,7 @@ fn command(name: &str, hint: Option<&str>) -> AdvertisedCommand {
         name: name.to_owned(),
         description: format!("Run {name}"),
         hint: hint.map(str::to_owned),
+        skill: false,
     }
 }
 

@@ -21,6 +21,10 @@ pub struct SessionEntry {
     pub title: Option<String>,
     /// The time of the last activity.
     pub updated_at: SystemTime,
+    /// The first line of the first user message.
+    pub first_prompt: Option<String>,
+    /// The count of the user messages and the agent messages.
+    pub messages: Option<usize>,
 }
 
 /// The entries of the local index, and whether the file must be written.
@@ -48,7 +52,18 @@ impl SessionIndex {
     }
 
     /// Write the entry of a session. It replaces the old entry of the session.
-    pub(crate) fn write(&mut self, entry: SessionEntry) {
+    /// A session that shows no first prompt keeps the first prompt and the
+    /// count of the old entry.
+    pub(crate) fn write(&mut self, mut entry: SessionEntry) {
+        if let Some(old) = self
+            .entries
+            .iter()
+            .find(|e| e.agent == entry.agent && e.id == entry.id)
+            && entry.first_prompt.is_none()
+        {
+            entry.first_prompt = old.first_prompt.clone();
+            entry.messages = old.messages;
+        }
         self.entries
             .retain(|e| !(e.agent == entry.agent && e.id == entry.id));
         self.entries.push(entry);
@@ -89,6 +104,13 @@ impl SessionIndex {
                 updated_at: Some(e.updated_at),
             })
             .collect()
+    }
+
+    /// The entry of the session `id` of `agent`.
+    pub(crate) fn entry(&self, agent: &str, id: &SessionId) -> Option<&SessionEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.agent == agent && e.id == *id)
     }
 
     /// The directory of the entry of `id` for `agent`.

@@ -298,7 +298,7 @@ fn confirm_dialog_shows_title_and_standard_command_line() {
             .lines()
             .last()
             .unwrap()
-            .starts_with("Enter run  Esc back"),
+            .starts_with(" Enter run  Esc back"),
         "{screen}"
     );
     assert!(

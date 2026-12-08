@@ -1530,3 +1530,59 @@ fn the_data_of_the_oldest_images_goes_over_the_limit_of_50_mib() {
         .count();
     assert_eq!(labels, 6);
 }
+
+// Scenario: diagnostics > Note of ignored messages > Three ignored messages in a turn
+#[test]
+fn the_note_of_ignored_messages_follows_its_item_when_an_echoed_message_merges() {
+    use lott_core::diagnostics::{ClockTime, Direction, EntryKind, IgnoreReason, LogEntry};
+    let ignored = || {
+        Event::Agent(lott_core::AgentEvent::LogEntry(Box::new(
+            LogEntry::from_wire(
+                std::time::SystemTime::UNIX_EPOCH,
+                ClockTime::default(),
+                Direction::Receive,
+                EntryKind::InvalidLine,
+                None,
+                None,
+                None,
+                1,
+                "x".into(),
+                Some(IgnoreReason::InvalidLine),
+            ),
+        )))
+    };
+    let mut state = State::default();
+    state.update(opened("s1"));
+    typed(&mut state, "fix");
+    state.update(key("enter"));
+    state.update(update(
+        "s1",
+        SessionUpdate::Message {
+            kind: MessageKind::User,
+            id: "u1".into(),
+            content: Field::Value(vec![ContentBlock::Text("fix".into())]),
+        },
+    ));
+    state.update(ignored());
+    state.update(update(
+        "s1",
+        SessionUpdate::PromptAccepted {
+            prompt: PromptId(1),
+            message_id: "u1".into(),
+        },
+    ));
+    state.update(ignored());
+
+    let notes: Vec<String> = state
+        .visible()
+        .unwrap()
+        .timeline
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            lott_core::model::Item::Note(note) => Some(note.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, ["lott ignored 2 messages · F12 log"]);
+}

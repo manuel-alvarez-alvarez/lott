@@ -1930,12 +1930,15 @@ fn an_entry_of_another_type_is_no_command() {
         "s1",
         commands_update(json!([
             { "type": "skill", "name": "review", "description": "Review" },
+            { "type": "_macro", "name": "m1" },
             { "type": "command", "name": "web", "description": "Search" },
         ])),
     );
-    // The slash list shows the agent commands of the session.
+    // The slash list shows the commands and the skills of the session.
     let names: Vec<&str> = run.s1().commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["web"]);
+    assert_eq!(names, ["review", "web"]);
+    let skills: Vec<bool> = run.s1().commands.iter().map(|c| c.skill).collect();
+    assert_eq!(skills, [true, false]);
 }
 
 // Plans of version 2

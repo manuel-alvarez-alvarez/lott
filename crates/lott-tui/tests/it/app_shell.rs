@@ -204,7 +204,7 @@ fn the_live_area_of_a_busy_session_shows_the_status_row_above_the_composer() {
     "                                        "
     "                                        "
     "                                        "
-    " ⠋  Working 0s                          "
+    " ⠋  Working · 0s                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
     " Enter queue  Ctrl+X interrupt and send "
@@ -223,13 +223,13 @@ fn the_footer_stays_under_the_transcript_viewer() {
     assert_eq!(regions.overlay(), Rect::new(0, 0, 50, 7));
     assert_eq!(regions.footer, Rect::new(0, 9, 50, 1));
     assert_snapshot!(terminal.backend(), @r#"
+        "── Transcript ───────────────────── item 0 of 0 ──"
         "No items                                          "
         "                                                  "
         "                                                  "
         "                                                  "
         "                                                  "
-        "                                                  "
-        "[ ] tool  a all          Transcript · item 0 of 0 "
+        " [ ] tool  a all  Esc close                       "
         "──────────────────────────────────────────────────"
         " »                                              ⏎ "
         "                                                  "
@@ -258,7 +258,7 @@ fn the_quit_confirmation_shows_the_count_of_the_sessions_that_work() {
     "▌   Sessions that still work: 1          "
     "▌                                        "
     " »  Answer above                         "
-    "Enter quit  Esc stay                     "
+    " Enter quit  Esc stay                    "
     "#);
 }
 
@@ -299,8 +299,8 @@ fn a_dialog_under_an_overlay_does_not_cover_the_overlay() {
 
     let rows = rows(terminal.backend().buffer());
     let regions = lott_tui::regions(&state, Rect::new(0, 0, 40, 10));
-    let bottom = usize::from(regions.overlay().bottom() - 1);
-    assert!(rows[bottom].contains("Transcript"), "{rows:#?}");
+    let top = usize::from(regions.overlay().y);
+    assert!(rows[top].contains("Transcript"), "{rows:#?}");
     assert!(rows.iter().all(|row| !row.contains("Quit?")), "{rows:#?}");
 }
 

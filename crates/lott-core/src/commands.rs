@@ -9,6 +9,8 @@ use crate::model::AdvertisedCommand;
 
 /// The source of a client command in the slash list.
 pub const CLIENT_SOURCE: &str = "lott";
+/// The source of a skill in the slash list.
+pub const SKILL_SOURCE: &str = "skill";
 
 /// The prefix of a client command whose name an agent command has.
 const CLIENT_PREFIX: &str = "/lott:";
@@ -136,7 +138,11 @@ pub(crate) fn slash_rows(
         .map(|command| SlashRow {
             name: format!("/{}", command.name),
             description: command.description.clone(),
-            source: agent_name.to_owned(),
+            source: if command.skill {
+                SKILL_SOURCE.to_owned()
+            } else {
+                agent_name.to_owned()
+            },
             action: None,
         })
         .chain(

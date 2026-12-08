@@ -1323,10 +1323,7 @@ fn the_search_of_the_viewer_in_a_child_view_runs_on_the_items_of_the_child() {
     press(&mut state, "enter");
 
     assert_eq!(state.viewer_cursor(), Some(0));
-    assert_eq!(
-        viewer_status(&state),
-        "Transcript · item 1 of 1 · /needle 1/1"
-    );
+    assert_eq!(viewer_status(&state), "/needle 1/1");
 }
 
 // Requirement "Transcript actions in a child view": the detail action. The spec has no scenario for it.

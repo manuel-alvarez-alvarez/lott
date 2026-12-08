@@ -53,15 +53,16 @@ The capability in the last column owns the effect of the setting.
 | `ui.background` | `auto`, `dark`, `light` | `auto` | The background that the theme assumes. `auto` also follows the reports of the terminal during a session. | `themes` |
 | `ui.colors` | `auto`, `truecolor`, `256`, `16`, `none` | `auto` | The colour depth | `themes` |
 | `ui.icons` | `auto`, `nerd`, `unicode` | `auto` | The form of the icons | `icons` |
-| `ui.animations` | boolean | true | Show motion: the spinner, the shimmer and the fades | `accessibility` |
+| `ui.animations` | boolean | true | Show motion: the spinner | `accessibility` |
 | `ui.ascii` | boolean | false | Use only ASCII symbols | `accessibility` |
 | `ui.screen_reader` | boolean | false | Use the screen reader mode | `accessibility` |
 | `ui.mouse` | `on`, `wheel`, `off` | `on` | The mouse events that `lott` takes | `terminal-integration` |
 | `ui.hyperlinks` | `auto`, `on`, `off` | `auto` | Write terminal hyperlinks | `terminal-integration` |
 | `ui.max_width` | integer | 0 | The largest width of the transcript in columns. 0 is no limit. | `transcript` |
 | `transcript.detail` | `compact`, `full` | `compact` | The detail of a new session view | `transcript` |
-| `transcript.thoughts` | `folded`, `shown`, `hidden` | `shown` | How thoughts show | `transcript` |
-| `transcript.tool_output_lines` | integer, 1 to 100 | 5 | The output lines of a tool call in compact detail | `tool-calls` |
+| `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
+| `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent in compact detail. 0 shows output only while a tool call runs and after it fails. It does not apply to `!` commands. | `tool-calls` |
+| `transcript.failed_output_lines` | integer, 1 to 100 | 20 | The output lines of a failed tool call in compact detail | `tool-calls` |
 | `transcript.diff_lines` | integer, 1 to 1000 | 40 | The diff lines of a tool call in compact detail | `tool-calls` |
 | `transcript.syntax_highlight` | boolean | true | Colour the code in code blocks and diffs | `transcript` |
 | `composer.vim` | boolean | false | Use the vim mode | `vim-mode` |
@@ -73,6 +74,7 @@ The capability in the last column owns the effect of the setting.
 | `attachments.embed_max_bytes` | integer | 262144 | The largest file that `lott` sends as text | `prompt-attachments` |
 | `attachments.image_max_bytes` | integer | 5242880 | The largest image that `lott` sends | `prompt-attachments` |
 | `shell.enabled` | boolean | true | Permit `!` commands | `shell-commands` |
+| `shell.output_lines` | integer, 1 to 100 | 5 | The output lines of a `!` command in compact detail | `shell-commands` |
 | `shell.attach_output` | boolean | true | Put the output of `!` commands in the next prompt | `shell-commands` |
 | `shell.attach_max_chars` | integer | 30000 | The largest output of one command in a prompt | `shell-commands` |
 | `footer.items` | list of item names | `["mode", "model", "thought_level", "context", "cost", "sessions"]` | The items of the footer, in order | `status-line` |
@@ -98,7 +100,15 @@ The capability in the last column owns the effect of the setting.
 
 #### Scenario: Defaults of the look
 - **WHEN** the configuration file is empty and the colour depth is `truecolor`
-- **THEN** the theme is `terminal`, `ui.icons` is `auto`, thoughts show in full and the footer shows no agent name
+- **THEN** the theme is `terminal`, `ui.icons` is `auto`, thoughts show folded and the footer shows no agent name
+
+#### Scenario: Setting of zero
+- **WHEN** the configuration file sets `transcript.tool_output_lines = 0`
+- **THEN** `lott` takes the value with no note
+
+#### Scenario: Output lines of a command
+- **WHEN** the configuration file is empty
+- **THEN** `shell.output_lines` is 5
 
 ### Requirement: Order of the sources
 For each setting, `lott` SHALL use the first value of this list: a command line option, an environment variable, the configuration file, the default.
@@ -177,6 +187,7 @@ When the file is not valid TOML at a reload, `lott` SHALL keep the settings in e
 | `consent.json` | state | The registry agents that the user approved | `agent-catalog` |
 | `registry.json` | cache | The registry index | `agent-catalog` |
 | `agents/` | cache | The installed registry agents | `agent-catalog` |
+| `media/` | cache | The files of the images and the audio that the user opens | `transcript` |
 
 #### Scenario: State directory from the variable
 - **WHEN** `XDG_STATE_HOME` is `/tmp/s` and the user sends a prompt

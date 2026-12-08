@@ -2,7 +2,7 @@
 //! rename, the additional directories and the local session index.
 
 use super::*;
-use crate::model::{HISTORY_CUT, Item, Note, Place, ToolStatus};
+use crate::model::{HISTORY_CUT, Item, MessageKind, Note, Place, ToolStatus};
 use crate::session_index::{SessionEntry, SessionIndex};
 use crate::session_list::{first_user_message_line, session_title, stored_session_title};
 
@@ -700,6 +700,21 @@ impl State {
                 .unwrap_or_else(|| self.directory.clone()),
             title,
             updated_at: session.last_activity.unwrap_or_else(SystemTime::now),
+            first_prompt: first_user_message_line(session),
+            messages: Some(
+                session
+                    .timeline
+                    .items()
+                    .iter()
+                    .filter(|item| {
+                        matches!(
+                            item,
+                            Item::Message(message)
+                                if matches!(message.kind, MessageKind::User | MessageKind::Agent)
+                        )
+                    })
+                    .count(),
+            ),
         };
         self.session_index.write(entry);
     }

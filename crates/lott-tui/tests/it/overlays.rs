@@ -1144,3 +1144,73 @@ fn the_footer_of_the_review_shows_the_default_hints() {
         "{footer}"
     );
 }
+
+// ---- Skills in the slash list ----
+
+fn with_skill() -> State {
+    let mut state = state_with(Settings::default());
+    state.update(Event::Agent(AgentEvent::Session(SessionEvent::Update {
+        session: "s1".into(),
+        time: None,
+        update: lott_core::model::SessionUpdate::Commands(vec![
+            lott_core::model::AdvertisedCommand {
+                name: "review".into(),
+                description: "Review".into(),
+                hint: None,
+                skill: true,
+            },
+        ]),
+    })));
+    state
+}
+
+fn screen_rows(state: &State) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(state, frame))
+        .expect("the screen draws");
+    let buffer = terminal.backend().buffer();
+    (0..24)
+        .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+// Scenario: commands > Slash list > Skill in the slash list
+#[test]
+fn skill_in_the_slash_list() {
+    let mut state = with_skill();
+    typed(&mut state, "/");
+
+    let rows = screen_rows(&state);
+
+    let row = rows
+        .iter()
+        .find(|row| row.contains("/review"))
+        .expect("the row of the skill");
+    assert!(row.contains("Review"), "{row}");
+    assert!(row.trim_end().ends_with("skill"), "{row}");
+}
+
+// Scenario: commands > Slash list > Enter on a skill
+#[test]
+fn enter_on_a_skill() {
+    let mut state = with_skill();
+    typed(&mut state, "/rev");
+    let _ = state.take_commands();
+
+    press(&mut state, "enter");
+
+    let sent: Vec<_> = state
+        .take_commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            lott_core::ModelCommand::Prompt { content, .. } => Some(content),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "one prompt");
+    assert_eq!(
+        sent[0],
+        vec![lott_core::model::ContentBlock::Text("/review".into())]
+    );
+}

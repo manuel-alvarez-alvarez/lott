@@ -1192,6 +1192,7 @@ fn agent_slash_command_with_mention_sends_text_and_file_block() {
             name: "web".into(),
             description: "Search web".into(),
             hint: None,
+            skill: false,
         }]),
     })));
     typed(&mut state, "/web summary of @notes");

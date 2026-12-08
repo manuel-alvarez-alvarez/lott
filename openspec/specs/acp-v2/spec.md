@@ -639,7 +639,7 @@ Each response and each `config_option_update` SHALL replace the list.
 
 ### Requirement: Agent commands of version 2
 Each `available_commands_update` SHALL replace the agent command list of the session.
-Only an entry of `availableCommands` with `"type": "command"` SHALL be an agent command.
+An entry of `availableCommands` with `"type": "command"` SHALL be an agent command. An entry with `"type": "skill"` SHALL be a skill.
 An `input` with `"type": "text"` SHALL give the hint `input.hint`. An `input` of a different type SHALL give no hint.
 `lott` MUST NOT show an entry of a different `type` in the slash list.
 
@@ -648,9 +648,9 @@ An `input` with `"type": "text"` SHALL give the hint `input.hint`. An `input` of
 - **THEN** the session has the agent command `web` with the hint `query`
 
 #### Scenario: Entry of a different type
-- **WHEN** the agent sends the entries `{"type":"skill","name":"review","description":"Review"}` and `{"type":"command","name":"web","description":"Search"}`
-- **THEN** the slash list shows `/web`
-- **AND** the slash list does not show `/review`
+- **WHEN** the agent sends the entries `{"type":"skill","name":"review","description":"Review"}`, `{"type":"_macro","name":"m1"}` and `{"type":"command","name":"web","description":"Search"}`
+- **THEN** the slash list shows `/web` and `/review`
+- **AND** the slash list does not show `/m1`
 
 ### Requirement: Plans of version 2
 `plan_update` and `plan_removed` SHALL have the effects that `acp-v1` gives them. The update `plan` does not exist in version 2.

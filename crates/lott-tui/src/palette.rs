@@ -1,25 +1,17 @@
 //! The colours of the views: the theme of the state, at the colour depth of
 //! the output, as Ratatui styles. The `themes` capability owns the rules.
 
-use std::time::Duration;
-
 use lott_core::State;
 use lott_core::safety::{AnsiColor, TerminalColor};
 use lott_core::theme::{Colour, Depth, Role, Styles, Theme, Value};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 
-/// The time of a fade in: 3 steps of 50 ms.
-pub const FADE_TIME: Duration = Duration::from_millis(150);
-/// The time of one step of a fade in.
-const FADE_STEP: Duration = Duration::from_millis(50);
-
 /// The theme of a frame.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette<'a> {
     theme: &'a Theme,
     depth: Depth,
-    animations: bool,
 }
 
 impl<'a> Palette<'a> {
@@ -27,7 +19,6 @@ impl<'a> Palette<'a> {
         Palette {
             theme: state.theme(),
             depth: state.colour_depth(),
-            animations: state.settings().ui.animations,
         }
     }
 
@@ -46,43 +37,6 @@ impl<'a> Palette<'a> {
             if cell.bg == Color::Reset {
                 cell.bg = canvas;
             }
-        }
-    }
-
-    /// `style` as it shows `age` after its item came: in 3 steps of 50 ms
-    /// from the canvas towards its final colours. The fade runs only with
-    /// motion and at the colour depth `truecolor`.
-    pub(crate) fn faded(&self, style: Style, age: Duration) -> Style {
-        if !self.animations || self.depth != Depth::TrueColor || age >= FADE_TIME {
-            return style;
-        }
-        let canvas = match self.theme.given(Role::CanvasBackground).colour {
-            Colour::Rgb(r, g, b) => (r, g, b),
-            _ => self.theme.reference(),
-        };
-        let steps = FADE_TIME.as_millis() / FADE_STEP.as_millis() + 1;
-        let step = age.as_millis() / FADE_STEP.as_millis() + 1;
-        // The share is from 1/4 to 3/4: the item has its final colour only
-        // after the fade.
-        let share = step as f64 / steps as f64;
-        let mix = |colour: Option<Color>| match colour {
-            Some(Color::Rgb(r, g, b)) => {
-                let channel = |from: u8, to: u8| {
-                    let value = f64::from(from) + (f64::from(to) - f64::from(from)) * share;
-                    // The value is from 0 to 255.
-                    value.round().clamp(0.0, 255.0) as u8
-                };
-                Some(Color::Rgb(
-                    channel(canvas.0, r),
-                    channel(canvas.1, g),
-                    channel(canvas.2, b),
-                ))
-            }
-            other => other,
-        };
-        Style {
-            fg: mix(style.fg),
-            ..style
         }
     }
 
@@ -240,11 +194,4 @@ fn ansi_index(color: AnsiColor) -> u8 {
         AnsiColor::BrightCyan => 14,
         AnsiColor::BrightWhite => 15,
     }
-}
-
-/// `style` as it shows `age` after its item came, in the theme of `state`.
-/// The fade in of the `app-shell` capability: 150 ms in 3 steps, only with
-/// `ui.animations` and at the colour depth `truecolor`.
-pub fn fade(state: &State, style: Style, age: Duration) -> Style {
-    Palette::of(state).faded(style, age)
 }

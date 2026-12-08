@@ -1,7 +1,7 @@
 # Tasks
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
-Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each code task writes or updates one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only. A REMOVED requirement belongs to the group of the requirement that its migration names.
 In the test tables, `(new)` marks a test that does not exist yet. A scenario that the table does not name keeps its present test, which the task updates.
 The first group adds the icons that its rows draw. The third group proves the full icon table.
@@ -176,12 +176,12 @@ Removed: `transcript`: Shown and hidden thoughts. `prompt-turn`: Turn summary.
 
 Part `chrome`.
 
-- [ ] 3.1 Show the act and the turn time in the status row.
-- [ ] 3.2 Give the viewer its title rule and the gutter, make the code-block list a sheet, and move the hints of the viewer and the dialogs to column 1.
-- [ ] 3.3 Show the second row of the session list, with the new keys of the local index.
-- [ ] 3.4 Set the planes of the fixed themes, remove the fade-in, add the skills, the audience rule, the note of ignored messages and the low priority mark.
-- [ ] 3.5 Check the full icon table.
-- [ ] 3.6 Archive the change and validate the tree.
+- [x] 3.1 Show the act and the turn time in the status row.
+- [x] 3.2 Give the viewer its title rule and the gutter, make the code-block list a sheet, and move the hints of the viewer and the dialogs to column 1.
+- [x] 3.3 Show the second row of the session list, with the new keys of the local index.
+- [x] 3.4 Set the planes of the fixed themes, remove the fade-in, add the skills, the audience rule, the note of ignored messages and the low priority mark.
+- [x] 3.5 Check the full icon table.
+- [x] 3.6 Archive the change and validate the tree.
 
 Requirements:
 

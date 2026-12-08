@@ -718,6 +718,17 @@ fn write_fault_adds_one_session_note_and_memory_log_keeps_ten_notifications(vers
             _ => None,
         })
         .collect();
+    // The ignored notifications have one note of their own.
+    let ignored: Vec<&str> = notes
+        .iter()
+        .copied()
+        .filter(|note| note.starts_with("lott ignored"))
+        .collect();
+    assert_eq!(ignored.len(), 1, "one ignored note, got {notes:?}");
+    let notes: Vec<&str> = notes
+        .into_iter()
+        .filter(|note| !note.starts_with("lott ignored"))
+        .collect();
     assert_eq!(notes.len(), 1, "expected 1 fault note, got {notes:?}");
     assert!(
         notes[0].starts_with(&format!(

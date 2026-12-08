@@ -7,6 +7,15 @@ use lott_core::model::NoteKind;
 enum Entry {
     Heading(String),
     Row(GutterRow),
+    /// A dim row under the row above. The selection skips it.
+    Detail(GutterRow),
+}
+
+impl Entry {
+    /// Whether the selection skips the entry.
+    fn is_fixed(&self) -> bool {
+        matches!(self, Entry::Heading(_) | Entry::Detail(_))
+    }
 }
 
 /// The heading row of a group: bold, with the role `accent`.
@@ -20,7 +29,9 @@ fn heading_row(pal: &Palette, text: &str) -> GutterRow {
 /// The first entry that shows, so that the selected entry shows. A heading
 /// above the selected entry shows with it.
 fn first_visible(entries: &[Entry], selected: usize, room: usize) -> usize {
-    let mut top = (selected + 1).saturating_sub(room);
+    // The detail of the selected row shows with it.
+    let own = usize::from(matches!(entries.get(selected + 1), Some(Entry::Detail(_))));
+    let mut top = (selected + 1 + own).saturating_sub(room);
     if top > 0 && selected == top && matches!(entries.get(top - 1), Some(Entry::Heading(_))) {
         top -= 1;
     }
@@ -50,7 +61,7 @@ fn paint_entries(
         );
         let row = match entry {
             Entry::Heading(text) => heading_row(pal, text),
-            Entry::Row(row) => row.clone(),
+            Entry::Row(row) | Entry::Detail(row) => row.clone(),
         };
         let line = if Some(index) == selected && matches!(entry, Entry::Row(_)) {
             selected_line(state, row, area.width)
@@ -80,7 +91,7 @@ fn draw_entries(
     let headings: Vec<usize> = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| matches!(entry, Entry::Heading(_)))
+        .filter(|(_, entry)| entry.is_fixed())
         .map(|(index, _)| index)
         .collect();
     let rows = entries.len() - headings.len();
@@ -1139,29 +1150,44 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
         }
     }
     let mut columns = list_columns(state, &parts, area.width).into_iter();
-    let entries: Vec<Entry> = list
-        .rows
-        .iter()
-        .map(|row| match row {
+    let room = usize::from(area.width).saturating_sub(usize::from(TEXT_COLUMN) + 1);
+    let mut entries: Vec<Entry> = Vec::new();
+    // The entry of the selected row: each second row above it counts.
+    let mut selected = list.selected;
+    for (index, row) in list.rows.iter().enumerate() {
+        match row {
             SessionListRow::Live { mark, .. } => {
                 let mut gutter = columns.next().unwrap_or_default();
                 gutter.icon = Some(Span::raw(mark.symbol(ascii)));
-                Entry::Row(gutter)
+                entries.push(Entry::Row(gutter));
             }
-            SessionListRow::Stored { .. } => Entry::Row(columns.next().unwrap_or_default()),
+            SessionListRow::Stored { .. } => {
+                entries.push(Entry::Row(columns.next().unwrap_or_default()));
+            }
             SessionListRow::Loading | SessionListRow::Disconnected | SessionListRow::Empty => {
-                text_row(vec![Span::styled(
+                entries.push(text_row(vec![Span::styled(
                     session_list::format_row(row, usize::from(area.width), display_options(state)),
                     pal.dim(),
-                )])
+                )]));
             }
-            SessionListRow::Error(_) => text_row(vec![Span::styled(
+            SessionListRow::Error(_) => entries.push(text_row(vec![Span::styled(
                 session_list::format_row(row, usize::from(area.width), display_options(state)),
                 pal.text(Role::Error),
-            )]),
-        })
-        .collect();
-    draw_entries(state, entries, list.selected, area, frame)
+            )])),
+        }
+        if let Some(detail) = row.detail() {
+            // The second row is one row: a long text ends with `…`.
+            let text = truncate_to_width_ellipsis(detail, room, display_options(state));
+            entries.push(Entry::Detail(GutterRow {
+                text: vec![Span::styled(text, pal.dim())],
+                ..GutterRow::default()
+            }));
+            if index < list.selected {
+                selected += 1;
+            }
+        }
+    }
+    draw_entries(state, entries, selected, area, frame)
 }
 
 /// Draw the status view: the headings and the lines `<label>: <value>`.

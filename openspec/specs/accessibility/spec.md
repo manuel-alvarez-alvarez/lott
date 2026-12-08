@@ -7,7 +7,7 @@ The accessibility capability owns the switches that make the full screen UI usab
 ## Requirements
 
 ### Requirement: No animation
-With `ui.animations = false`, `lott` MUST NOT draw a moving spinner, a shimmer or a fade.
+With `ui.animations = false`, `lott` MUST NOT draw a moving spinner.
 A busy state SHALL then show a still mark: the `in progress` icon of the `icons` capability.
 A cell SHALL then change only for these causes: a message of the agent, an input of the user, a new second of an elapsed time.
 The end of a footer message SHALL be the one other cause.
@@ -73,8 +73,8 @@ Each state of the signal table SHALL have the signal of its row. This SHALL appl
 
 | State | Signal without colour |
 | --- | --- |
-| The status of a tool call or of a run | The status icon of the `icons` capability |
-| A run that waits for the user | `waits for you` and the bar in column 0 |
+| The status of a tool call or of an Explored row | The status icon of the `icons` capability |
+| A row of a tool call that waits for the user | `waits for you` and the bar in column 0 |
 | A request of the agent | The bar of the band and the icon of the request |
 | The mark of a session | The session mark of the `sessions` table: `!`, `●`, `?`, `✗`, `•` or `○` |
 | The state of a child session | The mark of the child state table of `subagents` |
@@ -897,8 +897,8 @@ For one state and one user action, the two front ends SHALL send the same messag
 
 ### Requirement: Wording of the screen reader mode
 The screen reader mode SHALL keep its own texts: its labels, its status lines, its menus and its prompts.
-It MUST NOT print a text that only the look of the full screen UI has: the welcome text and the hint row of the first screen, the words of a run row, the lead line of a band, a hint of the footer and the text of the composer row.
-It SHALL print each tool call as its own line, and no run row.
+It MUST NOT print a text that only the look of the full screen UI has: the welcome text and the hint row of the first screen, the words of an Explored row, the lead line of a band, a hint of the footer and the text of the composer row.
+It SHALL print each tool call as its own line, and no Explored row.
 
 #### Scenario: Start in the screen reader mode
 - **WHEN** the user runs `lott --screen-reader -- fake-agent` and the agent `Fake Agent` answers `initialize`
@@ -908,4 +908,4 @@ It SHALL print each tool call as its own line, and no run row.
 #### Scenario: Run in the screen reader mode
 - **WHEN** the agent sends two completed tool calls `Read a.rs` and `Read b.rs` in the screen reader mode
 - **THEN** the terminal shows `Tool: Read a.rs — completed` and `Tool: Read b.rs — completed`
-- **AND** the terminal shows no line with `explored`
+- **AND** the terminal shows no line with `Explored`

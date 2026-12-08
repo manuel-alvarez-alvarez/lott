@@ -275,7 +275,7 @@ fn the_busy_live_area_has_the_spinner_in_column_1_and_a_plan_row_with_two_roles(
     let terminal = draw_at(&state, 80, 24, base + Duration::from_secs(8));
     let buffer = terminal.backend().buffer();
     let all = rows(buffer);
-    let status = all.iter().position(|r| r.contains("Working 8s")).unwrap() as u16;
+    let status = all.iter().position(|r| r.contains("Working · 8s")).unwrap() as u16;
     let plan = all.iter().position(|r| r.contains("Plan")).unwrap() as u16;
 
     assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(&at(buffer, 1, status)));
@@ -283,9 +283,9 @@ fn the_busy_live_area_has_the_spinner_in_column_1_and_a_plan_row_with_two_roles(
         row(buffer, status)
             .chars()
             .skip(4)
-            .take(10)
+            .take(12)
             .collect::<String>(),
-        "Working 8s"
+        "Working · 8s"
     );
     // `Plan` has the role `text` and the rest has the role `text_dim`.
     assert_eq!(buffer[(4, plan)].fg, rgb(0xe4e6e9));
@@ -339,6 +339,7 @@ fn the_slash_list_has_three_aligned_columns_and_the_selection_bar() {
             name: "web".into(),
             description: "Search the web".into(),
             hint: None,
+            skill: false,
         },
     ])));
     type_text(&mut state, "/");
@@ -617,6 +618,7 @@ fn the_slash_list_keeps_each_name_at_40_by_10() {
             name: "web".into(),
             description: "Search the web for the pages that answer a long question".into(),
             hint: None,
+            skill: false,
         },
     ])));
     type_text(&mut state, "/");

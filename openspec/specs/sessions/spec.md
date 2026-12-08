@@ -232,10 +232,9 @@ With no row, the list SHALL show `No sessions`.
 - **THEN** the session list shows `No sessions`
 
 ### Requirement: Row of the session list
-A row SHALL show the title and the relative time of the last activity, at the right edge. A live row SHALL also show the session mark in column 1.
-In the scope all directories, the row SHALL also show the directory of the session after the title, with `~` for the home directory.
-The relative time SHALL be `now` under 1 minute, `<n>m` under 1 hour and `<n>h` under 24 hours. After that it SHALL be `<n>d`.
-`lott` SHALL round each number down. A session with no time shows no time.
+A row SHALL show the title and the relative time of the last activity at the right edge. A live row SHALL also show the session mark in column 1.
+In the scope all directories, the row SHALL show the directory after the title, with `~` for the home directory.
+The time SHALL be `now` under 1 minute, `<n>m` under 1 hour, `<n>h` under 24 hours, then `<n>d`, rounded down. `Second row of the session list` adds a row.
 
 #### Scenario: Relative time table
 - **WHEN** the last activity of a session has the age of a row of this table
@@ -370,7 +369,7 @@ The rule for the pages SHALL count only the rows that show.
 ### Requirement: Local session index
 `lott` SHALL keep a local index of sessions in the state file `sessions.json`.
 `lott` SHALL write the entry of a session at these times: it makes or opens the session, the title changes, a turn ends.
-An entry SHALL hold these values: the agent identity, the session ID, the directory, the title, the time of the last activity.
+An entry SHALL hold the agent identity, the session ID, the directory, the title, the time of the last activity, the first prompt and the message count.
 The index SHALL hold at most 1000 entries, to bound the file. `lott` SHALL drop the entries with the oldest time first.
 
 #### Scenario: New session is in the index
@@ -382,12 +381,14 @@ The index SHALL hold at most 1000 entries, to bound the file. `lott` SHALL drop 
 - **THEN** the index has 1000 entries
 - **AND** the entry with the oldest time is not in the index
 
+#### Scenario: Entry after a turn
+- **WHEN** the user sends `fix the parser` in the session `s1`, the agent answers with one agent message, and the turn ends
+- **THEN** the entry of `s1` has `"firstPrompt": "fix the parser"` and `"messages": 2`
+
 ### Requirement: Format of the local index
-The file `sessions.json` SHALL be one JSON object with the keys `version` and `sessions`. `version` SHALL be 1.
-`sessions` SHALL be a list. Each entry SHALL have the keys `agent`, `sessionId`, `cwd`, `title` and `updatedAt`.
-`title` SHALL be the title from the agent. With none, it SHALL be the first line of the first user message, or `null`.
-`updatedAt` SHALL be an RFC 3339 time in UTC.
-`lott` SHALL read a file with a different `version` as a file that is not valid.
+`sessions.json` SHALL be one JSON object with `version` 1 and the list `sessions`. A file with a different `version` SHALL count as not valid.
+Each entry SHALL have `agent`, `sessionId`, `cwd`, `title` and an RFC 3339 UTC `updatedAt`. It can have `firstPrompt` and `messages`.
+`title` SHALL be the agent title, else the first line of the first user message, else `null`. `firstPrompt` SHALL be that first line. `messages` SHALL count user and agent messages.
 
 #### Scenario: Entry of a session
 - **WHEN** the agent `fake` reports the title `Port race` for the session `s1` of `/work/app`
@@ -397,6 +398,11 @@ The file `sessions.json` SHALL be one JSON object with the keys `version` and `s
 - **WHEN** `sessions.json` has `"version": 2` and the user starts `lott`
 - **THEN** `lott` starts
 - **AND** the local index is empty
+
+#### Scenario: Entry with no optional keys
+- **WHEN** `sessions.json` has `"version": 1` and an entry with no `firstPrompt` and no `messages`
+- **THEN** `lott` reads the entry
+- **AND** the session list shows one row for that session
 
 ### Requirement: Stored sessions from the local index
 When the agent cannot list sessions, the stored rows SHALL come from the local index.
@@ -1005,3 +1011,20 @@ This rule SHALL NOT apply to `session/close` and `session/delete`.
 - **THEN** the timeline of `s1` has the note `The agent no longer has this session`
 - **AND** the session list shows `✗` for `s1`
 - **AND** a prompt in `s2` goes to the agent
+
+### Requirement: Second row of the session list
+A session whose entry in the local index has a first prompt SHALL show a second row under its row, dim, from column 4: the first prompt, ` · ` and `<N> messages`, or `1 message`.
+The second row SHALL be one row. A long first prompt SHALL end with `…`. Each other session SHALL show one row.
+This rule SHALL apply to live rows and to stored rows, from the agent list or from the local index.
+
+#### Scenario: Session that lott opened before
+- **WHEN** `session/list` returns the session `s1`, and the local index has `s1` with the first prompt `fix the parser` and 14 messages
+- **THEN** the row of `s1` has a second row `fix the parser · 14 messages`, dim
+
+#### Scenario: Session that lott did not open
+- **WHEN** `session/list` returns the session `s9`, and the local index has no entry for `s9`
+- **THEN** the session `s9` shows one row
+
+#### Scenario: Long first prompt
+- **WHEN** the screen has 40 columns and the first prompt of a session has 100 characters
+- **THEN** the second row ends with `…` and does not wrap

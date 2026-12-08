@@ -10,7 +10,7 @@ The icons capability owns the icon set of the screen: the meaning of each icon, 
 Each icon that `lott` draws SHALL come from the icon table. Each icon SHALL have one meaning.
 The icon form in effect SHALL select the column of the table: `nerd`, `unicode` or `ascii`.
 The capability that draws an icon owns its place and its colour.
-The code points are those of Nerd Fonts 3.5.1, Material Design outline icons (reason: the user selected the direction Duet, which uses them).
+The code points are those of Nerd Fonts 3.5.1, Material Design icons (reason: the user selected the direction Duet, which uses them).
 
 #### Scenario: Icon table
 - **WHEN** `lott` draws the icon of a meaning of this table
@@ -27,11 +27,15 @@ The code points are those of Nerd Fonts 3.5.1, Material Design outline icons (re
 | Tool kind `edit` | `nf-md-pencil_outline` | U+F0CB6 | `✎` | `e` |
 | Tool kind `delete` | `nf-md-delete_outline` | U+F09E7 | `⌫` | `d` |
 | Tool kind `move` | `nf-md-file_move_outline` | U+F1031 | `⇄` | `m` |
-| Tool kind `search` | `nf-md-text_search` | U+F13B8 | `⌕` | `s` |
+| Explored row, tool kind `search` | `nf-md-magnify` | U+F0349 | `⌕` | `s` |
 | Tool kind `execute` | `nf-md-console_line` | U+F07B7 | `▷` | `$` |
 | Tool kind `fetch` | `nf-md-web` | U+F059F | `⇣` | `f` |
+| Mode switch, tool kind `switch_mode` | `nf-md-circle_half_full` | U+F1396 | `◐` | `%` |
 | Each other tool kind | `nf-md-wrench_outline` | U+F0BE0 | `•` | `t` |
-| Run of tool calls | `nf-md-layers_outline` | U+F09FE | `⊞` | `#` |
+| Subagent | `nf-md-rhombus_split_outline` | U+F14DD | `◈` | `&` |
+| Image | `nf-md-image_outline` | U+F0976 | `▣` | `i` |
+| Audio | `nf-md-volume_high` | U+F057E | `♪` | `a` |
+| Resource link | `nf-md-open_in_new` | U+F03CC | `↗` | `^` |
 | Folded item | `nf-md-chevron_right` | U+F0142 | `▸` | `>` |
 | Open item | `nf-md-chevron_down` | U+F0140 | `▾` | `v` |
 | Send | `nf-md-send_outline` | U+F1165 | `⏎` | `<` |
@@ -46,6 +50,16 @@ The code points are those of Nerd Fonts 3.5.1, Material Design outline icons (re
 #### Scenario: Agent icon in each form
 - **WHEN** the agent sends the message `ok` and the icon form is `nerd`, then `unicode`, then `ascii`
 - **THEN** the gutter of the message holds U+F167A, then `◇`, then `~`
+
+#### Scenario: Icons of the new rows
+- **WHEN** the icon form is `nerd`, then `unicode`, then `ascii`, and the transcript shows an Explored row, a mode switch row and a Subagent item
+- **THEN** column 1 of the Explored row holds U+F0349, then `⌕`, then `s`
+- **AND** column 1 of the mode switch row holds U+F1396, then `◐`, then `%`
+- **AND** column 1 of the Subagent item holds U+F14DD, then `◈`, then `&`
+
+#### Scenario: No icon of a run
+- **WHEN** a test reads the icon table
+- **THEN** the table has no meaning `Run of tool calls`
 
 ### Requirement: Icon setting
 The setting `ui.icons` SHALL take `auto`, `nerd` or `unicode`. The default SHALL be `auto`.

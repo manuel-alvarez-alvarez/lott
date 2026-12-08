@@ -95,6 +95,15 @@ impl Loop {
     fn line(&mut self, line: &str) {
         let outputs = self.machine.receive(line);
         self.absorb(outputs);
+        // The wire items of the line reach the state as log entries.
+        for item in self.machine.take_wire() {
+            if let Some(entry) = lott_core::diagnostics::LogEntry::from_wire_item(&item) {
+                self.state
+                    .update(Event::Agent(lott_core::AgentEvent::LogEntry(Box::new(
+                        entry,
+                    ))));
+            }
+        }
     }
 
     fn respond(&mut self, id: u64, result: Value) {
@@ -925,3 +934,209 @@ in_both_versions!(
     each_turn_end_raises_the_event_of_its_row,
     an_end_that_sends_a_queued_prompt_raises_no_event,
 );
+
+/// The agent message chunk `text` with the annotation `audience`, if any.
+fn annotated(text: &str, audience: Option<Value>) -> Value {
+    let mut content = json!({ "type": "text", "text": text });
+    if let Some(audience) = audience {
+        content["annotations"] = json!({ "audience": audience });
+    }
+    json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": content })
+}
+
+// Scenario: transcript > Audience of content > Audience table
+#[test]
+fn audience_table() {
+    let rows = [
+        (Some(json!(["user"])), true),
+        (Some(json!(["user", "assistant"])), true),
+        (Some(json!(["assistant"])), false),
+        (Some(json!([])), false),
+        (None, true),
+    ];
+    for version in [Version::V1, Version::V2] {
+        for (audience, shows) in &rows {
+            let mut run = Loop::new(version);
+            run.line(&session_update("s1", annotated("ok", None)));
+            run.line(&session_update("s1", annotated("secret", audience.clone())));
+
+            let text = run.state.export_text().expect("an export");
+            assert!(text.contains("ok"), "{audience:?}: {text}");
+            assert_eq!(text.contains("secret"), *shows, "{audience:?}: {text}");
+        }
+    }
+}
+
+// Scenario: transcript > Audience of content > Hidden tool content
+#[test]
+fn hidden_tool_content() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        let content = |text: &str, audience: Value| {
+            json!({ "type": "content", "content": {
+                "type": "text", "text": text, "annotations": { "audience": audience } } })
+        };
+        let kind = match version {
+            Version::V1 => "tool_call",
+            Version::V2 => "tool_call_update",
+        };
+        run.line(&session_update(
+            "s1",
+            json!({
+                "sessionUpdate": kind,
+                "toolCallId": "t1",
+                "title": "Work",
+                "kind": "other",
+                "status": "completed",
+                "content": [content("debug", json!(["assistant"])), content("shown", json!(["user"]))],
+            }),
+        ));
+
+        let text = run.state.export_text().expect("an export");
+        assert!(text.contains("shown"), "{text}");
+        assert!(!text.contains("debug"), "{text}");
+    }
+}
+
+/// The ignored-message notes of the timeline of `s1`.
+fn ignored_notes(run: &Loop) -> Vec<String> {
+    run.notes()
+        .into_iter()
+        .filter(|(_, text)| text.starts_with("lott ignored"))
+        .map(|(kind, text)| {
+            assert_eq!(kind, NoteKind::Information, "{text}");
+            text
+        })
+        .collect()
+}
+
+fn unknown_update() -> String {
+    session_update("s1", json!({ "sessionUpdate": "cursor_update" }))
+}
+
+// Scenario: diagnostics > Note of ignored messages > Three ignored messages in a turn
+#[test]
+fn three_ignored_messages_in_a_turn() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        run.send("go");
+        for _ in 0..3 {
+            run.line(&unknown_update());
+        }
+
+        assert_eq!(
+            ignored_notes(&run),
+            ["lott ignored 3 messages · F12 log"],
+            "{version:?}"
+        );
+    }
+}
+
+// Scenario: diagnostics > Note of ignored messages > One ignored message
+#[test]
+fn one_ignored_message() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        run.send("go");
+        run.line("this is not a JSON-RPC message");
+
+        assert_eq!(
+            ignored_notes(&run),
+            ["lott ignored 1 message · F12 log"],
+            "{version:?}"
+        );
+    }
+}
+
+// Scenario: diagnostics > Note of ignored messages > Log action with no key
+#[test]
+fn log_action_with_no_key() {
+    use lott_core::Settings;
+    use lott_core::settings::KeyEntries;
+    let mut settings = Settings::default();
+    let entries: KeyEntries = [("app.protocol_log".to_owned(), Vec::new())]
+        .into_iter()
+        .collect();
+    settings.keys = std::collections::BTreeMap::from([("global".to_owned(), entries)]);
+    let mut run = Loop::new(Version::V1);
+    run.state = State::new(settings, Vec::new());
+    run.state.set_directory("/work/app".into());
+    run.state
+        .update(Event::Agent(lott_core::AgentEvent::Connected {
+            name: "Fake Agent".into(),
+        }));
+    run.state
+        .update(Event::Agent(lott_core::AgentEvent::Session(
+            lott_core::model::SessionEvent::Opened {
+                id: "s1".into(),
+                cwd: "/work/app".into(),
+                additional_directories: Vec::new(),
+            },
+        )));
+    run.send("go");
+    run.line("this is not a JSON-RPC message");
+
+    assert_eq!(ignored_notes(&run), ["lott ignored 1 message · /log"]);
+}
+
+// Scenario: diagnostics > Note of ignored messages > Two turns
+#[test]
+fn two_turns() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        run.send("one");
+        run.line(&unknown_update());
+        let id = run.id_of("session/prompt");
+        run.respond(id, json!({ "stopReason": "end_turn" }));
+        run.send("two");
+        run.line(&unknown_update());
+        run.line(&unknown_update());
+
+        assert_eq!(
+            ignored_notes(&run),
+            [
+                "lott ignored 1 message · F12 log",
+                "lott ignored 2 messages · F12 log"
+            ],
+            "{version:?}"
+        );
+    }
+}
+
+// Scenario: diagnostics > Note of ignored messages > Messages outside a turn
+#[test]
+fn messages_outside_a_turn() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        run.line(&unknown_update());
+        run.line(&unknown_update());
+
+        assert_eq!(
+            ignored_notes(&run),
+            ["lott ignored 2 messages · F12 log"],
+            "{version:?}"
+        );
+    }
+}
+
+// Scenario: transcript > Audience of content > Hidden tool content
+#[test]
+fn hidden_tool_content_in_a_permission_request() {
+    for version in [Version::V1, Version::V2] {
+        let mut run = Loop::new(version);
+        let content = |text: &str, audience: Value| {
+            json!({ "type": "content", "content": {
+                "type": "text", "text": text, "annotations": { "audience": audience } } })
+        };
+        let call = json!({
+            "toolCallId": "t1", "title": "Work", "kind": "other", "status": "pending",
+            "content": [content("debug", json!(["assistant"])), content("shown", json!(["user"]))],
+        });
+        let options = json!([{ "optionId": "y", "name": "Yes", "kind": "allow_once" }]);
+        run.line(&permission_request(5, "s1", call, options));
+
+        let text = run.state.export_text().expect("an export");
+        assert!(text.contains("shown"), "{version:?}: {text}");
+        assert!(!text.contains("debug"), "{version:?}: {text}");
+    }
+}

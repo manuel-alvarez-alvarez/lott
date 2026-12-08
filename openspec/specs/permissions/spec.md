@@ -14,7 +14,7 @@ A request for an unknown tool call ID SHALL make the tool call.
 
 #### Scenario: Request for an unknown tool call
 - **WHEN** the agent sends `session/request_permission` with `toolCall` `{"toolCallId":"t9","title":"Write a.txt","kind":"edit"}` and sent no update for `t9` before
-- **THEN** the transcript shows a run row that ends with `○ waits for you`
+- **THEN** the transcript shows a tool row with `Write a.txt` that ends with `○ waits for you`
 - **AND** the band shows `Write a.txt`
 
 #### Scenario: Request changes the title
@@ -261,7 +261,7 @@ A change to or from the full view MUST NOT start the key guard again.
 
 #### Scenario: Raw input in the full view
 - **WHEN** the tool call of the request has `rawInput` `{"command":"rm -rf build"}` and the user opens the full view
-- **THEN** the full view shows `Input` and `"command": "rm -rf build"`
+- **THEN** the full view shows `Input` and `command: rm -rf build`
 
 ### Requirement: Keys of the full view
 In the full view each key of the `dialog` context SHALL keep its effect, with the key guard.
@@ -518,9 +518,13 @@ At the colour depth `none`, the plane SHALL draw as the style reverse, by the ru
 
 ### Requirement: Diff only in the band
 While the band of a request shows the diff of a tool call, the transcript MUST NOT show the lines of that diff.
-When the run of that tool call is open, its tool row SHALL show no diff until the request ends.
+The tool row of that tool call SHALL show no diff until the request ends. After the request, the diff SHALL show under the tool row again.
 The reason is that one diff in two places makes the user read it two times.
 
 #### Scenario: Open run during a request
-- **WHEN** the user opened the run of a tool call, and a permission request for that tool call with a diff of 3 lines opens
+- **WHEN** a permission request for an `edit` tool call with a diff of 3 lines opens
 - **THEN** the screen shows the 3 lines of the diff one time, in the band
+
+#### Scenario: Diff after the answer
+- **WHEN** the user answers a permission request of an `edit` tool call with a diff of 3 lines, with an option of kind `allow_once`
+- **THEN** the 3 lines of the diff show under the tool row of the tool call

@@ -190,13 +190,8 @@ fn each_built_in_theme_gives_a_value_to_each_role() {
             "terminal"
         ]
     );
-    // The fixed themes paint no canvas, no card and no band.
-    let painted = |role: Role| {
-        !matches!(
-            role,
-            Role::CanvasBackground | Role::ThoughtBackground | Role::AttentionBackground
-        )
-    };
+    // The fixed themes paint no canvas.
+    let painted = |role: Role| !matches!(role, Role::CanvasBackground);
     for name in names {
         let theme = Theme::builtin(name, Tone::Dark).expect("a built-in theme");
         for role in Role::ALL {
@@ -335,10 +330,7 @@ fn the_fixed_themes_have_one_rgb_value_for_each_role_and_need_no_correction() {
         assert_eq!(theme.reference(), reference);
         for role in Role::ALL {
             let given = theme.given(*role);
-            if matches!(
-                role,
-                Role::CanvasBackground | Role::ThoughtBackground | Role::AttentionBackground
-            ) {
+            if matches!(role, Role::CanvasBackground) {
                 assert_eq!(given.colour, Colour::Default, "{name} {}", role.name());
                 continue;
             }
@@ -1180,12 +1172,16 @@ fn duet_gives_the_terminal_theme_with_no_correction() {
 fn the_new_roles_of_the_fixed_themes_have_the_values_of_their_rows() {
     for name in ["dark", "light", "dark-colorblind", "light-colorblind"] {
         let theme = Theme::builtin(name, Tone::Dark).expect("a fixed theme");
-        for role in [
-            Role::CanvasBackground,
-            Role::ThoughtBackground,
-            Role::AttentionBackground,
+        assert_eq!(
+            theme.given(Role::CanvasBackground),
+            Value::DEFAULT,
+            "{name} canvas_background"
+        );
+        for (role, source) in [
+            (Role::ThoughtBackground, "thought_background"),
+            (Role::AttentionBackground, "attention_background"),
         ] {
-            assert_eq!(theme.given(role), Value::DEFAULT, "{name} {}", role.name());
+            assert_eq!(theme.given(role), plane(name, source), "{name} {source}");
         }
         for (role, source) in [
             (Role::Attention, Role::Warning),
@@ -1425,4 +1421,55 @@ fn the_latest_report_wins_over_the_start_probe_and_the_variable() {
         find_background(Background::Dark, Some(Tone::Light), None, None),
         Tone::Dark
     );
+}
+
+/// The value of the plane `role` of the theme `name`, from the plane table.
+fn plane(name: &str, role: &str) -> Value {
+    let dark = name.starts_with("dark");
+    let hex = match (dark, role) {
+        (true, "attention_background") => "#2a2416",
+        (true, "thought_background") => "#24242c",
+        (false, "attention_background") => "#fff6e0",
+        (false, "thought_background") => "#f4f4f8",
+        _ => panic!("no plane {role}"),
+    };
+    Value::parse(hex).expect("a colour value")
+}
+
+// Scenario: themes > Planes of the fixed themes > Plane table
+#[test]
+fn plane_table() {
+    for name in ["dark", "dark-colorblind", "light", "light-colorblind"] {
+        let theme = Theme::builtin(name, Tone::Dark).expect("a fixed theme");
+        for role in [Role::AttentionBackground, Role::ThoughtBackground] {
+            assert_eq!(
+                theme.given(role),
+                plane(name, role.name()),
+                "{name} {}",
+                role.name()
+            );
+        }
+    }
+}
+
+// Scenario: themes > Planes of the fixed themes > Contrast on the planes
+#[test]
+fn contrast_on_the_planes() {
+    for name in ["dark", "dark-colorblind", "light", "light-colorblind"] {
+        let theme = Theme::builtin(name, Tone::Dark).expect("a fixed theme");
+        for (text, background) in [
+            (Role::Text, Role::AttentionBackground),
+            (Role::Attention, Role::AttentionBackground),
+            (Role::Text, Role::ThoughtBackground),
+            (Role::Thought, Role::ThoughtBackground),
+        ] {
+            let ratio = contrast(rgb(&theme, text), rgb(&theme, background));
+            assert!(
+                ratio >= 4.5,
+                "{name}: {} on {} has {ratio}",
+                text.name(),
+                background.name()
+            );
+        }
+    }
 }

@@ -344,7 +344,9 @@ pub struct ViewerFrame {
     pub rows: Vec<ViewerRow>,
     /// The width that an item may use, with one column kept for the mark.
     pub text_width: usize,
-    /// The text of the status row.
+    /// The fact of the title rule: `item <n> of <total>`.
+    pub fact: String,
+    /// The text of the status row: the search and its count, or nothing.
     pub status: String,
     /// The timeline has no item to show.
     pub empty: bool,
@@ -356,27 +358,33 @@ pub struct ViewerFrame {
     pub toggle: Option<&'static str>,
 }
 
-/// The status row of the viewer, without the search input.
-pub(crate) fn status_line(session: &Session, search: Option<&Search>, matches: &[Match]) -> String {
+/// The fact of the title rule of the viewer: `item <n> of <total>`.
+pub(crate) fn fact_line(session: &Session) -> String {
     let stops = viewer_stops(session);
     let place = viewer_stop(session)
         .and_then(|cursor| stops.iter().position(|&stop| stop == cursor))
         .map_or(0, |at| at + 1);
-    let mut text = format!("Transcript · item {place} of {}", stops.len());
-    if let Some(search) = search {
-        text.push_str(&format!(" · /{}", search.text));
-        match (&search.current, matches.is_empty()) {
-            (_, true) => text.push_str(" No match"),
-            (Some(current), false) => {
-                let at = matches
-                    .iter()
-                    .position(|found| found >= current)
-                    .unwrap_or(matches.len() - 1)
-                    + 1;
-                text.push_str(&format!(" {at}/{}", matches.len()));
-            }
-            (None, false) => text.push_str(&format!(" {}", matches.len())),
+    format!("item {place} of {}", stops.len())
+}
+
+/// The text of the status row of the viewer, without the search input: the
+/// search and its count. It is empty while no search shows.
+pub(crate) fn status_line(search: Option<&Search>, matches: &[Match]) -> String {
+    let Some(search) = search else {
+        return String::new();
+    };
+    let mut text = format!("/{}", search.text);
+    match (&search.current, matches.is_empty()) {
+        (_, true) => text.push_str(" No match"),
+        (Some(current), false) => {
+            let at = matches
+                .iter()
+                .position(|found| found >= current)
+                .unwrap_or(matches.len() - 1)
+                + 1;
+            text.push_str(&format!(" {at}/{}", matches.len()));
         }
+        (None, false) => text.push_str(&format!(" {}", matches.len())),
     }
     text
 }
@@ -392,7 +400,7 @@ pub(crate) fn frame(
     height: u16,
 ) -> ViewerFrame {
     let spinner_step = face.spinner_step;
-    let rows_room = usize::from(height).saturating_sub(1);
+    let rows_room = usize::from(height).saturating_sub(2);
     let options = render_options(settings, width, face);
     let search = viewer.search.as_ref();
     let matches = search
@@ -401,10 +409,8 @@ pub(crate) fn frame(
         .unwrap_or_default();
     let mut out = ViewerFrame {
         text_width: options.width,
-        status: crate::safety::ascii_form(
-            &status_line(session, search, &matches),
-            settings.ui.ascii,
-        ),
+        fact: fact_line(session),
+        status: crate::safety::ascii_form(&status_line(search, &matches), settings.ui.ascii),
         input: viewer.input.clone(),
         list: viewer
             .list
@@ -423,7 +429,7 @@ pub(crate) fn frame(
                     .collect(),
                 icons: Vec::new(),
                 selected: list.selected,
-                sheet: None,
+                sheet: Some(("Code blocks".to_owned(), list.blocks.len().to_string())),
             })
             .or_else(|| {
                 viewer.media.as_ref().map(|media| ViewerList {

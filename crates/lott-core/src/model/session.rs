@@ -17,9 +17,9 @@ use super::content::{
 use super::field::Field;
 use super::shell::ShellCommand;
 use super::timeline::{
-    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, Notice,
-    PermissionOutcome, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent, ToolKind,
-    ToolStatus,
+    Compaction, CompactionStatus, Item, ItemKey, Location, Message, MessageKind, Note, NoteKind,
+    Notice, PermissionOutcome, SentPrompt, SessionMessage, Timeline, ToolCall, ToolContent,
+    ToolKind, ToolStatus,
 };
 
 /// One conversation with the agent.
@@ -110,6 +110,11 @@ pub struct Session {
     pub interrupting: bool,
     /// The clock of the current turn, on the clock of `lott`.
     turn_clock: Option<TurnClock>,
+    /// The number of turns that began in this session.
+    turns_begun: u64,
+    /// The note of the ignored messages of the turn that runs, or of the time
+    /// outside a turn.
+    ignored_note: Option<IgnoredNote>,
     /// The token use that came before the end of the turn.
     turn_usage: Option<TokenUse>,
     /// The timeline places of the items that the agent dropped, as ranges.
@@ -336,6 +341,8 @@ impl Session {
             setup: Setup::Ready,
             interrupting: false,
             turn_clock: None,
+            turns_begun: 0,
+            ignored_note: None,
             turn_usage: None,
             dimmed: Vec::new(),
             newest_item: None,
@@ -406,6 +413,39 @@ impl Session {
         };
         let name = crate::transcript::tool::call_name(call, self, display);
         format!("{verb} {name}")
+    }
+
+    /// Count one message that `lott` ignored in the note of the turn, or in the
+    /// note of the time outside a turn. `label` is the end of the note, such
+    /// as `F12 log`. The count changes in place.
+    pub(crate) fn note_ignored(&mut self, label: &str, ascii: bool) {
+        let epoch = (self.turns_begun, self.activity() != Activity::Idle);
+        let dot = if ascii { " - " } else { " · " };
+        let text = |count: usize| {
+            let words = if count == 1 { "message" } else { "messages" };
+            format!("lott ignored {count} {words}{dot}{label}")
+        };
+        if let Some(note) = &mut self.ignored_note
+            && note.epoch == epoch
+            && let Some(Item::Note(shown)) = self.timeline.items().get(note.place)
+            && shown.kind == NoteKind::Information
+        {
+            note.count += 1;
+            let count = note.count;
+            if let Item::Note(shown) = self.timeline.at_mut(note.place) {
+                shown.text = text(count);
+            }
+            return;
+        }
+        let place = self.timeline.push(Item::Note(Note {
+            kind: NoteKind::Information,
+            text: text(1),
+        }));
+        self.ignored_note = Some(IgnoredNote {
+            epoch,
+            place,
+            count: 1,
+        });
     }
 
     /// The time of the current turn at `now`, without the time that the
@@ -760,6 +800,7 @@ impl Session {
     fn track_turn(&mut self, before: Activity, now: Instant) {
         let after = self.activity();
         if before == Activity::Idle && after != Activity::Idle {
+            self.turns_begun += 1;
             self.turn_clock.get_or_insert(TurnClock {
                 started: now,
                 paused: Duration::ZERO,
@@ -1086,6 +1127,13 @@ impl Session {
                         *newest = place;
                     } else if *newest > other {
                         *newest -= 1;
+                    }
+                }
+                if let Some(note) = &mut self.ignored_note {
+                    if note.place == other {
+                        self.ignored_note = None;
+                    } else if note.place > other {
+                        note.place -= 1;
                     }
                 }
                 match self.timeline.remove(other) {
@@ -1648,6 +1696,8 @@ pub struct AdvertisedCommand {
     pub name: String,
     pub description: String,
     pub hint: Option<String>,
+    /// The agent offers the entry as a skill, not as a command.
+    pub skill: bool,
 }
 
 /// The context use of a session, in tokens.
@@ -2071,4 +2121,14 @@ pub struct CompactionUpdate {
     pub status: Field<CompactionStatus>,
     pub summary: Field<Vec<ContentBlock>>,
     pub error: Field<String>,
+}
+
+/// The note of the messages that `lott` ignored: the turn that it counts, the
+/// place in the timeline and the count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IgnoredNote {
+    /// The number of turns that began, and whether a turn runs.
+    epoch: (u64, bool),
+    place: usize,
+    count: usize,
 }

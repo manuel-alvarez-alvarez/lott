@@ -440,7 +440,7 @@ fn a_high_priority_entry_shows_a_mark_in_the_row() {
 
 // Scenario: plans > Entry priority > Low and unknown priority
 #[test]
-fn a_low_or_unknown_priority_shows_no_mark() {
+fn a_low_priority_shows_its_mark_and_an_unknown_priority_shows_none() {
     let mut state = state();
     state.update(plan(
         "s1",
@@ -451,7 +451,7 @@ fn a_low_or_unknown_priority_shows_no_mark() {
         ]),
     ));
     state.update(key("ctrl+t"));
-    assert_eq!(live(&state), ["Plan 0/2", "□ a", "□ b"]);
+    assert_eq!(live(&state), ["Plan 0/2", "□ ↓ a", "□ b"]);
 }
 
 fn four_entries() -> Event {

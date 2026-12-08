@@ -326,6 +326,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
     let ViewerFrame {
         rows,
         text_width,
+        fact,
         status,
         empty,
         input,
@@ -335,11 +336,17 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
     let settings = state.settings();
     let theme = Palette::of(state);
     let mark = if settings.ui.ascii { "|" } else { "\u{258c}" };
-    let body = area.height.saturating_sub(1);
+    // The title rule is the first row and the status row is the last row.
+    let body = area.height.saturating_sub(2);
+    let top_y = area.y + 1.min(area.height);
+    frame.render_widget(
+        crate::screen::title_rule(state, "Transcript", Some(&fact), area.width),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
     if empty {
         frame.render_widget(
             Line::from("No items").style(theme.dim()),
-            Rect::new(area.x, area.y, area.width, 1.min(body)),
+            Rect::new(area.x, top_y, area.width, 1.min(body)),
         );
     }
     for (idx, viewer_row) in rows.into_iter().enumerate() {
@@ -349,7 +356,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         if rel_y >= body {
             break;
         }
-        let y = area.y + rel_y;
+        let y = top_y + rel_y;
         let bar = viewer_row
             .marked
             .then(|| Span::styled(mark, theme.text(Role::Accent)));
@@ -368,7 +375,7 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
             &theme,
         );
     }
-    let rows_area = Rect::new(area.x, area.y, area.width, body);
+    let rows_area = Rect::new(area.x, top_y, area.width, body);
     crate::hits::set_viewer(crate::hits::ViewerHit {
         rows: rows_area,
         width: area.width,
@@ -381,14 +388,14 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
         area.width.saturating_sub(1),
         frame,
     );
-    if let Some(list) = list.as_ref().filter(|list| list.sheet.is_some()) {
+    if let Some(list) = list.as_ref() {
         // A sheet: a title rule, and a row for each item with the bar of the
         // selection in column 0, the icon in column 1 and the text from column 4.
         let (title, fact) = list.sheet.clone().unwrap_or_default();
         let height = u16::try_from(list.rows.len() + 1)
             .unwrap_or(u16::MAX)
             .min(body);
-        let top = area.y + body - height;
+        let top = top_y + body - height;
         let rect = Rect::new(area.x, top, area.width, height);
         frame.render_widget(Clear, rect);
         frame.render_widget(
@@ -421,35 +428,13 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
             );
             frame.render_widget(line, row);
         }
-    } else if let Some(list) = list {
-        let height = u16::try_from(list.rows.len() + 2)
-            .unwrap_or(u16::MAX)
-            .min(body);
-        let top = area.y + body - height;
-        let rect = Rect::new(area.x, top, area.width, height);
-        frame.render_widget(Clear, rect);
-        let block = crate::screen::bordered(state)
-            .border_style(theme.text(Role::BorderFocus))
-            .title(Line::styled("Code blocks", theme.text(Role::Accent)));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
-        for (idx, text) in list.rows.iter().enumerate() {
-            let Ok(rel_y) = u16::try_from(idx) else {
-                break;
-            };
-            if rel_y >= inner.height {
-                break;
-            }
-            let line = Line::from(text.clone());
-            let line = if idx == list.selected {
-                line.style(theme.selected())
-            } else {
-                line
-            };
-            frame.render_widget(line, Rect::new(inner.x, inner.y + rel_y, inner.width, 1));
-        }
     }
-    let status_rect = Rect::new(area.x, area.y + body, area.width, 1);
+    let status_rect = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(1),
+        area.width,
+        1,
+    );
     frame.render_widget(Clear, status_rect);
     if let Some(input) = input {
         let text = format!("/{input}");
@@ -463,7 +448,9 @@ pub(crate) fn draw_viewer(state: &State, area: Rect, frame: &mut Frame) {
     } else {
         let hints = viewer_hints(state, toggle);
         let right = lott_core::safety::display_width(&status);
-        let room = usize::from(area.width).saturating_sub(right + 3);
+        // The last column stays empty. The search text, when it shows, takes
+        // its place at the right edge.
+        let room = usize::from(area.width).saturating_sub(if right == 0 { 1 } else { right + 3 });
         frame.render_widget(
             crate::screen::hints_line(state, &hints, u16::try_from(room).unwrap_or(0)),
             status_rect,

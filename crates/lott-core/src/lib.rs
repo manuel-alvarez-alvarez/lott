@@ -1564,6 +1564,9 @@ impl State {
             }
             AgentEvent::LogEntry(entry) => {
                 let ascii = self.settings.ui.ascii;
+                if entry.ignored.is_some() {
+                    self.note_ignored(entry.session.as_ref());
+                }
                 self.protocol_log.push_entry(*entry, ascii);
             }
             AgentEvent::ErrorLine(line) => {
@@ -3772,25 +3775,53 @@ impl State {
         self.commands.push(ModelCommand::Interrupt(id));
     }
 
+    /// Count a message that `lott` ignored in the note of the session that the
+    /// message names, or else of the visible session.
+    fn note_ignored(&mut self, session: Option<&SessionId>) {
+        let label = match self.keymap.first_key("app.protocol_log") {
+            Some(key) => format!("{} log", key.label()),
+            None => "/log".to_owned(),
+        };
+        let ascii = self.settings.ui.ascii;
+        let named = session.is_some_and(|id| self.sessions.get(id).is_some());
+        let target = match session {
+            Some(id) if named => self.sessions.get_mut(id),
+            _ => self.sessions.visible_mut(),
+        };
+        if let Some(target) = target {
+            target.note_ignored(&label, ascii);
+        }
+    }
+
     /// The status row of the visible session at `now`: the text after the
     /// spinner, and whether the spinner shows. `None`: no row.
     pub fn status_row(&self, now: Instant) -> Option<StatusRow> {
         let session = self.on_screen().filter(|session| !session.is_starting())?;
         let elapsed = turn::format_elapsed(session.elapsed(now).unwrap_or_default());
+        let options = if self.settings.ui.ascii {
+            safety::DisplayOptions::ascii()
+        } else {
+            safety::DisplayOptions::unicode()
+        };
+        let act = session.act(options);
+        let dot = if self.settings.ui.ascii {
+            " - "
+        } else {
+            " · "
+        };
         let (spinner, text) = if session.interrupting {
-            (false, "Interrupting".to_owned())
+            (false, format!("{act}{dot}{elapsed}"))
         } else {
             match session.activity() {
                 Activity::Idle => return None,
-                Activity::RequiresAction => (false, "Waiting for you".to_owned()),
+                Activity::RequiresAction => (false, format!("{act}{dot}{elapsed}")),
                 Activity::Unknown => (false, "State unknown".to_owned()),
                 activity => {
                     let name = match (&session.reported, activity) {
                         (ReportedState::Other(name), _) => format!(" ({})", safe_text(name)),
                         _ => String::new(),
                     };
-                    let text = format!("Working{name} {elapsed}");
-                    (true, text)
+                    (true, format!("{act}{name}{dot}{elapsed}"))
                 }
             }
         };
@@ -5661,6 +5692,8 @@ impl State {
             };
             session_list::build_view(
                 &self.session_list,
+                &self.session_index,
+                self.agent_identity().as_deref(),
                 &self.sessions,
                 self.home.as_deref(),
                 self.abilities.list_sessions,
