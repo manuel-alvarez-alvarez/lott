@@ -28,13 +28,17 @@ pub enum SessionScope {
     #[default]
     ThisDirectory,
     AllDirectories,
+    Archived,
 }
 
 impl SessionScope {
-    pub(crate) fn toggle(self) -> Self {
+    /// The scope after this one. The scope `Archived` needs the archive
+    /// capability.
+    pub(crate) fn next(self, archive: bool) -> Self {
         match self {
             SessionScope::ThisDirectory => SessionScope::AllDirectories,
-            SessionScope::AllDirectories => SessionScope::ThisDirectory,
+            SessionScope::AllDirectories if archive => SessionScope::Archived,
+            SessionScope::AllDirectories | SessionScope::Archived => SessionScope::ThisDirectory,
         }
     }
 
@@ -42,6 +46,7 @@ impl SessionScope {
         match self {
             SessionScope::ThisDirectory => "this directory",
             SessionScope::AllDirectories => "all directories",
+            SessionScope::Archived => "archived",
         }
     }
 }
@@ -289,7 +294,10 @@ pub(crate) fn build_view(
     now: SystemTime,
     options: DisplayOptions,
 ) -> SessionListView {
-    let prefix = if can_list {
+    let archived = list.scope == SessionScope::Archived;
+    let prefix = if archived {
+        "Archived sessions"
+    } else if can_list {
         "Sessions"
     } else {
         "Sessions known to lott"
@@ -297,12 +305,18 @@ pub(crate) fn build_view(
     let header =
         crate::safety::ascii_form(&format!("{prefix} · {}", list.scope.label()), options.ascii);
     let needle = list.filter.to_lowercase();
-    let show_dir = list.scope == SessionScope::AllDirectories;
+    let show_dir = list.scope != SessionScope::ThisDirectory;
 
     let mut rows = Vec::new();
     let mut live_ids: HashSet<&SessionId> = HashSet::new();
 
-    for (place, session) in sessions.live_entries() {
+    // The archived scope shows only the sessions of the responses.
+    let live_entries = if archived {
+        Vec::new()
+    } else {
+        sessions.live_entries().collect()
+    };
+    for (place, session) in live_entries {
         if !session.id.0.is_empty() {
             live_ids.insert(&session.id);
         }

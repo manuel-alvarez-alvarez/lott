@@ -366,6 +366,7 @@ fn second_32000_from_session_list_keeps_session_new_as_failed_action(version: Ve
     let out = h.machine.command(ModelCommand::ListSessions {
         cwd: None,
         cursor: None,
+        archived: false,
     });
     h.apply(out);
     let list_id = h.last("session/list")["id"].as_u64().unwrap();

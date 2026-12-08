@@ -449,6 +449,8 @@ pub struct State {
     session_index: SessionIndex,
     /// The stored sessions that `lott` opens.
     opening: HashMap<SessionId, session_ops::Opening>,
+    /// The archived session that `lott` opens after `session/unarchive`.
+    unarchiving: Option<StoredSession>,
     /// The open confirmation of `sessions`.
     confirmation: Option<session_ops::Confirmation>,
     /// The open input of `session.rename`.
@@ -1522,6 +1524,13 @@ impl State {
             AgentEvent::ProviderSetFailed { id, text } => self.provider_set_failed(&id, &text),
             AgentEvent::ProviderDisabled => self.provider_disabled(),
             AgentEvent::SessionError { session, text } => {
+                if self
+                    .unarchiving
+                    .as_ref()
+                    .is_some_and(|stored| stored.id == session)
+                {
+                    self.unarchiving = None;
+                }
                 self.sessions.push_note(
                     &session,
                     model::Note {
@@ -1534,6 +1543,8 @@ impl State {
                 self.error = Some(text);
             }
             AgentEvent::SessionDeleted(id) => self.session_deleted(&id),
+            AgentEvent::SessionArchived(id) => self.session_archived(&id),
+            AgentEvent::SessionUnarchived { id, found } => self.session_unarchived(&id, found),
             AgentEvent::TitleSet { session, title } => self.title_set(&session, title),
             AgentEvent::Message(text) => {
                 self.say(text.clone());
@@ -1581,6 +1592,7 @@ impl State {
                 self.pending_options.clear();
                 self.pending_defaults.clear();
                 self.session_list.loading = None;
+                self.unarchiving = None;
                 self.reopen_after_login = None;
                 self.reopening = None;
                 self.post_login_action = None;
@@ -1835,6 +1847,7 @@ impl State {
             }
             "prompt.paste_image" if self.composer().shell_mode() => Some(NO_IMAGES_IN_SHELL),
             "session.new" | "session.fork" | "session.rename" | "session.delete"
+            | "session.archive"
                 if disconnected =>
             {
                 Some("The agent is not connected")
@@ -1848,6 +1861,9 @@ impl State {
             }
             "session.delete" if !self.abilities.delete_session => {
                 Some("The agent cannot delete a session")
+            }
+            "session.archive" if !self.abilities.archive => {
+                Some("The agent cannot archive a session")
             }
             "session.mode"
             | "session.mode_cycle"
@@ -2705,6 +2721,7 @@ impl State {
             self.pending_starts += 1;
         }
         self.connection.restart();
+        self.unarchiving = None;
         // The agent that would answer a setup request is gone.
         self.commands.clear();
         if let Some(failed) = self.sessions.drop_starting().pop()
@@ -2770,6 +2787,7 @@ impl State {
             "session.fork" => self.fork_action(),
             "session.rename" => self.rename_action(argument),
             "session.delete" => self.delete_action(),
+            "session.archive" => self.archive_action(),
             "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Confirm) => self.confirm_yes(),
             "confirm.no" if self.focus() == Focus::Dialog(Dialog::Confirm) => self.confirm_no(),
             "session.config" => {
@@ -5720,10 +5738,14 @@ impl State {
         }
         let cwd = (self.session_list.scope == SessionScope::ThisDirectory)
             .then(|| self.effective_run_dir());
+        let archived = self.session_list.scope == SessionScope::Archived;
         self.session_list.error = None;
         self.session_list.loading = Some(cursor.clone());
-        self.commands
-            .push(ModelCommand::ListSessions { cwd, cursor });
+        self.commands.push(ModelCommand::ListSessions {
+            cwd,
+            cursor,
+            archived,
+        });
     }
 
     fn maybe_load_next_session_page(&mut self) {
@@ -5791,7 +5813,7 @@ impl State {
                 }
             }
             "sessions.scope" => {
-                self.session_list.scope = self.session_list.scope.toggle();
+                self.session_list.scope = self.session_list.scope.next(self.abilities.archive);
                 self.session_list.clear_stored();
                 self.stored_from_index();
                 if matches!(self.connection, Connection::Connected { .. })
@@ -5821,7 +5843,11 @@ impl State {
                         .find(|stored| stored.id == *id)
                         .cloned();
                     if let Some(stored) = stored {
-                        self.open_stored(stored);
+                        if self.session_list.scope == SessionScope::Archived {
+                            self.open_archived(stored);
+                        } else {
+                            self.open_stored(stored);
+                        }
                     }
                 }
                 Some(
@@ -6392,6 +6418,8 @@ fn command_session(command: &ModelCommand) -> Option<&SessionId> {
         | ModelCommand::ReopenSession { .. }
         | ModelCommand::ForkSession { .. }
         | ModelCommand::DeleteSession(_)
+        | ModelCommand::ArchiveSession(_)
+        | ModelCommand::UnarchiveSession(_)
         | ModelCommand::ListSessions { .. }
         | ModelCommand::SetProvider { .. }
         | ModelCommand::ListProviders

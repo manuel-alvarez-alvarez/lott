@@ -651,6 +651,7 @@ fn no_method_is_sent_without_its_gate() {
         ModelCommand::ListSessions {
             cwd: None,
             cursor: None,
+            archived: false,
         },
         ModelCommand::DeleteSession(s1()),
         ModelCommand::ForkSession {
@@ -815,6 +816,7 @@ fn a_capability_of_the_wrong_type_is_absent() {
     agent.link.send(ModelCommand::ListSessions {
         cwd: None,
         cursor: None,
+        archived: false,
     });
     // The next request shows that `lott` handled the commands before it.
     agent.link.send(ModelCommand::NewSession {

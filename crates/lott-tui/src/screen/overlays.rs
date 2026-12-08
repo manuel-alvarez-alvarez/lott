@@ -226,6 +226,8 @@ fn title_and_fact(state: &State, overlay: Overlay) -> (String, Option<String>) {
             Some(list) => {
                 let title = if list.header.starts_with("Sessions known to lott") {
                     "Sessions known to lott"
+                } else if list.header.starts_with("Archived sessions") {
+                    "Archived sessions"
                 } else {
                     "Sessions"
                 };
@@ -1123,7 +1125,7 @@ fn draw_session_list(state: &State, area: Rect, wall: SystemTime, frame: &mut Fr
         return false;
     };
     let ascii = state.settings().ui.ascii;
-    let all = list.scope == lott_core::SessionScope::AllDirectories;
+    let all = list.scope != lott_core::SessionScope::ThisDirectory;
     let mut parts: Vec<Vec<String>> = Vec::new();
     for row in &list.rows {
         match row {

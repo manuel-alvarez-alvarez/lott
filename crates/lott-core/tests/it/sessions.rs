@@ -1144,6 +1144,7 @@ fn opening_session_list_requests_this_directory_with_no_cursor() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: None,
+            archived: false,
         }]
     );
 }
@@ -1170,6 +1171,7 @@ fn tab_in_session_list_switches_to_all_directories_and_drops_previous_stored_row
         [ModelCommand::ListSessions {
             cwd: None,
             cursor: None,
+            archived: false,
         }]
     );
     let view = state.session_list().unwrap();
@@ -1193,6 +1195,7 @@ fn second_tab_in_session_list_switches_back_to_this_directory() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: None,
+            archived: false,
         }]
     );
     assert_eq!(
@@ -1288,6 +1291,7 @@ fn moving_within_five_rows_of_end_requests_the_next_page_and_shows_loading() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: Some("c2".into()),
+            archived: false,
         }]
     );
     let view = state.session_list().unwrap();
@@ -1338,6 +1342,7 @@ fn short_first_page_requests_next_page_immediately() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: Some("c2".into()),
+            archived: false,
         }]
     );
     assert_eq!(
@@ -1402,6 +1407,7 @@ fn enter_on_error_row_retries_the_failed_request_with_same_cursor() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: Some("c2".into()),
+            archived: false,
         }]
     );
 }
@@ -1489,6 +1495,7 @@ fn filter_leaving_few_rows_requests_the_next_page() {
         [ModelCommand::ListSessions {
             cwd: Some(PathBuf::from("/work/app")),
             cursor: Some("c2".into()),
+            archived: false,
         }]
     );
 }

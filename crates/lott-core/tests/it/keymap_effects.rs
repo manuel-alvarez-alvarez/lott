@@ -864,6 +864,7 @@ fn sessions() -> State {
             fork_session: true,
             rename_session: true,
             close_session: true,
+            archive: true,
             ..Abilities::default()
         },
         auth_methods: Vec::new(),
@@ -908,7 +909,8 @@ fn stored(row: &SessionListRow) -> bool {
 // Scenario: keymap > Default keys of the session list > Session list key table
 #[test]
 fn each_key_of_the_session_list_key_table_has_its_effect() {
-    // sessions.scope: `tab` changes between this directory and all directories.
+    // sessions.scope: `tab` changes between this directory and all directories,
+    // and with the archive capability also to `Archived`.
     let mut state = sessions();
     assert_eq!(
         state.session_list().unwrap().scope,
@@ -919,6 +921,8 @@ fn each_key_of_the_session_list_key_table_has_its_effect() {
         state.session_list().unwrap().scope,
         SessionScope::AllDirectories
     );
+    press(&mut state, &["tab"]);
+    assert_eq!(state.session_list().unwrap().scope, SessionScope::Archived);
     press(&mut state, &["tab"]);
     assert_eq!(
         state.session_list().unwrap().scope,
@@ -997,6 +1001,15 @@ fn each_key_of_the_session_list_key_table_has_its_effect() {
             "{delete}"
         );
     }
+    // session.archive archives the selected stored session, with no confirmation.
+    let mut state = sessions();
+    select(&mut state, stored);
+    press(&mut state, &["ctrl+a"]);
+    assert!(
+        commands(&mut state)
+            .iter()
+            .any(|command| matches!(command, ModelCommand::ArchiveSession(id) if id.0 == "old"))
+    );
     // The keys of the list context: `down` and `up` select, `esc` closes.
     let mut state = sessions();
     let first = state.session_list().unwrap().selected;

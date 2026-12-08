@@ -22,6 +22,10 @@ const CLOSE_FIRST: &str = "Close the session before you delete it";
 const NO_MORE_DIRECTORIES: &str = "The agent does not take more directories";
 /// The placeholder of the empty composer of a lost session.
 pub const LOST_PLACEHOLDER: &str = "The agent lost this session · /new";
+/// The text of the archive confirmation of an idle live session.
+const ARCHIVE_IDLE_QUESTION: &str = "Archive this session? It is closed first.";
+/// The text of the archive confirmation of a busy live session.
+const ARCHIVE_BUSY_QUESTION: &str = "Archive this session? It still works.";
 /// The text of the delete confirmation.
 const DELETE_QUESTION: &str = "Delete this session for ever?";
 
@@ -30,6 +34,7 @@ const DELETE_QUESTION: &str = "Delete this session for ever?";
 pub(crate) enum ConfirmAction {
     Close(SessionId),
     Delete(SessionId),
+    Archive(SessionId),
 }
 
 /// An open confirmation of `sessions`.
@@ -99,6 +104,7 @@ impl State {
         self.confirmation.as_ref().map(|c| match c.action {
             ConfirmAction::Close(_) => "Close session",
             ConfirmAction::Delete(_) => "Delete session",
+            ConfirmAction::Archive(_) => "Archive session",
         })
     }
 
@@ -244,6 +250,11 @@ impl State {
                 }
             }
             ConfirmAction::Delete(id) => self.commands.push(ModelCommand::DeleteSession(id)),
+            ConfirmAction::Archive(id) => {
+                if self.sessions.get(&id).is_some() {
+                    self.commands.push(ModelCommand::ArchiveSession(id));
+                }
+            }
         }
     }
 
@@ -275,6 +286,73 @@ impl State {
     /// The agent deleted the stored session `id`, or no longer has it.
     pub(crate) fn session_deleted(&mut self, id: &SessionId) {
         self.forget_stored(id);
+    }
+
+    // Archive.
+
+    /// `session.archive` on the selected row of the session list. In the scope
+    /// `Archived`, it puts the session back.
+    pub(crate) fn archive_action(&mut self) {
+        if self.views.overlay() != Some(Overlay::SessionList) {
+            return;
+        }
+        let archived_scope = self.session_list.scope == SessionScope::Archived;
+        match self.action_target() {
+            Target::Stored(stored) if archived_scope => {
+                self.commands
+                    .push(ModelCommand::UnarchiveSession(stored.id));
+            }
+            Target::Stored(stored) => {
+                self.commands.push(ModelCommand::ArchiveSession(stored.id));
+            }
+            Target::Live(place) => {
+                let Some(session) = self.sessions.at_place(&place) else {
+                    return;
+                };
+                if session.is_starting() || session.is_loading() {
+                    return self.say(NOT_READY.to_owned());
+                }
+                let text = if session.activity() == Activity::Idle {
+                    ARCHIVE_IDLE_QUESTION
+                } else {
+                    ARCHIVE_BUSY_QUESTION
+                };
+                self.confirmation = Some(Confirmation {
+                    text: text.to_owned(),
+                    action: ConfirmAction::Archive(session.id.clone()),
+                });
+                self.views.open_dialog(Dialog::Confirm);
+            }
+            Target::None => {}
+        }
+    }
+
+    /// The agent archived the session `id`, or no longer has it. A live
+    /// session left the live set before this event.
+    pub(crate) fn session_archived(&mut self, id: &SessionId) {
+        self.forget_stored(id);
+    }
+
+    /// The agent put the session `id` back, or no longer has it.
+    pub(crate) fn session_unarchived(&mut self, id: &SessionId, found: bool) {
+        self.session_list.stored.retain(|stored| stored.id != *id);
+        if let Some(stored) = self.unarchiving.take_if(|stored| stored.id == *id) {
+            if found {
+                self.open_stored(stored);
+            } else {
+                self.say(UNKNOWN_SESSION.to_owned());
+            }
+        }
+    }
+
+    /// `list.accept` on an archived row: put the session back, and then open it.
+    pub(crate) fn open_archived(&mut self, stored: StoredSession) {
+        if let Some(message) = self.open_blocker() {
+            return self.say(message);
+        }
+        self.commands
+            .push(ModelCommand::UnarchiveSession(stored.id.clone()));
+        self.unarchiving = Some(stored);
     }
 
     /// Remove the stored session `id` from the session list and the index.
@@ -562,14 +640,8 @@ impl State {
 
     /// `list.accept` on a stored row: open the session in its own directory.
     pub(crate) fn open_stored(&mut self, stored: StoredSession) {
-        if !self.connected() {
-            return self.say(NOT_CONNECTED.to_owned());
-        }
-        if let Some(message) = self.live_limit_message() {
+        if let Some(message) = self.open_blocker() {
             return self.say(message);
-        }
-        if !self.abilities.load_session && !self.abilities.resume_session {
-            return self.say(CANNOT_OPEN.to_owned());
         }
         let opening = Opening {
             return_to: self.sessions.visible_at(),
@@ -582,6 +654,20 @@ impl State {
             cwd: stored.cwd,
             additional_directories: self.additional_dirs.clone(),
         });
+    }
+
+    /// The reason that a stored session cannot open now.
+    fn open_blocker(&self) -> Option<String> {
+        if !self.connected() {
+            return Some(NOT_CONNECTED.to_owned());
+        }
+        if let Some(message) = self.live_limit_message() {
+            return Some(message);
+        }
+        if !self.abilities.load_session && !self.abilities.resume_session {
+            return Some(CANNOT_OPEN.to_owned());
+        }
+        None
     }
 
     /// The open request of `id` is out: the loading session shows.
@@ -722,7 +808,7 @@ impl State {
     /// Fill the stored rows of the session list from the local index, when
     /// the agent cannot list sessions.
     pub(crate) fn stored_from_index(&mut self) {
-        if self.abilities.list_sessions {
+        if self.abilities.list_sessions || self.session_list.scope == SessionScope::Archived {
             return;
         }
         let Some(agent) = self.agent_identity() else {
@@ -835,6 +921,7 @@ impl State {
                     self.commands.push(ModelCommand::ListSessions {
                         cwd: Some(self.effective_run_dir()),
                         cursor: None,
+                        archived: false,
                     });
                 } else {
                     let stored = self
@@ -881,6 +968,7 @@ impl State {
             self.commands.push(ModelCommand::ListSessions {
                 cwd: Some(self.effective_run_dir()),
                 cursor: Some(cursor),
+                archived: false,
             });
             return;
         }

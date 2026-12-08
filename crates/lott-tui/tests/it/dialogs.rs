@@ -654,6 +654,32 @@ fn the_close_confirmation_is_a_band_with_the_title_close_session() {
     assert!(footer(&text).starts_with(" Enter yes  Esc no"), "{text:#?}");
 }
 
+// Scenario: sessions > Confirmation dialog > Title table
+#[test]
+fn the_archive_confirmation_is_a_band_with_the_title_archive_session() {
+    let now = Instant::now();
+    let mut state = busy_session(now);
+    state.update(Event::Agent(AgentEvent::Abilities {
+        abilities: Abilities {
+            archive: true,
+            ..Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    }));
+    press(&mut state, "f2", now);
+    state.update_at(Event::Run(action::action("session.archive").unwrap()), now);
+    let buffer = draw(&state, 80, 24);
+    let text = rows_of(&buffer);
+    let (x, y) = find(&buffer, "Archive session");
+    assert_eq!((x, buffer[(0, y)].symbol()), (4, "▌"));
+    assert!(
+        text.iter()
+            .any(|row| row.contains("Archive this session? It still works.")),
+        "{text:#?}"
+    );
+    assert!(footer(&text).starts_with("Enter yes  Esc no"), "{text:#?}");
+}
+
 // Scenario: app-shell > Colours of a band > Colours of a request band
 #[test]
 fn a_request_band_has_the_attention_bar_on_the_attention_plane() {

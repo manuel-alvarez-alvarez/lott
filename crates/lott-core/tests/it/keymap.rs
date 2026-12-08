@@ -198,6 +198,7 @@ const SESSIONS: &[Row] = &[
     ("session.fork", &["ctrl+f"]),
     ("session.close", &["ctrl+w"]),
     ("session.delete", &["delete", "ctrl+d"]),
+    ("session.archive", &["ctrl+a"]),
 ];
 
 const DIALOG: &[Row] = &[

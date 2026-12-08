@@ -124,10 +124,10 @@ Requirements:
 
 Part `archive`.
 
-- [ ] 3.1 Archive the selected row with `session.archive`, with the confirmation of a live row.
-- [ ] 3.2 Add the scope `Archived` to the cycle of `sessions.scope`, with the filter `archived`, and put a session back with the same key.
-- [ ] 3.3 Open an archived row by `session/unarchive` and then the open request.
-- [ ] 3.4 Hide the actions, the scope and the filter when the agent has no archive capability.
+- [x] 3.1 Archive the selected row with `session.archive`, with the confirmation of a live row.
+- [x] 3.2 Add the scope `Archived` to the cycle of `sessions.scope`, with the filter `archived`, and put a session back with the same key.
+- [x] 3.3 Open an archived row by `session/unarchive` and then the open request.
+- [x] 3.4 Hide the actions, the scope and the filter when the agent has no archive capability.
 
 Requirements:
 

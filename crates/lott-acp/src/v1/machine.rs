@@ -138,6 +138,10 @@ enum Pending {
     Close(SessionId),
     /// `session/delete`.
     Delete(SessionId),
+    /// `session/archive`. A live session leaves at the result.
+    Archive(SessionId),
+    /// `session/unarchive`.
+    Unarchive(SessionId),
     /// `session/set_title`, with the title that `lott` sent. `live`: the
     /// session was live when `lott` sent it.
     Title {
@@ -171,6 +175,8 @@ impl Pending {
             | Pending::Logout
             | Pending::Close(_)
             | Pending::Delete(_)
+            | Pending::Archive(_)
+            | Pending::Unarchive(_)
             | Pending::Title { live: false, .. } => None,
         }
     }
@@ -794,6 +800,36 @@ impl Machine {
                     Ok(_) => self.event(AgentEvent::SessionDeleted(session)),
                     Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND) => {
                         self.event(AgentEvent::SessionDeleted(session));
+                    }
+                    Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
+                }
+                true
+            }
+            Pending::Archive(session) => {
+                match outcome {
+                    Ok(_) => {
+                        self.closed(&session);
+                        self.event(AgentEvent::SessionArchived(session));
+                    }
+                    Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND) => {
+                        self.closed(&session);
+                        self.event(AgentEvent::SessionArchived(session));
+                    }
+                    Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
+                }
+                true
+            }
+            Pending::Unarchive(session) => {
+                match outcome {
+                    Ok(_) => self.event(AgentEvent::SessionUnarchived {
+                        id: session,
+                        found: true,
+                    }),
+                    Err(error) if error.code == code(ErrorCode::RESOURCE_NOT_FOUND) => {
+                        self.event(AgentEvent::SessionUnarchived {
+                            id: session,
+                            found: false,
+                        });
                     }
                     Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
                 }
@@ -1442,11 +1478,38 @@ impl Machine {
                     );
                 }
             }
-            ModelCommand::ListSessions { cwd, cursor } => {
+            ModelCommand::ArchiveSession(id) => {
+                if self.abilities.archive {
+                    let tracked = ModelCommand::ArchiveSession(id.clone());
+                    let params = json!({ "sessionId": id.0 });
+                    let pending = Pending::Archive(id);
+                    self.request_tracked("session/archive", params, pending, Some(tracked), retry);
+                }
+            }
+            ModelCommand::UnarchiveSession(id) => {
+                if self.abilities.archive {
+                    let tracked = ModelCommand::UnarchiveSession(id.clone());
+                    let params = json!({ "sessionId": id.0 });
+                    let pending = Pending::Unarchive(id);
+                    self.request_tracked(
+                        "session/unarchive",
+                        params,
+                        pending,
+                        Some(tracked),
+                        retry,
+                    );
+                }
+            }
+            ModelCommand::ListSessions {
+                cwd,
+                cursor,
+                archived,
+            } => {
                 if self.abilities.list_sessions {
                     let tracked = ModelCommand::ListSessions {
                         cwd: cwd.clone(),
                         cursor: cursor.clone(),
+                        archived,
                     };
                     let mut params = serde_json::Map::new();
                     if let Some(cwd) = cwd {
@@ -1454,6 +1517,9 @@ impl Machine {
                     }
                     if let Some(cursor) = cursor {
                         params.insert("cursor".into(), json!(cursor));
+                    }
+                    if archived && self.abilities.archive {
+                        params.insert("archived".into(), json!("only"));
                     }
                     let id = self.request_tracked(
                         "session/list",
@@ -1714,6 +1780,8 @@ impl Machine {
         if !self.sessions.contains_key(id) {
             return;
         }
+        let family = self.family(id);
+        self.cancel_waiting(|waiting| waiting.session.as_ref().is_some_and(|s| family.contains(s)));
         self.forget(id);
         self.session_event(SessionEvent::Closed { id: id.clone() });
     }

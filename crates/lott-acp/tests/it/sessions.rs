@@ -11,13 +11,18 @@ use lott_core::{AgentEvent, ModelCommand};
 use serde_json::{Value, json};
 
 fn connected_machine(version: Version, list: bool) -> Machine {
-    let mut machine = Machine::new(version, "fake");
-    let _ = machine.start();
     let capabilities = if list {
-        json!({ "sessionCapabilities": { "list": {} } })
+        json!({ "list": {} })
     } else {
         json!({})
     };
+    connected_machine_with(version, capabilities)
+}
+
+fn connected_machine_with(version: Version, session_capabilities: Value) -> Machine {
+    let mut machine = Machine::new(version, "fake");
+    let _ = machine.start();
+    let capabilities = json!({ "sessionCapabilities": session_capabilities });
     let response = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -58,6 +63,7 @@ fn list_sessions_sends_cwd_and_cursor_when_given(version: Version) {
     let first = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
         cursor: None,
+        archived: false,
     }));
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["method"], "session/list");
@@ -66,10 +72,42 @@ fn list_sessions_sends_cwd_and_cursor_when_given(version: Version) {
     let second = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: None,
         cursor: Some("c2".into()),
+        archived: false,
     }));
     assert_eq!(second.len(), 1);
     assert_eq!(second[0]["method"], "session/list");
     assert_eq!(second[0]["params"], json!({ "cursor": "c2" }));
+}
+
+// Scenario: sessions > Archived scope > Open the scope
+fn the_archived_filter_goes_with_each_page_of_one_list(version: Version) {
+    let mut machine = connected_machine_with(version, json!({ "list": {}, "archive": {} }));
+    let first = sent_json(machine.command(ModelCommand::ListSessions {
+        cwd: None,
+        cursor: None,
+        archived: true,
+    }));
+    assert_eq!(first[0]["params"], json!({ "archived": "only" }));
+    let next = sent_json(machine.command(ModelCommand::ListSessions {
+        cwd: None,
+        cursor: Some("c2".into()),
+        archived: true,
+    }));
+    assert_eq!(
+        next[0]["params"],
+        json!({ "archived": "only", "cursor": "c2" })
+    );
+}
+
+// Scenario: sessions > Archive without the capability > Tab without the capability
+fn the_archived_filter_needs_the_capability(version: Version) {
+    let mut machine = connected_machine_with(version, json!({ "list": {} }));
+    let sent = sent_json(machine.command(ModelCommand::ListSessions {
+        cwd: None,
+        cursor: None,
+        archived: true,
+    }));
+    assert_eq!(sent[0]["params"], json!({}));
 }
 
 fn list_sessions_error_emits_session_list_failed(version: Version) {
@@ -77,6 +115,7 @@ fn list_sessions_error_emits_session_list_failed(version: Version) {
     let sent = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
         cursor: Some("c2".into()),
+        archived: false,
     }));
     let id = sent[0]["id"].clone();
 
@@ -98,10 +137,12 @@ fn stale_list_sessions_response_is_ignored_after_a_newer_request(version: Versio
     let first = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: Some(PathBuf::from("/work/app")),
         cursor: None,
+        archived: false,
     }));
     let second = sent_json(machine.command(ModelCommand::ListSessions {
         cwd: None,
         cursor: None,
+        archived: false,
     }));
 
     // Reply to the first (stale) request after the second was sent.
@@ -199,6 +240,8 @@ fn invalid_updated_at_in_session_info_update_keeps_the_field(version: Version) {
 
 in_both_versions!(
     list_sessions_sends_cwd_and_cursor_when_given,
+    the_archived_filter_goes_with_each_page_of_one_list,
+    the_archived_filter_needs_the_capability,
     list_sessions_error_emits_session_list_failed,
     stale_list_sessions_response_is_ignored_after_a_newer_request,
     invalid_updated_at_in_session_info_update_keeps_the_field,
@@ -1198,6 +1241,314 @@ mod operations {
         assert_eq!(run.footer(), Some("Close the session before you delete it"));
     }
 
+    // Archive
+
+    fn archivable(version: Version) -> Loop {
+        stored_selected(version, can(&["list", "archive"]))
+    }
+
+    /// The `params` of the last `session/list`.
+    fn list_params(run: &Loop) -> Value {
+        run.last("session/list")["params"].clone()
+    }
+
+    fn header(run: &Loop) -> String {
+        run.state.session_list().expect("the list is open").header
+    }
+
+    // Scenario: sessions > Cycle of the scopes > Full cycle
+    fn full_cycle(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.press("f2");
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            run.press("tab");
+            seen.push(header(&run));
+        }
+        assert_eq!(
+            seen,
+            [
+                "Sessions · all directories",
+                "Archived sessions · archived",
+                "Sessions · this directory"
+            ]
+        );
+    }
+
+    // Scenario: sessions > Archive a session > Archive a stored row
+    fn archive_a_stored_row(version: Version) {
+        let mut run = archivable(version);
+        run.press("ctrl+a");
+        assert_eq!(
+            run.last("session/archive")["params"],
+            json!({ "sessionId": "s9" })
+        );
+        assert!(run.rows().contains(&"s9".to_owned()));
+        run.answer("session/archive", json!({}));
+        assert!(!run.rows().contains(&"s9".to_owned()));
+    }
+
+    // Scenario: sessions > Archive a session > Archive fails
+    fn archive_fails(version: Version) {
+        let mut run = archivable(version);
+        run.press("ctrl+a");
+        run.answer_error("session/archive", -32603, "boom");
+        assert!(run.rows().contains(&"s9".to_owned()));
+        assert_eq!(run.footer(), Some("Error -32603: boom"));
+    }
+
+    // Scenario: sessions > Archive a session > Archive fails
+    fn a_failed_archive_of_a_live_session_writes_an_error_note(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.list_and_select(json!([]), "s1");
+        run.press("ctrl+a");
+        run.press("y");
+        run.answer_error("session/archive", -32603, "boom");
+        assert_eq!(run.notes("s1"), ["Error -32603: boom"]);
+        assert_eq!(run.live(), ["s1"]);
+    }
+
+    // Scenario: sessions > Archive of a live session > Archive a live row
+    fn archive_a_live_row(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.list_and_select(json!([]), "s1");
+        run.press("ctrl+a");
+        assert_eq!(
+            run.state.confirmation_text(),
+            Some("Archive this session? It is closed first.")
+        );
+        assert_eq!(run.state.confirmation_title(), Some("Archive session"));
+        assert!(run.sent("session/archive").is_empty());
+    }
+
+    // Scenario: sessions > Archive of a live session > Live row confirmed
+    fn live_row_confirmed(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.list_and_select(json!([]), "s1");
+        run.press("ctrl+a");
+        run.press("y");
+        assert_eq!(
+            run.last("session/archive")["params"],
+            json!({ "sessionId": "s1" })
+        );
+        run.answer("session/archive", json!({}));
+        assert!(run.live().is_empty());
+        assert!(run.sent("session/close").is_empty());
+    }
+
+    // Scenario: sessions > Archive of a live session > User answers no
+    fn user_answers_no(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.list_and_select(json!([]), "s1");
+        run.press("ctrl+a");
+        run.press("esc");
+        assert!(run.sent("session/archive").is_empty());
+        assert_eq!(run.live(), ["s1"]);
+    }
+
+    /// The list in the scope `Archived`, answered with `sessions`.
+    fn archived_scope(version: Version, capabilities: Value, sessions: Value) -> Loop {
+        let mut run = Loop::session(version, capabilities);
+        run.press("f2");
+        run.answer("session/list", json!({ "sessions": [] }));
+        run.press("tab");
+        run.answer("session/list", json!({ "sessions": [] }));
+        run.press("tab");
+        run.answer("session/list", json!({ "sessions": sessions }));
+        run
+    }
+
+    // Scenario: sessions > Archived scope > Open the scope
+    fn open_the_scope(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.press("f2");
+        run.press("tab");
+        run.press("tab");
+        assert_eq!(list_params(&run), json!({ "archived": "only" }));
+        assert_eq!(header(&run), "Archived sessions · archived");
+    }
+
+    // Scenario: sessions > Archived scope > Live session in the scope
+    fn live_session_in_the_scope(version: Version) {
+        let run = archived_scope(
+            version,
+            can(&["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        assert_eq!(run.rows(), ["s9"]);
+        let view = run.state.session_list().unwrap();
+        assert!(matches!(
+            &view.rows[0],
+            SessionListRow::Stored { directory: Some(dir), .. } if dir == "/work/other"
+        ));
+    }
+
+    // Scenario: sessions > Archived scope > Other scopes
+    fn other_scopes(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.press("f2");
+        assert_eq!(list_params(&run), json!({ "cwd": "/work/app" }));
+        run.press("tab");
+        assert_eq!(list_params(&run), json!({}));
+    }
+
+    // Scenario: sessions > Archived scope > Cycle back
+    fn cycle_back(version: Version) {
+        let mut run = archived_scope(version, can(&["list", "archive"]), json!([]));
+        run.press("tab");
+        assert_eq!(list_params(&run), json!({ "cwd": "/work/app" }));
+    }
+
+    // Scenario: sessions > Put a session back > Put a session back
+    fn put_a_session_back(version: Version) {
+        let mut run = archived_scope(
+            version,
+            can(&["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        run.press("ctrl+a");
+        assert_eq!(
+            run.last("session/unarchive")["params"],
+            json!({ "sessionId": "s9" })
+        );
+        assert_eq!(run.state.confirmation_text(), None);
+        run.answer("session/unarchive", json!({}));
+        assert!(!run.rows().contains(&"s9".to_owned()));
+        assert!(run.sent("session/archive").is_empty());
+    }
+
+    // Scenario: sessions > Open an archived session > Enter on an archived row
+    fn enter_on_an_archived_row(version: Version) {
+        let mut run = archived_scope(
+            version,
+            session_capabilities(true, &["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        run.press("enter");
+        assert_eq!(
+            run.last("session/unarchive")["params"],
+            json!({ "sessionId": "s9" })
+        );
+        assert!(run.sent("session/load").is_empty());
+        assert!(run.sent("session/resume").is_empty());
+        run.answer("session/unarchive", json!({}));
+        // The agent opens with the history: `session/load` in v1, and
+        // `session/resume` with a replay in v2.
+        let open = run.last(run.open_request());
+        assert_eq!(open["params"]["sessionId"], "s9");
+        assert_eq!(open["params"]["cwd"], "/work/other");
+    }
+
+    // Scenario: sessions > Open an archived session > Put back fails
+    fn put_back_fails(version: Version) {
+        let mut run = archived_scope(
+            version,
+            session_capabilities(true, &["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        run.press("enter");
+        run.answer_error("session/unarchive", -32603, "boom");
+        assert!(run.sent("session/load").is_empty());
+        assert!(run.sent("session/resume").is_empty());
+        assert!(run.rows().contains(&"s9".to_owned()));
+        assert_eq!(run.footer(), Some("Error -32603: boom"));
+    }
+
+    // Scenario: sessions > Open an archived session > Put back fails
+    fn an_unknown_archived_session_opens_nothing(version: Version) {
+        let mut run = archived_scope(
+            version,
+            session_capabilities(true, &["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        run.press("enter");
+        run.answer_error("session/unarchive", -32002, "gone");
+        assert!(run.sent("session/load").is_empty());
+        assert!(run.sent("session/resume").is_empty());
+        assert!(!run.rows().contains(&"s9".to_owned()));
+    }
+
+    // Scenario: sessions > Put a session back > Put a session back
+    fn a_restart_forgets_the_open_after_the_put_back(version: Version) {
+        let mut run = archived_scope(
+            version,
+            session_capabilities(true, &["list", "archive"]),
+            json!([stored("s9", "/work/other")]),
+        );
+        run.press("enter");
+        run.exit_agent();
+        run.press("ctrl+a");
+        run.answer("session/unarchive", json!({}));
+        assert!(run.sent("session/load").is_empty());
+        assert!(run.sent("session/resume").is_empty());
+    }
+
+    // Scenario: sessions > Archived scope > Open the scope
+    // Only v1: a v2 agent that archives always lists.
+    #[test]
+    fn the_local_index_does_not_show_in_the_archived_scope() {
+        let version = Version::V1;
+        let entries = vec![entry(AGENT, "s5", "/work/app", 60)];
+        let mut run = Loop::connect_with(version, can(&["archive"]), with_index(entries));
+        run.ready("s1");
+        run.press("f2");
+        run.press("tab");
+        assert!(run.rows().contains(&"s5".to_owned()));
+        run.press("tab");
+        assert!(!run.rows().contains(&"s5".to_owned()));
+    }
+
+    // Scenario: sessions > Archive of a live session > Live row confirmed
+    fn archiving_a_session_answers_its_waiting_request(version: Version) {
+        let mut run = Loop::session(version, can(&["list", "archive"]));
+        run.line(
+            &json!({
+                "jsonrpc": "2.0", "id": 77, "method": "session/request_permission",
+                "params": {
+                    "sessionId": "s1",
+                    "toolCall": { "toolCallId": "t1" },
+                    "options": [{ "optionId": "a", "name": "Allow", "kind": "allow_once" }]
+                }
+            })
+            .to_string(),
+        );
+        run.list_and_select(json!([]), "s1");
+        run.press("ctrl+a");
+        run.press("y");
+        run.answer("session/archive", json!({}));
+        assert!(
+            run.lines
+                .iter()
+                .any(|line| line["id"] == 77 && line.get("result").is_some()),
+            "{:?}",
+            run.lines
+        );
+    }
+
+    // Scenario: sessions > Archive without the capability > Tab without the capability
+    fn tab_without_the_capability(version: Version) {
+        let mut run = Loop::session(version, can(&["list"]));
+        run.press("f2");
+        run.press("tab");
+        run.press("tab");
+        assert_eq!(list_params(&run), json!({ "cwd": "/work/app" }));
+        assert_eq!(header(&run), "Sessions · this directory");
+        assert!(
+            run.sent("session/list")
+                .iter()
+                .all(|request| request["params"].get("archived").is_none())
+        );
+    }
+
+    // Scenario: sessions > Archive without the capability > Archive key without the capability
+    fn archive_key_without_the_capability(version: Version) {
+        let mut run = stored_selected(version, can(&["list"]));
+        let count = run.lines.len();
+        run.press("ctrl+a");
+        assert_eq!(run.lines.len(), count);
+        assert_eq!(run.footer(), Some("The agent cannot archive a session"));
+    }
+
     // Fork a session
 
     // Scenario: sessions > Fork a session > Fork the visible session
@@ -1538,6 +1889,25 @@ mod operations {
         no_delete_without_the_capability,
         a_delete_answered_with_not_found_removes_the_row,
         delete_on_a_live_row_asks_for_a_close,
+        full_cycle,
+        an_unknown_archived_session_opens_nothing,
+        a_restart_forgets_the_open_after_the_put_back,
+        archiving_a_session_answers_its_waiting_request,
+        archive_a_stored_row,
+        archive_fails,
+        a_failed_archive_of_a_live_session_writes_an_error_note,
+        archive_a_live_row,
+        live_row_confirmed,
+        user_answers_no,
+        open_the_scope,
+        live_session_in_the_scope,
+        other_scopes,
+        cycle_back,
+        put_a_session_back,
+        enter_on_an_archived_row,
+        put_back_fails,
+        tab_without_the_capability,
+        archive_key_without_the_capability,
         the_fork_of_the_visible_session_shows_at_once,
         ctrl_f_forks_a_stored_row,
         no_fork_without_the_capability,

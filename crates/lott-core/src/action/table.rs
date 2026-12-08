@@ -713,7 +713,7 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "sessions.scope",
-        description: "Change between this directory and all directories",
+        description: "Change between this directory and all directories, and with the archive capability also to `Archived`",
         slash: None,
         argument: None,
         command: false,
@@ -734,6 +734,14 @@ pub(super) static ACTIONS: &[Action] = &[
         argument: None,
         command: false,
         defaults: &[(Sessions, &["delete", "ctrl+d"])],
+    },
+    Action {
+        id: "session.archive",
+        description: "Archive the selected session, or in the scope `Archived` put it back",
+        slash: None,
+        argument: None,
+        command: false,
+        defaults: &[(Sessions, &["ctrl+a"])],
     },
     Action {
         id: "permission.option_1",

@@ -772,6 +772,7 @@ fn without_sessions_no_session_method_is_sent() {
     run.command(ModelCommand::ListSessions {
         cwd: None,
         cursor: None,
+        archived: false,
     });
     run.command(ModelCommand::OpenSession {
         id: "old".into(),

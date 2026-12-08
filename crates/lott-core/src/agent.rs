@@ -97,6 +97,10 @@ pub enum ModelCommand {
     CloseSession(SessionId),
     /// Delete a stored session.
     DeleteSession(SessionId),
+    /// Archive a session. A live session leaves the live set at the result.
+    ArchiveSession(SessionId),
+    /// Put an archived session back.
+    UnarchiveSession(SessionId),
     /// Set one provider of the agent.
     SetProvider {
         id: String,
@@ -106,10 +110,12 @@ pub enum ModelCommand {
     ListProviders,
     /// Disable one provider until the agent restarts.
     DisableProvider(String),
-    /// Ask for the stored sessions.
+    /// Ask for the stored sessions. With `archived`, ask for the archived
+    /// sessions only. Each page of one list has the same `archived`.
     ListSessions {
         cwd: Option<PathBuf>,
         cursor: Option<String>,
+        archived: bool,
     },
     SetTitle {
         session: SessionId,
@@ -337,6 +343,10 @@ pub enum AgentEvent {
     ProviderDisabled,
     /// The agent deleted the stored session, or no longer has it.
     SessionDeleted(SessionId),
+    /// The agent archived the session, or no longer has it.
+    SessionArchived(SessionId),
+    /// The agent put the session back (`found`), or no longer has it.
+    SessionUnarchived { id: SessionId, found: bool },
     /// The agent set the title of a session, live or stored.
     TitleSet {
         session: SessionId,

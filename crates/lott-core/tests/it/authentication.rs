@@ -258,6 +258,7 @@ fn second_login_need_does_not_replace_failed_action() {
             command: Some(Box::new(ModelCommand::ListSessions {
                 cwd: None,
                 cursor: None,
+                archived: false,
             })),
             retry: false,
         }),

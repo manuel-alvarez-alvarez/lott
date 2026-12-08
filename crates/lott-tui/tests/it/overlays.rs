@@ -301,6 +301,27 @@ fn the_session_list_names_the_local_index_in_its_title() {
     assert!(rows[0].ends_with(" all directories ──"), "{}", rows[0]);
 }
 
+// Scenario: sessions > Archived scope > Open the scope
+#[test]
+fn the_archived_scope_has_its_own_title_and_fact_on_the_title_rule() {
+    let mut state = state();
+    state.update(Event::Agent(AgentEvent::Abilities {
+        abilities: lott_core::Abilities {
+            list_sessions: true,
+            archive: true,
+            ..lott_core::Abilities::default()
+        },
+        auth_methods: Vec::new(),
+    }));
+    send(&mut state, "/sessions");
+    press(&mut state, "tab");
+    press(&mut state, "tab");
+
+    let rows = screen(&state, 80, 24);
+    assert!(rows[0].starts_with("── Archived sessions "), "{}", rows[0]);
+    assert!(rows[0].ends_with(" archived ──"), "{}", rows[0]);
+}
+
 // Scenario: sessions > Row of the session list > Columns of the rows
 #[test]
 fn the_marks_and_the_times_of_the_session_rows_align() {

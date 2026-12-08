@@ -130,6 +130,10 @@ enum Pending {
     Logout,
     Close(SessionId),
     Delete(SessionId),
+    /// `session/archive`. A live session leaves at the result.
+    Archive(SessionId),
+    /// `session/unarchive`.
+    Unarchive(SessionId),
     Title {
         session: SessionId,
         title: String,
@@ -163,6 +167,8 @@ impl Pending {
             | Pending::Logout
             | Pending::Close(_)
             | Pending::Delete(_)
+            | Pending::Archive(_)
+            | Pending::Unarchive(_)
             | Pending::Title { live: false, .. } => None,
         }
     }
@@ -715,6 +721,30 @@ impl Machine {
                     }
                 }
             }
+            Pending::Archive(session) => match outcome {
+                Ok(_) => {
+                    self.closed(&session);
+                    self.event(AgentEvent::SessionArchived(session));
+                }
+                Err(error) if error.code == code(ErrorCode::ResourceNotFound) => {
+                    self.closed(&session);
+                    self.event(AgentEvent::SessionArchived(session));
+                }
+                Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
+            },
+            Pending::Unarchive(session) => match outcome {
+                Ok(_) => self.event(AgentEvent::SessionUnarchived {
+                    id: session,
+                    found: true,
+                }),
+                Err(error) if error.code == code(ErrorCode::ResourceNotFound) => {
+                    self.event(AgentEvent::SessionUnarchived {
+                        id: session,
+                        found: false,
+                    });
+                }
+                Err(error) => self.failed_or_login(Some(&session), &error, command, retry),
+            },
             Pending::Delete(session) => match outcome {
                 Ok(_) => self.event(AgentEvent::SessionDeleted(session)),
                 Err(error) if error.code == code(ErrorCode::ResourceNotFound) => {
@@ -1174,13 +1204,40 @@ impl Machine {
                     self.request_tracked("session/delete", params, pending, Some(tracked), retry);
                 }
             }
-            ModelCommand::ListSessions { cwd, cursor } => {
+            ModelCommand::ArchiveSession(id) => {
+                if self.abilities.archive {
+                    let tracked = ModelCommand::ArchiveSession(id.clone());
+                    let params = json!({ "sessionId": id.0 });
+                    let pending = Pending::Archive(id);
+                    self.request_tracked("session/archive", params, pending, Some(tracked), retry);
+                }
+            }
+            ModelCommand::UnarchiveSession(id) => {
+                if self.abilities.archive {
+                    let tracked = ModelCommand::UnarchiveSession(id.clone());
+                    let params = json!({ "sessionId": id.0 });
+                    let pending = Pending::Unarchive(id);
+                    self.request_tracked(
+                        "session/unarchive",
+                        params,
+                        pending,
+                        Some(tracked),
+                        retry,
+                    );
+                }
+            }
+            ModelCommand::ListSessions {
+                cwd,
+                cursor,
+                archived,
+            } => {
                 if !self.abilities.list_sessions {
                     return;
                 }
                 let tracked = ModelCommand::ListSessions {
                     cwd: cwd.clone(),
                     cursor: cursor.clone(),
+                    archived,
                 };
                 let mut params = serde_json::Map::new();
                 if let Some(cwd) = cwd {
@@ -1188,6 +1245,9 @@ impl Machine {
                 }
                 if let Some(cursor) = cursor {
                     params.insert("cursor".into(), json!(cursor));
+                }
+                if archived && self.abilities.archive {
+                    params.insert("archived".into(), json!("only"));
                 }
                 let params = Value::Object(params);
                 let id = self.request_tracked(
