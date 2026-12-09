@@ -49,7 +49,7 @@ With no mock approach in the repository, `each_mock_approach_has_each_base_scene
 
 Part `transcript`.
 
-- [ ] 2.1 Add the scenes of the group `transcript`.
+- [x] 2.1 Add the scenes of the group `transcript`.
 
 Requirements:
 

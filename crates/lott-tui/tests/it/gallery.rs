@@ -93,20 +93,60 @@ const DIALOGS: [(&str, &str); 19] = [
     ("dialogs-rename", "Rename"),
 ];
 
+/// The ids of the table of the group `transcript`, as the spec writes them.
+const TRANSCRIPT_IDS: [&str; 35] = [
+    "transcript-user-message",
+    "transcript-agent-markdown",
+    "transcript-agent-streaming",
+    "transcript-code-block",
+    "transcript-table",
+    "transcript-table-stacked",
+    "transcript-thoughts",
+    "transcript-explored",
+    "transcript-exploring",
+    "transcript-tool-rows",
+    "transcript-tool-running",
+    "transcript-tool-failed",
+    "transcript-tool-statuses",
+    "transcript-tool-waits",
+    "transcript-tool-kinds",
+    "transcript-tool-think",
+    "transcript-tool-edit-diff",
+    "transcript-tool-new-file",
+    "transcript-tool-diff-cases",
+    "transcript-tool-v2-changes",
+    "transcript-tool-permission-fact",
+    "transcript-tool-content",
+    "transcript-tool-full-detail",
+    "transcript-media",
+    "transcript-subagent",
+    "transcript-shell-command",
+    "transcript-notes",
+    "transcript-notices",
+    "transcript-compaction",
+    "transcript-turn-end",
+    "transcript-question-note",
+    "transcript-sticky-prompt",
+    "transcript-full-detail",
+    "transcript-child-view",
+    "transcript-unsafe-text",
+];
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The example program. Cargo builds it for the tests of the package, and it
-/// lies beside the directory of the test binary.
+/// The example program. Cargo builds it for the tests of the package. It lies
+/// in a directory `examples` of one of the parents of the test binary, which
+/// is `deps` or `build/<package>/<hash>/out`, by the layout of Cargo.
 fn example() -> PathBuf {
-    let mut path = std::env::current_exe().expect("the path of the test binary");
-    path.pop();
-    path.pop();
-    path.push("examples");
-    path.push("gallery");
-    assert!(path.exists(), "the example is not built: {path:?}");
-    path
+    let exe = std::env::current_exe().expect("the path of the test binary");
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join("gallery"))
+        .find(|path| path.is_file());
+    found.unwrap_or_else(|| panic!("the example is not built, from {exe:?}"))
 }
 
 fn run(out: &Path, options: &[&str]) -> Output {
@@ -762,6 +802,19 @@ fn each_sheet_scene_draws() {
         "the scenes of the group, in the order of the table"
     );
     for id in SHEETS_IDS {
+        let scene = scene(id);
+
+        let frame = rows(&gallery::draw(&scene, &base)).join("\n");
+
+        assert!(frame.contains(scene.text), "{id}:\n{frame}");
+    }
+}
+
+// Scenario: gallery > Scenes of the group transcript > Scene table of the group transcript
+#[test]
+fn each_transcript_scene_draws() {
+    let base = Look::default();
+    for id in TRANSCRIPT_IDS {
         let scene = scene(id);
 
         let frame = rows(&gallery::draw(&scene, &base)).join("\n");
