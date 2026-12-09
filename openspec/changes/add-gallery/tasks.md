@@ -77,7 +77,7 @@ Requirements:
 
 Part `dialogs`.
 
-- [ ] 4.1 Add the scenes of the group `dialogs`.
+- [x] 4.1 Add the scenes of the group `dialogs`.
 
 Requirements:
 

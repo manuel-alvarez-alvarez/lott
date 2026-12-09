@@ -67,6 +67,32 @@ const SHEETS_IDS: [&str; 31] = [
     "sheets-providers",
 ];
 
+/// The ids and the text in the frame of the table of the group `dialogs`, as the spec writes them.
+const DIALOGS: [(&str, &str); 19] = [
+    ("dialogs-permission-edit", "Permission · Edit src/parser.rs"),
+    ("dialogs-permission-execute", "cargo test"),
+    ("dialogs-permission-queue", "1 of 2"),
+    ("dialogs-permission-no-option", "Permission"),
+    ("dialogs-permission-full", "Edit src/parser.rs"),
+    ("dialogs-permission-aside", "Permission"),
+    ("dialogs-question-form", "Question"),
+    ("dialogs-question-errors", "required"),
+    ("dialogs-question-url", "example.com"),
+    ("dialogs-question-unsupported", "Question"),
+    ("dialogs-quit", "Quit"),
+    ("dialogs-restart", "Restart"),
+    ("dialogs-consent", "Fake Agent"),
+    ("dialogs-login-command", "login"),
+    ("dialogs-logout", "Log out"),
+    (
+        "dialogs-close-session",
+        "Close this session? It still works.",
+    ),
+    ("dialogs-delete-session", "Delete"),
+    ("dialogs-archive-session", "Archive"),
+    ("dialogs-rename", "Rename"),
+];
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -699,6 +725,20 @@ const CHROME_SCENES: [(&str, &str); 22] = [
 fn each_chrome_scene_draws() {
     let base = Look::default();
     for (id, text) in CHROME_SCENES {
+        let scene = scene(id);
+
+        let frame = rows(&gallery::draw(&scene, &base)).join("\n");
+
+        assert_eq!(scene.text, text, "{id}");
+        assert!(frame.contains(text), "{id}:\n{frame}");
+    }
+}
+
+// Scenario: gallery > Scenes of the group dialogs > Scene table of the group dialogs
+#[test]
+fn each_dialog_scene_draws() {
+    let base = Look::default();
+    for (id, text) in DIALOGS {
         let scene = scene(id);
 
         let frame = rows(&gallery::draw(&scene, &base)).join("\n");
