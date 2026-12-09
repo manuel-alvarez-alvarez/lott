@@ -8,6 +8,7 @@
 | [guardrails.md](guardrails.md) | Tells what each check does and how to repair a failure. |
 | [testing.md](testing.md) | Tells how the tests are laid out, how to run a part of them, and how a test waits. |
 | [references.md](references.md) | Links the outside sources of truth. |
+| [gallery.md](gallery.md) | Tells how to write the gallery of screen states, show its scenes and add a mock approach. |
 | [visual-identity.md](visual-identity.md) | Tells what makes the look of `lott` its own, and why. |
 
 ## Decision records

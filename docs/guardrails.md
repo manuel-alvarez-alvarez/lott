@@ -63,6 +63,7 @@ nextest does not run documentation tests, so `cargo test --doc` runs them.
 | `lott` | `lott-core`, `lott-acp`, `lott-host` and `lott-tui`. |
 | `lott-fake-agent` | No limit. |
 
+- The example program `gallery` of `lott-tui` has no rule of its own. It belongs to `lott-tui`, so the rules of `lott-tui` hold for it. [Gallery](gallery.md) tells what it does.
 - `lott-fake-agent` is test support. Another crate, except `lott-core`, can put it in `[dev-dependencies]`.
 - Only `lott-acp` and `lott-fake-agent` can depend on the ACP SDK (`agent-client-protocol` and `agent-client-protocol-*`).
 - Only `lott-tui` can depend on Ratatui (`ratatui` and `ratatui-*`) or Crossterm (`crossterm` and `crossterm-*`).

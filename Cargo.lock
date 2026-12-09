@@ -1396,6 +1396,8 @@ dependencies = [
  "ratatui",
  "rustix",
  "signal-hook 0.4.6",
+ "tempfile",
+ "vt100",
 ]
 
 [[package]]

@@ -56,6 +56,10 @@ links:
     @{{guard}} "Each relative link in a Markdown page points to a file and heading that exist." "Correct the path or the heading of each link in the list." \
         lychee --offline --include-fragments=anchor-only --hidden --extensions md --root-dir "$PWD" --no-progress .
 
+# Write the gallery of the approach `current` into gallery/current. `docs/gallery.md` tells the options.
+gallery *options:
+    @cargo run --quiet -p lott-tui --example gallery -- {{options}}
+
 # Check the commit messages of the branch.
 commits:
     @scripts/check-commits.sh

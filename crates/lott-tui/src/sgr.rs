@@ -41,6 +41,37 @@ pub fn encode_buffer(buffer: &Buffer) -> Vec<u8> {
     encode(blank.diff(buffer).into_iter())
 }
 
+/// The lines of a whole buffer, one for each row. Each line starts and ends
+/// with a reset, and it holds its cells with SGR sequences only, so a `cat` of
+/// two frames shows them one after the other.
+pub(crate) fn encode_lines(buffer: &Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        out.push_str("\x1b[0m");
+        let mut fg = Color::Reset;
+        let mut bg = Color::Reset;
+        let mut modifier = Modifier::empty();
+        let mut covered = 0;
+        for x in 0..buffer.area.width {
+            if covered > 0 {
+                covered -= 1;
+                continue;
+            }
+            let cell = &buffer[(x, y)];
+            if cell.fg != fg || cell.bg != bg || cell.modifier != modifier {
+                fg = cell.fg;
+                bg = cell.bg;
+                modifier = cell.modifier;
+                style(&mut out, fg, bg, modifier);
+            }
+            out.push_str(cell.symbol());
+            covered = lott_core::safety::display_width(cell.symbol()).saturating_sub(1);
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
 fn style(out: &mut String, fg: Color, bg: Color, modifier: Modifier) {
     out.push_str("\x1b[0");
     for (flag, code) in [

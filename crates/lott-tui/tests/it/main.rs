@@ -15,6 +15,7 @@ mod diagnostics;
 mod dialogs;
 mod diff_review;
 mod elicitation;
+mod gallery;
 mod keymap;
 mod keys;
 mod main_screen;

@@ -32,6 +32,13 @@ It removes the variables that name the terminal that runs the tests, such as `TE
 Without it, a test sees the icons and the methods of that terminal, and fails in one terminal and passes in CI.
 A test that names a terminal sets the variable after the call.
 
+## Gallery tests
+
+`crates/lott-tui/tests/it/gallery.rs` tests the gallery of [Gallery](gallery.md).
+Most tests draw the scenes in memory with `lott_tui::gallery`. The tests of the command run the example program `gallery` with `--out` set to a temporary directory.
+Cargo builds the example for the tests of `lott-tui`, and the tests find it beside the test binary.
+A scene needs a test only for its text: `each_scene_draws_its_text` draws each scene of the code, so a new scene is in it with no new test.
+
 ## Run a part of the tests
 
 The name of a test starts with its module: `keymap::a_changed_key_is_the_key_of_its_hint`.

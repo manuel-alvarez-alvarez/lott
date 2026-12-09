@@ -9,7 +9,7 @@ The [architecture decision](docs/decisions/0006-layered-architecture.md) gives t
 | --- | --- |
 | `lott-core` | Base layer. All other layers of the program build on it. |
 | `lott-acp` | Agent connection. It holds the [protocol seam](#protocol-seam). |
-| `lott-tui` | Terminal user interface. |
+| `lott-tui` | Terminal user interface. It also builds the [gallery](docs/gallery.md) and the example program that writes it. |
 | `lott-host` | Host work: configuration, state, and other operating system work. It is not the terminal or the protocol. |
 | `lott` | The binary. It joins the other layers. |
 | `lott-fake-agent` | Test support: a fake agent. |

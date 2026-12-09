@@ -10,10 +10,10 @@ The tests draw the scenes in memory. Only the tests of the command run the examp
 
 Part `generator and start`.
 
-- [ ] 1.1 Add the module `gallery` to `lott-tui`: the scene list, the fixed content, the state of each scene and the file format. Build each state with the real model code, and draw it with `view_at_time`.
-- [ ] 1.2 Add the example program `gallery` and the recipe `just gallery`, with the options. Put `/gallery/current/` in `.gitignore`.
-- [ ] 1.3 Add the scenes of the group `start`.
-- [ ] 1.4 Add a section on the gallery to `docs/testing.md`.
+- [x] 1.1 Add the module `gallery` to `lott-tui`: the scene list, the fixed content, the state of each scene and the file format. Build each state with the real model code, and draw it with `view_at_time`.
+- [x] 1.2 Add the example program `gallery` and the recipe `just gallery`, with the options. Put `/gallery/current/` in `.gitignore`.
+- [x] 1.3 Add the scenes of the group `start`.
+- [x] 1.4 Add a section on the gallery to `docs/testing.md`.
 
 Requirements:
 

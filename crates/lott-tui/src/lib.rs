@@ -6,6 +6,7 @@
 mod announce;
 mod decoder;
 mod footer;
+pub mod gallery;
 mod hits;
 mod input;
 mod keys;
