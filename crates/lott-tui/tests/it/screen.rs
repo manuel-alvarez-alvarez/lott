@@ -44,9 +44,9 @@ fn the_first_screen_shows_the_name_and_the_version() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  ? keys  / commands         "
     "#);
 }
@@ -79,9 +79,9 @@ fn a_connected_agent_shows_its_name_and_the_session_start() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »  Message Fake Agent                ⏎ "
+    "────────────────────────────────────────"
     " Enter send  ? keys  / commands         "
     "#);
 }
@@ -114,9 +114,9 @@ fn a_failure_shows_its_cause_and_the_error_output() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »  The agent exited · /restart       ⏎ "
+    "────────────────────────────────────────"
     " Enter send  ? keys  / commands         "
     "#);
 }
@@ -152,9 +152,9 @@ fn the_start_view_shows_each_note_below_the_connection() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  ? keys  / commands         "
     "#);
 }

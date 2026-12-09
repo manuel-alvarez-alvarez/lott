@@ -114,12 +114,14 @@ impl LiveArea {
     }
 }
 
-/// The four regions of the main screen, from the top.
+/// The five regions of the main screen, from the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Regions {
     pub transcript: Rect,
     pub live: Rect,
     pub composer: Rect,
+    /// The rule between the composer and the footer.
+    pub footer_rule: Rect,
     pub footer: Rect,
     /// The whole screen.
     pub screen: Rect,
@@ -143,9 +145,10 @@ impl Regions {
     /// all, and a live area that asks for `live_rows` rows.
     pub fn with_composer(area: Rect, composer_rows: u16, live_rows: u16) -> Regions {
         let footer = 1.min(area.height);
+        let footer_rule = 1.min(area.height - footer);
         // The transcript keeps one row.
-        let composer = composer_rows.min(area.height.saturating_sub(footer + 1));
-        let left = area.height - footer - composer;
+        let composer = composer_rows.min(area.height.saturating_sub(footer + footer_rule + 1));
+        let left = area.height - footer - footer_rule - composer;
         let live = live_rows.min(Regions::live_room(left));
         let transcript = left - live;
         let mut y = area.y;
@@ -158,6 +161,7 @@ impl Regions {
             transcript: take(transcript),
             live: take(live),
             composer: take(composer),
+            footer_rule: take(footer_rule),
             footer: take(footer),
             screen: area,
         }

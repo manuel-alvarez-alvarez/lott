@@ -124,20 +124,21 @@ It SHALL write an error message to standard error and exit with status 1.
 - **AND** `lott` exits with status 1
 
 ### Requirement: Main screen regions
-The main screen SHALL have four regions in one column, from the top: the transcript, the live area, the composer and the footer.
-The footer SHALL have one row. The composer SHALL have one rule row and one or more text rows.
+The main screen SHALL have five regions in one column, from the top: the transcript, the live area, the composer, the footer rule and the footer.
+The footer SHALL have one row. The footer rule SHALL have one row. The composer SHALL have one rule row and one or more text rows.
 The live area SHALL have zero to 8 rows. The transcript SHALL have all rows that the other regions leave, and one row or more.
 
 #### Scenario: Idle session with an empty draft
 - **WHEN** the terminal has 80 columns and 24 rows, the session is idle and the draft is empty
 - **THEN** the footer is row 24
-- **AND** the composer has rows 22 and 23, with its rule in row 22
+- **AND** the footer rule is row 23
+- **AND** the composer has rows 21 and 22, with its rule in row 21
 - **AND** the live area has no row
-- **AND** the transcript has rows 1 to 21
+- **AND** the transcript has rows 1 to 20
 
 #### Scenario: Narrow terminal
 - **WHEN** the terminal has 40 columns and 10 rows
-- **THEN** the screen shows the transcript, the composer and the footer
+- **THEN** the screen shows the transcript, the composer, the footer rule and the footer
 - **AND** no row is wider than 40 columns
 
 ### Requirement: Live area rows
@@ -171,7 +172,7 @@ The first screen SHALL show each note that `lott` writes while no session is vis
 
 ### Requirement: Overlays
 Each overlay SHALL be a sheet, with the place, the title and the fact of the overlay table.
-A sheet above the composer SHALL cover the rows above the composer rule. A full sheet SHALL also cover the composer. The footer SHALL stay visible.
+A sheet above the composer SHALL cover the rows above the composer rule. A full sheet SHALL also cover the composer. The footer rule and the footer SHALL stay visible.
 At most one overlay SHALL be open. When an action opens an overlay while a different overlay is open, the open overlay SHALL close first.
 A popup SHALL show directly above the composer rule and SHALL cover at most 8 rows of the transcript.
 
@@ -461,3 +462,21 @@ The reason is that the hints stay in one place when a dialog opens or closes.
 #### Scenario: Hints of a permission band
 - **WHEN** the configuration changes no key and one permission request is open
 - **THEN** the last row of the screen starts with ` Enter answer`
+
+### Requirement: Footer rule
+The footer rule SHALL be `─` in each column from column 0 to the last column, with no label.
+It SHALL have the role of the composer rule, by the requirement `Border colour` of `composer`.
+The footer rule SHALL show also while a dialog or a child view row replaces the composer.
+
+#### Scenario: Footer rule of an idle session
+- **WHEN** the terminal has 80 columns and 24 rows and the composer has the keys
+- **THEN** row 23 is `─` in each of the 80 columns
+- **AND** row 23 has the role `border_focus`
+
+#### Scenario: Footer rule in shell mode
+- **WHEN** the composer is in shell mode
+- **THEN** the footer rule has the role `shell`
+
+#### Scenario: Footer rule under a dialog
+- **WHEN** a permission dialog is open
+- **THEN** the row above the footer is the footer rule

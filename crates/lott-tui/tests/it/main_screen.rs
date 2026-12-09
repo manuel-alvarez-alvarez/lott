@@ -391,8 +391,38 @@ fn the_rule_has_the_border_colour_while_the_composer_has_no_keys() {
     let terminal = draw(&state, 80, 24);
     let buffer = terminal.backend().buffer();
 
-    assert_eq!(buffer[(40, 21)].fg, rgb(0x90959d));
-    assert_eq!(at(buffer, 40, 21), "─");
+    assert_eq!(buffer[(40, 20)].fg, rgb(0x90959d));
+    assert_eq!(at(buffer, 40, 20), "─");
+}
+
+// Scenario: app-shell > Footer rule > Footer rule of an idle session
+#[test]
+fn the_footer_rule_fills_the_row_above_the_footer_in_the_focus_colour() {
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
+    connect(&mut state, "Fake Agent");
+    open(&mut state, "/work");
+
+    let terminal = draw(&state, 80, 24);
+    let buffer = terminal.backend().buffer();
+
+    assert_eq!(row(buffer, 22), "─".repeat(80));
+    assert!((0..80).all(|x| buffer[(x, 22)].fg == rgb(0x3fd6a0)));
+}
+
+// Scenario: app-shell > Footer rule > Footer rule in shell mode
+#[test]
+fn the_footer_rule_has_the_shell_colour_in_shell_mode() {
+    let mut state = State::new(rgb_settings(), Vec::new());
+    state.set_theme_files(vec![rgb_theme::file()]);
+    open(&mut state, "/work");
+    type_text(&mut state, "!");
+
+    let terminal = draw(&state, 80, 24);
+    let buffer = terminal.backend().buffer();
+
+    assert_eq!(row(buffer, 22), "─".repeat(80));
+    assert!((0..80).all(|x| buffer[(x, 22)].fg == rgb(0xc9b2f5)));
 }
 
 // Scenario: composer > Composer row > Composer row at 80 columns
@@ -405,9 +435,9 @@ fn the_composer_row_has_the_user_icon_the_placeholder_and_the_send_icon() {
     let terminal = draw(&state, 80, 24);
     let buffer = terminal.backend().buffer();
 
-    assert_eq!(at(buffer, 1, 22), "»");
-    assert_eq!(at(buffer, 78, 22), "⏎");
-    let text: String = (4..76).map(|x| at(buffer, x, 22)).collect();
+    assert_eq!(at(buffer, 1, 21), "»");
+    assert_eq!(at(buffer, 78, 21), "⏎");
+    let text: String = (4..76).map(|x| at(buffer, x, 21)).collect();
     assert!(text.starts_with("Message Fake Agent"), "{text:?}");
     // The text width is 72 columns: it ends 3 columns before the send icon.
     type_text(&mut state, &"x".repeat(100));
@@ -432,8 +462,8 @@ fn the_composer_row_has_ascii_icons() {
     let terminal = draw(&state, 80, 24);
     let buffer = terminal.backend().buffer();
 
-    assert_eq!(at(buffer, 1, 22), ">");
-    assert_eq!(at(buffer, 78, 22), "<");
+    assert_eq!(at(buffer, 1, 21), ">");
+    assert_eq!(at(buffer, 78, 21), "<");
 }
 
 // Scenario: status-line > Footer items > Protocol of a v2 agent

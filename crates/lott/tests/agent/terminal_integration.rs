@@ -330,13 +330,14 @@ fn rows(terminal: &Terminal) -> Vec<String> {
 /// with no send icon.
 fn composer_lines(terminal: &Terminal) -> Vec<String> {
     let all = rows(terminal);
-    let Some(rule) = all[..all.len() - 1]
+    let Some(rule) = all[..all.len() - 2]
         .iter()
         .rposition(|row| row.starts_with('─'))
     else {
         return Vec::new();
     };
-    all[rule + 1..all.len() - 1]
+    // The footer rule and the footer are the last two rows.
+    all[rule + 1..all.len() - 2]
         .iter()
         .map(|row| {
             let text: String = row.chars().skip(4).collect();

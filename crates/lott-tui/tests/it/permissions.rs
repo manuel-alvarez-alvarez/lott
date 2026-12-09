@@ -114,10 +114,21 @@ fn the_full_view_takes_the_screen_above_the_footer() {
         base + Duration::from_millis(10),
     );
     let rows = screen_rows(&state, 60, 16);
-    // The band takes each row above the footer, and the footer shows the way back.
+    // The band takes each row above the footer rule, and the footer shows the
+    // way back.
     assert!(rows[0].contains("Permission · Edit a.rs"), "{rows:?}");
-    assert!(rows[13].contains("n  No"), "{rows:?}");
+    assert!(rows[12].contains("n  No"), "{rows:?}");
+    assert!(rows[14].starts_with('─'), "{rows:?}");
     assert_eq!(rows[15], " Esc back", "{rows:?}");
+}
+
+// Scenario: app-shell > Footer rule > Footer rule under a dialog
+#[test]
+fn the_footer_rule_stays_above_the_footer_under_a_permission_dialog() {
+    let (state, _) = asking(60, 16);
+    let rows = screen_rows(&state, 60, 16);
+    assert!(rows.iter().any(|row| row.contains("Edit a.rs")), "{rows:?}");
+    assert_eq!(rows[14], "─".repeat(60), "{rows:?}");
 }
 
 #[test]

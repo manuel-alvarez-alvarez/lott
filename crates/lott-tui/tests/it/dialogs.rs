@@ -363,15 +363,15 @@ fn the_full_view_shows_the_back_hint() {
 fn the_composer_row_under_a_band_names_the_dialog_that_waits() {
     let (state, _) = asking(Settings::default(), (80, 24), "Edit a.rs", 0, yes_no());
     let text = screen(&state, 80, 24);
-    assert!(text[22].contains("Answer the request above"), "{text:#?}");
+    assert!(text[21].contains("Answer the request above"), "{text:#?}");
     let (state, _) = questioning(Settings::default(), &["name"], "Which?");
     let text = screen(&state, 80, 24);
-    assert!(text[22].contains("Answer the question above"), "{text:#?}");
+    assert!(text[21].contains("Answer the question above"), "{text:#?}");
     let now = Instant::now();
     let mut state = busy_session(now);
     state.update_at(Event::Run(action::action("app.quit").unwrap()), now);
     let text = screen(&state, 80, 24);
-    assert!(text[22].contains("Answer above"), "{text:#?}");
+    assert!(text[21].contains("Answer above"), "{text:#?}");
 }
 
 // Scenario: elicitation > Layout of a form > Title row of a question
@@ -790,8 +790,8 @@ fn a_band_sits_on_the_composer_row_when_the_draft_has_four_lines() {
     state.update_at(Event::Run(action::action("app.quit").unwrap()), now);
     let text = screen(&state, 80, 24);
     let last = text.len() - 1;
-    assert!(text[last - 1].contains("Answer above"), "{text:#?}");
-    assert_eq!(text[last - 2], "▌", "{text:#?}");
+    assert!(text[last - 2].contains("Answer above"), "{text:#?}");
+    assert_eq!(text[last - 3], "▌", "{text:#?}");
 }
 
 // The warning row and the selected environment row of the login command

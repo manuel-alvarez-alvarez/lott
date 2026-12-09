@@ -362,12 +362,15 @@ fn login_band(state: &State, regions: Regions) -> Option<DialogDraw> {
 
 /// The area of a band of `height` rows. It sits under the live area, and
 /// grows upward over the transcript when it needs the rows. The full view
-/// and the smallest screen take each row above the footer.
+/// takes each row above the footer rule, and the smallest screen each row
+/// above the footer.
 pub(super) fn band_area(draw: &DialogDraw, regions: Regions) -> Rect {
     let screen = regions.screen;
     let covers = draw.covers || regions.is_smallest();
-    let limit = if covers {
+    let limit = if regions.is_smallest() {
         regions.footer.y
+    } else if covers {
+        regions.footer_rule.y
     } else {
         // The composer row stays under the band.
         regions.composer.bottom().saturating_sub(1)

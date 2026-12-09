@@ -669,8 +669,11 @@ fn the_full_view_shows_the_whole_subject() {
     rig.key("ctrl+f", 100);
     let lines = rig.lines();
     assert!(lines.iter().all(|line| !line.contains("lines · Ctrl+F")));
-    assert_eq!(lines.len(), 22, "the subject takes the screen");
-    assert!(lines.iter().any(|line| line.contains("line 15")));
+    assert_eq!(lines.len(), 21, "the subject takes the screen");
+    assert!(
+        lines.iter().any(|line| line.contains("line 14")),
+        "{lines:#?}"
+    );
     assert_eq!(rig.hints(), "Esc back");
 }
 

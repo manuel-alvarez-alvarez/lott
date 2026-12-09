@@ -129,9 +129,10 @@ fn screen(state: &State, columns: u16, rows: u16) -> Vec<String> {
         .collect()
 }
 
-/// The status row of the viewer: the last row above the composer.
+/// The status row of the viewer: the last row above the composer, which has
+/// two rows above the footer rule and the footer.
 fn status(state: &State, columns: u16, rows: u16) -> String {
-    screen(state, columns, rows)[usize::from(rows) - 4].clone()
+    screen(state, columns, rows)[usize::from(rows) - 5].clone()
 }
 
 /// The title rule of the viewer: the first row of the screen.
@@ -153,11 +154,11 @@ fn the_viewer_opens_on_the_last_item_with_the_mark_and_its_status_row() {
     press(&mut state, "f3");
 
     let rows = screen(&state, 40, 12);
-    assert_eq!(rows[7], "▌◇  item 57");
+    assert_eq!(rows[6], "▌◇  item 57", "{rows:#?}");
     assert!(rows[0].starts_with("── Transcript "), "{}", rows[0]);
     assert!(rows[0].ends_with(" item 57 of 57 ──"), "{}", rows[0]);
     assert!(
-        rows[1..7].iter().all(|row| !row.starts_with('▌')),
+        rows[1..6].iter().all(|row| !row.starts_with('▌')),
         "only the rows of the cursor item have the mark"
     );
 }
@@ -223,17 +224,17 @@ fn k_at_the_first_item_keeps_the_cursor() {
 // Scenario: transcript > Movement in the viewer > Half a page down
 #[test]
 fn ctrl_d_scrolls_half_the_viewer_height_and_the_cursor_has_a_row_in_view() {
-    // 25 rows: the viewer has 20 rows of items and its status row.
-    let mut state = sized(40, 25);
+    // 26 rows: the viewer has 20 rows of items and its status row.
+    let mut state = sized(40, 26);
     many_agent_messages(&mut state, 60);
     press(&mut state, "f3");
     press(&mut state, "g");
-    let before = screen(&state, 40, 25);
+    let before = screen(&state, 40, 26);
     assert_eq!(before[1], "▌◇  item 1");
 
     press(&mut state, "ctrl+d");
 
-    let after = screen(&state, 40, 25);
+    let after = screen(&state, 40, 26);
     // The item rows are every second row: item n is at row 2 * (n - 1).
     assert_eq!(after[1], "▌◇  item 6");
     let cursor_rows: Vec<&String> = after[1..20].iter().filter(|r| r.starts_with('▌')).collect();
@@ -656,18 +657,18 @@ fn open_an_explored_row() {
     press(&mut state, "f3");
     let terminal = draw(&state, 40, 12);
     assert_snapshot!(terminal.backend(), @r#"
-        "── Transcript ─────────── item 1 of 1 ──"
-        "▌⌕  Explored 2 files                  ✓ "
-        "                                        "
-        "                                        "
-        "                                        "
-        "                                        "
-        "                                        "
-        "                                        "
-        " Enter open  [ ] tool  a all  Esc close "
-        "────────────────────────────────────────"
-        " »                                    ⏎ "
-        "                                        "
+    "── Transcript ─────────── item 1 of 1 ──"
+    "▌⌕  Explored 2 files                  ✓ "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    " Enter open  [ ] tool  a all  Esc close "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    "────────────────────────────────────────"
+    "                                        "
     "#);
 
     press(&mut state, "enter");
@@ -680,10 +681,10 @@ fn open_an_explored_row() {
         "                                        "
         "                                        "
         "                                        "
-        "                                        "
         " Enter fold  [ ] tool  a all  Esc close "
         "────────────────────────────────────────"
         " »                                    ⏎ "
+        "────────────────────────────────────────"
         "                                        "
     "#);
 }

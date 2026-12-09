@@ -147,6 +147,7 @@ fn draw_screen(state: &State, frame: &mut Frame, now: Instant, wall: SystemTime)
     } else {
         draw_composer(state, regions.composer, frame);
     }
+    draw_footer_rule(state, regions.footer_rule, frame);
 
     if let Some(overlay) = state.views().overlay() {
         draw_overlay(state, overlay, regions, wall, frame);

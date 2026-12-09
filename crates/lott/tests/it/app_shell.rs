@@ -57,12 +57,14 @@ fn lott_draws_the_screen_again_when_the_terminal_shrinks() {
 
     terminal.resize(60, 20);
 
-    // The composer has rows 18 and 19 and the footer has row 20, with the hints.
+    // The composer has rows 17 and 18, the footer rule has row 19 and the
+    // footer has row 20, with the hints.
     terminal.wait_until("lott draws for 60x20", |terminal| {
         let screen = screen_of(terminal.output_since(seen).as_bytes(), 60, 20);
         let rows: Vec<String> = screen.rows(0, 60).collect();
-        rows[17].starts_with('─')
-            && rows[18].starts_with(" »")
+        rows[16].starts_with('─')
+            && rows[17].starts_with(" »")
+            && rows[18].starts_with('─')
             && rows[19].starts_with(" Enter send")
     });
     // The parser of a 60-column screen keeps no wider row.

@@ -338,9 +338,10 @@ fn the_smallest_screen_shows_the_composer_and_the_footer() {
         !rows.iter().any(|row| row.contains("Terminal too small")),
         "{rows:#?}"
     );
-    // The composer rule, the composer row and the footer are the last rows.
+    // The composer rule, the composer row, the footer rule and the footer
+    // are the last rows.
     assert!(
-        rows[7].starts_with('─') && rows[8].starts_with(" »"),
+        rows[6].starts_with('─') && rows[7].starts_with(" »") && rows[8].starts_with('─'),
         "{rows:#?}"
     );
     assert!(rows[9].starts_with(" Enter send"), "{rows:#?}");

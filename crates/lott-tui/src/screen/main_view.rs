@@ -40,6 +40,21 @@ fn draw_composer_rule(state: &State, area: Rect, frame: &mut Frame) {
     frame.render_widget(line, area);
 }
 
+/// Draw the footer rule on the row `area`: `─` in each column, with the role
+/// of the composer rule.
+pub(super) fn draw_footer_rule(state: &State, area: Rect, frame: &mut Frame) {
+    let style = Palette::of(state).text(composer_role(state));
+    let dash = if state.settings().ui.ascii {
+        "-"
+    } else {
+        "─"
+    };
+    frame.render_widget(
+        Line::styled(dash.repeat(usize::from(area.width)), style),
+        area,
+    );
+}
+
 /// Draw the user icon and the send icon on the row `row` of the composer.
 fn draw_composer_icons(state: &State, row: Rect, frame: &mut Frame) {
     let style = Palette::of(state).text(composer_role(state));

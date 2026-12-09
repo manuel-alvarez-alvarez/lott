@@ -1581,8 +1581,9 @@ fn a_click_moves_the_caret_only_with_the_on_setting(version: Version) {
         terminal.press(b"abc");
         wait_for_text(&terminal, "abc");
         let screen_rows = u16::from(terminal.screen().size().0);
-        // The composer text is the row above the footer. Its first cell is the column 5.
-        let row = screen_rows - 1;
+        // The composer text is the row above the footer rule. Its first cell is
+        // the column 5.
+        let row = screen_rows - 2;
         terminal.press(format!("\x1b[<0;6;{row}M\x1b[<0;6;{row}m").as_bytes());
         terminal.press(b"X");
         wait_for_text(&terminal, expected);
@@ -1924,7 +1925,7 @@ fn a_click_with_the_wheel_setting_does_not_open_a_tool_call(version: Version) {
 /// The rows above the composer and the footer.
 fn transcript_rows(terminal: &Terminal) -> Vec<String> {
     let mut all = rows(terminal);
-    all.truncate(all.len() - 3);
+    all.truncate(all.len() - 4);
     all
 }
 
@@ -1932,11 +1933,12 @@ fn transcript_rows(terminal: &Terminal) -> Vec<String> {
 /// with no send icon.
 fn composer_rows(terminal: &Terminal) -> Vec<String> {
     let all = rows(terminal);
-    let rule = all[..all.len() - 1]
+    let rule = all[..all.len() - 2]
         .iter()
         .rposition(|row| row.starts_with('─'))
         .expect("the rule of the composer");
-    all[rule + 1..all.len() - 1]
+    // The footer rule and the footer are the last two rows.
+    all[rule + 1..all.len() - 2]
         .iter()
         .map(|row| {
             let text: String = row.chars().skip(4).collect();
@@ -2237,7 +2239,7 @@ fn the_wheel_scrolls_a_list_a_viewer_and_the_composer(version: Version) {
     let before = composer_rows(&terminal);
     assert_eq!(before.first().map(String::as_str), Some("row06"));
     let screen_rows = u16::from(terminal.screen().size().0);
-    terminal.press(&wheel_up(2, screen_rows - 2));
+    terminal.press(&wheel_up(2, screen_rows - 3));
     terminal.wait_until("the view scrolled by 3 rows", |t| {
         composer_rows(t).first().map(String::as_str) == Some("row03")
     });

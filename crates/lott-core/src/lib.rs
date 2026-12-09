@@ -5995,7 +5995,8 @@ impl State {
     /// The height of the transcript region on the current screen.
     pub fn transcript_height(&self) -> u16 {
         let total = self.screen.rows;
-        let footer = 1.min(total);
+        // The footer and the footer rule above it.
+        let footer = 2.min(total);
         let limit = composer::row_limit(self.settings.composer.max_rows, total);
         let text_rows = if self.composer().is_empty() {
             1
@@ -6202,8 +6203,9 @@ impl State {
     }
 
     fn protocol_log_viewport_rows(&self) -> usize {
-        // Reserve the footer (1) and the title rule (1). The sheet covers the composer.
-        usize::from(self.screen.rows.saturating_sub(2)).max(1)
+        // Reserve the footer (1), the footer rule (1) and the title rule (1).
+        // The sheet covers the composer.
+        usize::from(self.screen.rows.saturating_sub(3)).max(1)
     }
 
     /// A key of the status view. Only the scroll actions have an effect.
@@ -6225,12 +6227,13 @@ impl State {
     }
 
     /// The columns and rows of the status lines at the last draw. Before a
-    /// draw, the screen size less the border, the composer and the footer.
+    /// draw, the screen size less the border, the composer, the footer rule
+    /// and the footer.
     fn status_area(&self) -> (u16, u16) {
         match self.status_area.get() {
             (0, _) | (_, 0) => (
                 self.screen.columns.saturating_sub(2).max(1),
-                self.screen.rows.saturating_sub(6).max(1),
+                self.screen.rows.saturating_sub(7).max(1),
             ),
             area => area,
         }

@@ -163,9 +163,9 @@ fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -187,9 +187,9 @@ fn interleaved_message_ids_assemble_in_first_seen_order() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -289,9 +289,9 @@ fn image_block_between_texts_shows_on_its_own_line_between_them() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -400,10 +400,10 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
     "    second                              "
     "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
     "                                        "
-    "                                        "
     " ⠋  Working · 0s                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter queue  Ctrl+X interrupt and send "
     "#);
     // The gutter is empty, and the text starts in column 4 on the plane.
@@ -452,9 +452,9 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
     "    [Image #1]                          "
     "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -627,9 +627,9 @@ fn open_code_fence_shows_label_and_code_with_no_backticks() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -829,9 +829,9 @@ fn ten_column_table_on_40_col_screen_renders_as_stacked_records() {
     "    C10: v10                            "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -946,9 +946,9 @@ fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
     "    }                                   "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
     let buf = terminal.backend().buffer();
@@ -1149,7 +1149,7 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
     let mut state = State::default();
     state.update(Event::Resize {
         columns: 60,
-        rows: 24,
+        rows: 25,
     });
     state.update(opened("s1"));
     for i in 1..=200 {
@@ -1163,11 +1163,11 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
     }
     // Half a page on 21-row transcript moves up by 10 rows (180..=200 -> 170..=190).
     assert_eq!(
-        transcript_rows(&state, 60, 24).last().unwrap(),
+        transcript_rows(&state, 60, 25).last().unwrap(),
         " ·  row 200"
     );
     state.update(key("pageup"));
-    let scrolled = transcript_rows(&state, 60, 24);
+    let scrolled = transcript_rows(&state, 60, 25);
     assert_eq!(scrolled[0], " ·  row 170");
     assert_eq!(scrolled[20], " ·  row 190");
 
@@ -1181,13 +1181,13 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
         "s1",
         tool_call("t2", Some("Read 2"), Some(ToolStatus::Completed)),
     ));
-    let with_new = transcript_rows(&state, 60, 24);
+    let with_new = transcript_rows(&state, 60, 25);
     assert_eq!(&scrolled[..20], &with_new[..20]);
     assert_eq!(with_new[20], "    ↓ 3 new");
 
     // Ctrl+End returns to the end and clears `↓ 3 new`.
     state.update(key("ctrl+end"));
-    let back = transcript_rows(&state, 60, 24);
+    let back = transcript_rows(&state, 60, 25);
     assert_eq!(
         back[20],
         " •  Read 2                                                ✓"
@@ -1196,13 +1196,13 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
 
     // New text while following stays in view.
     state.update(update("s1", agent_chunk(None, "new line")));
-    assert_eq!(transcript_rows(&state, 60, 24)[20], " ◇  new line");
+    assert_eq!(transcript_rows(&state, 60, 25)[20], " ◇  new line");
 
     // Growing item after scroll up shows no `new` row.
     state.update(key("pageup"));
     state.update(update("s1", agent_chunk(None, " appended")));
     assert!(
-        transcript_rows(&state, 60, 24)
+        transcript_rows(&state, 60, 25)
             .iter()
             .all(|r| !r.contains("↓"))
     );
@@ -1223,7 +1223,7 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
     ));
     state.update(key("pageup"));
     assert_ne!(
-        transcript_rows(&state, 60, 24).last().unwrap(),
+        transcript_rows(&state, 60, 25).last().unwrap(),
         "new line appended"
     );
     assert_eq!(state.visible().unwrap().requests.len(), 1);
@@ -1339,9 +1339,9 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
     assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
@@ -1399,9 +1399,9 @@ fn spacing_leaves_one_empty_row_around_messages_and_two_touching_tool_rows() {
     "                                        "
     " ◇  Last                                "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 }
@@ -1413,7 +1413,7 @@ fn empty_session_shows_hint_until_first_item_arrives() {
     let mut state = State::default();
     state.update(opened("s1"));
 
-    let empty = draw(&state, 40, 10);
+    let empty = draw(&state, 40, 11);
     assert_snapshot!(empty.backend(), @r#"
     " ◇  lott 0.1.0                          "
     "                                        "
@@ -1424,6 +1424,7 @@ fn empty_session_shows_hint_until_first_item_arrives() {
     "    Connecting                          "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  ? keys  / commands         "
     "#);
 
@@ -1578,9 +1579,9 @@ fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
     assert_eq!(buf[(1, 0)].fg, Color::Yellow);
@@ -1654,7 +1655,7 @@ fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark(
     assert_eq!(row_text(buf, 0).trim_end(), " ✗  Upstream fault");
     assert_eq!(buf[(1, 0)].fg, Color::Red);
     assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
-    assert!(row_text(buf, 6).contains("Working"));
+    assert!(row_text(buf, 5).contains("Working"));
 }
 
 // Scenario: transcript > Notices are not history > Session opened again
@@ -1730,9 +1731,9 @@ fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 
@@ -1783,9 +1784,9 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
     "                                        "
     "                                        "
     "                                        "
-    "                                        "
     "────────────────────────────────────────"
     " »                                    ⏎ "
+    "────────────────────────────────────────"
     " Enter send  F3 select  ? keys          "
     "#);
 

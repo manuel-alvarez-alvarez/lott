@@ -178,7 +178,7 @@ fn the_status_view_shows_each_row_in_order() {
         "    steering: yes                                           "
         "    session/archive: yes                                    "
         "    providers: yes                                          "
-        "                                                            "
+        "────────────────────────────────────────────────────────────"
         " Esc close                                                  "
     "#);
 }

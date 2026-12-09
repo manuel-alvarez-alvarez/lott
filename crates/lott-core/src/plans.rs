@@ -422,7 +422,7 @@ impl State {
 
     /// The rows of the plan view.
     fn plan_view_height(&self) -> usize {
-        usize::from(self.screen.rows.saturating_sub(2)).max(1)
+        usize::from(self.screen.rows.saturating_sub(3)).max(1)
     }
 
     /// The rows of the plan row of the session on the main screen, for a

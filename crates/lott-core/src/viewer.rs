@@ -68,10 +68,11 @@ fn copied(text: &str) -> String {
 }
 
 impl State {
-    /// The height of the area that an overlay takes: the screen less the composer and the footer.
+    /// The height of the area that an overlay takes: the screen less the
+    /// composer, the footer rule and the footer.
     fn overlay_height(&self) -> u16 {
         let total = self.screen.rows;
-        let footer = 1.min(total);
+        let footer = 2.min(total);
         let limit = crate::composer::row_limit(self.settings.composer.max_rows, total);
         let text_rows = if self.composer().is_empty() {
             1

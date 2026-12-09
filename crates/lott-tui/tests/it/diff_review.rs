@@ -113,7 +113,7 @@ fn the_review_shows_its_header_its_list_and_the_diff() {
 
 
 
-
+        ────────────────────────────────────────────────────────────
          Up Down line  [ ] hunk  Enter comment  s submit  Esc close
     "#);
 }
@@ -139,7 +139,7 @@ fn a_long_path_shows_cut_at_its_start_on_40_columns() {
 
 
 
-
+        ────────────────────────────────────────
          Up Down line  [ ] hunk  Enter comment
     "#);
 }
@@ -189,7 +189,7 @@ fn a_comment_shows_below_its_line_with_the_cursor_mark() {
 
 
 
-
+        ──────────────────────────────────────────────────
          Up Down line  [ ] hunk  Enter comment  s submit
     "#);
 }
@@ -223,7 +223,7 @@ fn the_input_shows_below_the_cursor_line_and_takes_the_cursor() {
 
 
 
-
+        ──────────────────────────────────────────────────
          Up Down line  [ ] hunk  Enter comment  s submit
     "#);
     let position = terminal.get_cursor_position().unwrap();
@@ -245,7 +245,7 @@ fn a_review_with_no_change_shows_one_line() {
 
 
 
-
+        ──────────────────────────────────────────────────
          Up Down line  [ ] hunk  Enter comment  s submit
     "#);
 }

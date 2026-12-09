@@ -348,15 +348,18 @@ impl State {
     }
 
     /// The rows that the band may take: its title row and its last empty row
-    /// are in the count. The full view and the smallest screen take each row
-    /// above the footer. Another band leaves the composer row, the empty row
-    /// before the band and one row of the transcript.
+    /// are in the count. The smallest screen takes each row above the footer,
+    /// and the full view each row above the footer rule. Another band leaves
+    /// the composer row, the empty row before the band, one row of the
+    /// transcript and the footer rule.
     pub fn band_room(&self, full: bool) -> usize {
         let rows = usize::from(self.screen.rows);
-        if full || crate::is_smallest_screen(self.screen.columns, self.screen.rows) {
+        if crate::is_smallest_screen(self.screen.columns, self.screen.rows) {
             rows.saturating_sub(1)
+        } else if full {
+            rows.saturating_sub(2)
         } else {
-            rows.saturating_sub(4)
+            rows.saturating_sub(5)
         }
         .max(3)
     }
