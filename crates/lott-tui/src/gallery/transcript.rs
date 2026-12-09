@@ -618,7 +618,7 @@ fn parser_diff() -> Diff {
     }
 }
 
-fn tool_rows(setup: &Setup) -> State {
+pub(super) fn tool_rows(setup: &Setup) -> State {
     let mut state = session_with(setup, |_| {});
     story(setup, &mut state);
     state

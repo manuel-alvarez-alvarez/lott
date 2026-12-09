@@ -455,7 +455,7 @@ fn history_search(setup: &Setup) -> State {
     state
 }
 
-fn palette(setup: &Setup) -> State {
+pub(super) fn palette(setup: &Setup) -> State {
     let mut state = setup.session();
     run(setup, &mut state, "app.palette");
     state

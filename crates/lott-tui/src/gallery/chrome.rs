@@ -123,7 +123,7 @@ fn entry(content: &str, priority: Priority, status: EntryStatus) -> PlanEntry {
     }
 }
 
-fn busy_turn(setup: &Setup) -> State {
+pub(super) fn busy_turn(setup: &Setup) -> State {
     let mut state = setup.session();
     // The turn began 12 seconds before the frame.
     let began = setup.now() - Duration::from_secs(12);

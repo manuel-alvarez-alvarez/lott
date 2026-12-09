@@ -1,9 +1,9 @@
 ## Why
 
 The user wants to compare the look of `lott` with other looks, one screen state at a time.
-Today no file shows the screens of `lott`. The mock frames of [ui-identity](../../../docs/research/ui-identity.md) show nine states only, and a scratch program drew them.
+Today no file shows the screens of `lott`. The mock frames of [ui-identity](../../../../docs/research/ui-identity.md) show nine states only, and a scratch program drew them.
 A gallery gives each state that the view draws a name and a file. Each approach of the look draws the same scenes, so the user can compare them side by side.
-Record [0016](../../../docs/decisions/0016-gallery.md) gives the reasons.
+Record [0016](../../../../docs/decisions/0016-gallery.md) gives the reasons.
 
 ## What Changes
 
@@ -76,5 +76,5 @@ None.
 
 - Code: a module `gallery` in `crates/lott-tui` builds the state of each scene and draws it with `view_at_time`. An example program writes the files. The recipe `gallery` in the `justfile` runs it. `.gitignore` gets `/gallery/current/`.
 - Tests: `crates/lott-tui/tests/it/gallery.rs` cites the scenarios.
-- Docs: [testing](../../../docs/testing.md) gets a section on the gallery in part 1.
+- Docs: [testing](../../../../docs/testing.md) gets a section on the gallery in part 1.
 - Out of scope: a mock approach, a change to the look of the TUI, and the screen reader output.

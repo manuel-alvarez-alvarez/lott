@@ -1,7 +1,7 @@
 # Gallery
 
 The gallery shows each screen state of `lott` as a file of one frame.
-The spec [gallery](../openspec/changes/add-gallery/specs/gallery/spec.md) owns the rules, and [record 0016](decisions/0016-gallery.md) gives the reasons.
+The spec [gallery](../openspec/specs/gallery/spec.md) owns the rules, and [record 0016](decisions/0016-gallery.md) gives the reasons.
 
 ## Run the tool
 

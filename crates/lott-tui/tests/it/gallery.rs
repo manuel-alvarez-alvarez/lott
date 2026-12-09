@@ -822,3 +822,102 @@ fn each_transcript_scene_draws() {
         assert!(frame.contains(scene.text), "{id}:\n{frame}");
     }
 }
+
+/// The variant table of the group `variants`, as the spec writes it: the id
+/// of each variant, and the heading label that its setting gives.
+const VARIANT_TABLE: [(&str, &str); 11] = [
+    ("terminal", "100x30 · terminal · truecolor · unicode"),
+    ("light", "100x30 · light · truecolor · unicode"),
+    (
+        "dark-colorblind",
+        "100x30 · dark-colorblind · truecolor · unicode",
+    ),
+    (
+        "light-colorblind",
+        "100x30 · light-colorblind · truecolor · unicode",
+    ),
+    ("256", "100x30 · dark · 256 · unicode"),
+    ("16", "100x30 · dark · 16 · unicode"),
+    ("none", "100x30 · dark · none · unicode"),
+    ("nerd", "100x30 · dark · truecolor · nerd"),
+    ("ascii", "100x30 · dark · truecolor · ascii"),
+    ("40x10", "40x10 · dark · truecolor · unicode"),
+    ("120x36", "120x36 · dark · truecolor · unicode"),
+];
+
+/// The scenes of the group `variants` that repeat a base scene, with the base
+/// scene id and the text of the frame.
+const VARIANT_BASES: [(&str, &str, &str); 4] = [
+    ("tool-rows", "transcript-tool-rows", "cargo test"),
+    ("permission-edit", "dialogs-permission-edit", "Permission"),
+    ("busy-turn", "chrome-busy-turn", "12s"),
+    ("palette", "sheets-palette", "Commands"),
+];
+
+// Scenario: gallery > Scenes of the group variants > Variant table
+#[test]
+fn each_variant_scene_draws_with_its_setting() {
+    let base = Look::default();
+    let mut ids: Vec<String> = gallery::scenes()
+        .into_iter()
+        .map(|scene| scene.id)
+        .filter(|id| id.starts_with("variants-"))
+        .collect();
+    let mut expected: Vec<String> = Vec::new();
+    for (short, _, _) in VARIANT_BASES {
+        for (variant, _) in VARIANT_TABLE {
+            expected.push(format!("variants-{short}-{variant}"));
+        }
+    }
+    expected.push("variants-too-small".to_owned());
+    ids.sort();
+    expected.sort();
+    assert_eq!(ids, expected, "the scenes of the group, in the table");
+
+    for (short, base_id, text) in VARIANT_BASES {
+        let base_scene = scene(base_id);
+        for (variant, label) in VARIANT_TABLE {
+            let id = format!("variants-{short}-{variant}");
+            let scene = scene(&id);
+
+            assert_eq!(scene.text, text, "{id}");
+            assert_eq!(gallery::heading(&scene, &base), format!("{id} · {label}"));
+            let buffer = gallery::draw(&scene, &base);
+            let frame = rows(&buffer).join("\n");
+            assert!(frame.contains(text), "{id}:\n{frame}");
+            let size = label.split(" · ").next().unwrap();
+            assert_eq!(
+                format!("{}x{}", buffer.area.width, buffer.area.height),
+                size,
+                "{id}"
+            );
+            // A colour depth changes the drawing of each scene. A theme does not: a
+            // scene that draws no role of the theme draws the same.
+            if ["256", "16", "none"].contains(&variant) {
+                assert_ne!(
+                    buffer,
+                    gallery::draw(&base_scene, &base),
+                    "{id} draws the same as {base_id}"
+                );
+            }
+        }
+    }
+}
+
+// Scenario: gallery > Scenes of the group variants > Screen that is too small
+#[test]
+fn the_too_small_scene_has_one_line() {
+    let base = Look::default();
+    let scene = scene("variants-too-small");
+
+    assert_eq!(
+        gallery::heading(&scene, &base),
+        "variants-too-small · 39x9 · dark · truecolor · unicode"
+    );
+    let shown: Vec<String> = rows(&gallery::draw(&scene, &base))
+        .iter()
+        .map(|row| row.trim().to_owned())
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(shown, ["Terminal too small"]);
+}

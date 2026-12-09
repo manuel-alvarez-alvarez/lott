@@ -6,7 +6,7 @@
 ## Decision
 
 On 2026-12-09 the user accepted a gallery of the screen states of `lott`.
-The change [add-gallery](../../openspec/changes/add-gallery/proposal.md) owns the rules. This record gives the choices and their reasons.
+The change [add-gallery](../../openspec/changes/archive/2026-12-09-add-gallery/proposal.md) owns the rules. This record gives the choices and their reasons.
 
 1. Each screen state is one scene with an id `<group>-<scene>`, in one file `<id>.ansi`.
 2. The directory `gallery/` has one directory for each approach of the look. The code writes the approach `current`. Git ignores it.

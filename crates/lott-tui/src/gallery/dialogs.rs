@@ -182,7 +182,7 @@ fn editing(setup: &Setup, lines: usize, options: Vec<PermissionOption>) -> State
     state
 }
 
-fn permission_edit(setup: &Setup) -> State {
+pub(super) fn permission_edit(setup: &Setup) -> State {
     editing(setup, 6, options())
 }
 

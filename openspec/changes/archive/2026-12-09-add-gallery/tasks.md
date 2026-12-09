@@ -1,7 +1,7 @@
 # Tasks
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
-Each code task writes one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+Each code task writes one test for each scenario of its requirements, and cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta spec is in one group only.
 In the test tables, `(new)` marks a test that does not exist yet. Each test is in `crates/lott-tui/tests/it/gallery.rs`.
 The tests draw the scenes in memory. Only the tests of the command run the example program, into a temporary directory.
@@ -105,8 +105,8 @@ Requirements:
 
 Part `variants`.
 
-- [ ] 6.1 Add the scenes of the group `variants` and the scene `variants-too-small`.
-- [ ] 6.2 Archive the change, as [spec-workflow.md](../../../docs/spec-workflow.md#archive-the-change) tells.
+- [x] 6.1 Add the scenes of the group `variants` and the scene `variants-too-small`.
+- [x] 6.2 Archive the change, as [spec-workflow.md](../../../../docs/spec-workflow.md#archive-the-change) tells.
 
 Requirements:
 
