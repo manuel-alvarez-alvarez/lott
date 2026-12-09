@@ -33,6 +33,40 @@ const START_IDS: [&str; 11] = [
     "start-empty-child",
 ];
 
+const SHEETS_IDS: [&str; 31] = [
+    "sheets-transcript-viewer",
+    "sheets-viewer-search",
+    "sheets-viewer-fork",
+    "sheets-viewer-no-match",
+    "sheets-session-list",
+    "sheets-session-list-filter",
+    "sheets-session-list-archived",
+    "sheets-session-list-local",
+    "sheets-session-list-failed",
+    "sheets-history-search",
+    "sheets-palette",
+    "sheets-palette-filter",
+    "sheets-help",
+    "sheets-agent-picker",
+    "sheets-agent-picker-loading",
+    "sheets-config-list",
+    "sheets-value-picker",
+    "sheets-theme-picker",
+    "sheets-queue",
+    "sheets-plan-view",
+    "sheets-plan-view-markdown",
+    "sheets-login",
+    "sheets-review",
+    "sheets-review-comment",
+    "sheets-review-empty",
+    "sheets-subagent-list",
+    "sheets-protocol-log",
+    "sheets-protocol-log-detail",
+    "sheets-error-output",
+    "sheets-status",
+    "sheets-providers",
+];
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -671,5 +705,27 @@ fn each_chrome_scene_draws() {
 
         assert_eq!(scene.text, text, "{id}");
         assert!(frame.contains(text), "{id}:\n{frame}");
+    }
+}
+
+// Scenario: gallery > Scenes of the group sheets > Scene table of the group sheets
+#[test]
+fn each_sheet_scene_draws() {
+    let base = Look::default();
+    let ids: Vec<String> = gallery::scenes()
+        .into_iter()
+        .map(|scene| scene.id)
+        .filter(|id| id.starts_with("sheets-"))
+        .collect();
+    assert_eq!(
+        ids, SHEETS_IDS,
+        "the scenes of the group, in the order of the table"
+    );
+    for id in SHEETS_IDS {
+        let scene = scene(id);
+
+        let frame = rows(&gallery::draw(&scene, &base)).join("\n");
+
+        assert!(frame.contains(scene.text), "{id}:\n{frame}");
     }
 }

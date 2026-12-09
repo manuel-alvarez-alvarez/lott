@@ -91,7 +91,7 @@ Requirements:
 
 Part `sheets`.
 
-- [ ] 5.1 Add the scenes of the group `sheets`.
+- [x] 5.1 Add the scenes of the group `sheets`.
 
 Requirements:
 
