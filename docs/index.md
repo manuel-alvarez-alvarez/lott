@@ -29,6 +29,7 @@
 | [0013-remove-the-duet-theme.md](decisions/0013-remove-the-duet-theme.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and no theme `duet`. |
 | [0014-shape-of-the-tui-with-tool-rows.md](decisions/0014-shape-of-the-tui-with-tool-rows.md) | Records the shape of the terminal UI with tool rows: one `Explored` row for reads, searches and fetches, and one tool row for each other tool call. |
 | [0015-fast-test-loop.md](decisions/0015-fast-test-loop.md) | Records why a task runs a part of the tests while it develops, the checks once for each tree, and the tests in nextest. |
+| [0016-gallery.md](decisions/0016-gallery.md) | Records why each screen state is one scene file in a gallery, and how an approach of the look supplies the scenes. |
 
 ## Research
 
