@@ -633,3 +633,43 @@ fn each_start_scene_draws() {
         assert!(frame.contains(scene.text), "{id}:\n{frame}");
     }
 }
+
+/// The ids and the texts of the table of the group `chrome`, as the spec writes them.
+const CHROME_SCENES: [(&str, &str); 22] = [
+    ("chrome-busy-turn", "12s"),
+    ("chrome-plan-items", "Fix the parser"),
+    ("chrome-plan-open", "Plan 3/12"),
+    ("chrome-plan-markdown", "Plan"),
+    ("chrome-subagents-row", "Subagent"),
+    ("chrome-queue", "queued"),
+    ("chrome-queue-paused", "Queue paused"),
+    ("chrome-composer-placeholder", "Write a request"),
+    ("chrome-composer-suggestion", "Run the tests"),
+    ("chrome-composer-draft", "Pasted"),
+    ("chrome-composer-not-ready", "session"),
+    ("chrome-shell-mode", "shell"),
+    ("chrome-vim-normal", "NORMAL"),
+    ("chrome-vim-visual", "VISUAL"),
+    ("chrome-slash-list", "/web"),
+    ("chrome-mention-list", "src/parser.rs"),
+    ("chrome-mention-no-match", "No file matches"),
+    ("chrome-footer-items", "Fake Agent"),
+    ("chrome-footer-pending", "%"),
+    ("chrome-footer-message", "No image in the clipboard"),
+    ("chrome-quit-hint", "Ctrl+C again to quit"),
+    ("chrome-session-marks", "Sessions"),
+];
+
+// Scenario: gallery > Scenes of the group chrome > Scene table of the group chrome
+#[test]
+fn each_chrome_scene_draws() {
+    let base = Look::default();
+    for (id, text) in CHROME_SCENES {
+        let scene = scene(id);
+
+        let frame = rows(&gallery::draw(&scene, &base)).join("\n");
+
+        assert_eq!(scene.text, text, "{id}");
+        assert!(frame.contains(text), "{id}:\n{frame}");
+    }
+}

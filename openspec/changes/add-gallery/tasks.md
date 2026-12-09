@@ -63,7 +63,7 @@ Requirements:
 
 Part `chrome`.
 
-- [ ] 3.1 Add the scenes of the group `chrome`: the live area, the composer, the popups and the footer.
+- [x] 3.1 Add the scenes of the group `chrome`: the live area, the composer, the popups and the footer.
 
 Requirements:
 

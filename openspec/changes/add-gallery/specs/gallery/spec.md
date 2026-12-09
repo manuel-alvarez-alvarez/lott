@@ -230,13 +230,13 @@ The group `chrome` SHALL show the live area, the composer, the popups and the fo
 
 | Id | Content | Text in the frame |
 | --- | --- | --- |
-| `chrome-busy-turn` | A busy turn: the status row with the spinner, the act, the elapsed time and the tokens, a draft and the footer. | `12s` |
+| `chrome-busy-turn` | A busy turn: the status row with the spinner, the act, the elapsed time, a draft and the footer. | `12s` |
 | `chrome-plan-items` | The plan row of an items plan with entry marks and priorities. | `Fix the parser` |
-| `chrome-plan-open` | The open form of a plan with more entries than room. | `more` |
+| `chrome-plan-open` | The open form of a plan with more entries than room. | `Plan 3/12` |
 | `chrome-plan-markdown` | The plan row of a Markdown plan. | `Plan` |
 | `chrome-subagents-row` | The subagents row and the background work row. | `Subagent` |
-| `chrome-queue` | Queue rows: a prompt that sends, two queued prompts and the row of more prompts. | `Queued` |
-| `chrome-queue-paused` | A paused queue with its hint. | `Paused` |
+| `chrome-queue` | Queue rows: a prompt that sends, three queued prompts and the row of more prompts. | `queued` |
+| `chrome-queue-paused` | A paused queue with its hint. | `Queue paused` |
 | `chrome-composer-placeholder` | An empty composer with the placeholder. | `Write a request` |
 | `chrome-composer-suggestion` | An empty composer with a prompt suggestion. | `Run the tests` |
 | `chrome-composer-draft` | A draft of more lines than the composer, with a paste chip, a mention chip, an image chip and a shell chip. | `Pasted` |
@@ -246,10 +246,10 @@ The group `chrome` SHALL show the live area, the composer, the popups and the fo
 | `chrome-vim-visual` | The composer in the vim visual mode with a selection. | `VISUAL` |
 | `chrome-slash-list` | The slash list popup with client and agent commands. | `/web` |
 | `chrome-mention-list` | The mention popup with matches of the query. | `src/parser.rs` |
-| `chrome-mention-no-match` | The mention popup with a query that has no match. | `No match` |
+| `chrome-mention-no-match` | The mention popup with a query that has no match. | `No file matches` |
 | `chrome-footer-items` | The footer with the option items, the context, the cost, the sessions and the tokens. | `Fake Agent` |
 | `chrome-footer-pending` | The footer with a pending value and a context warning. | `%` |
-| `chrome-footer-message` | The footer with a message in place of the hints. | `Copied` |
+| `chrome-footer-message` | The footer with a message in place of the hints. | `No image in the clipboard` |
 | `chrome-quit-hint` | The footer after one `Ctrl+C`. | `Ctrl+C again to quit` |
 | `chrome-session-marks` | The footer of a session list item with more live sessions: one that works, one that waits and one with unread items. | `Sessions` |
 
