@@ -2,7 +2,7 @@
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
 Each code task writes or updates one test for each scenario of its requirements.
-It cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+It cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only.
 In the test tables, `(new)` marks a test that does not exist yet.
 A scenario that the tables do not name keeps its present test.
@@ -105,9 +105,9 @@ Requirements:
 
 ## 2. Mouse, gallery and archive in lott-tui
 
-- [ ] 2.1 Open and fold a run row and a child row with a mouse click.
-- [ ] 2.2 Add the scenes of the quiet look to the gallery.
-- [ ] 2.3 Archive the change, as [spec-workflow.md](../../../docs/spec-workflow.md#archive-the-change) tells.
+- [x] 2.1 Open and fold a run row and a child row with a mouse click.
+- [x] 2.2 Add the scenes of the quiet look to the gallery.
+- [x] 2.3 Archive the change, as [spec-workflow.md](../../../../docs/spec-workflow.md#archive-the-change) tells.
 
 Requirements:
 

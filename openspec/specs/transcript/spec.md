@@ -351,18 +351,26 @@ The action MUST NOT change the thoughts mode of a different session view.
 - **THEN** the thoughts of session B show their full text
 
 ### Requirement: Detail of a session view
-Each session view SHALL have a detail: `compact` or `full`. A new session view SHALL have the value of `transcript.detail`.
-The detail of this capability is: the text of a folded thought, an embedded text resource and a compaction summary.
-The capability `tool-calls` defines the detail of a tool call.
-Compact detail SHALL fold the detail. Full detail SHALL show it. A thought in the `hidden` mode SHALL stay hidden.
+Each session view SHALL have a detail: `quiet`, `compact` or `full`. A new session view SHALL have the value of `transcript.detail`.
+The detail here is: the text of a folded thought, an embedded text resource and a compaction summary.
+`tool-calls` defines the rows of a tool call.
+Quiet and compact detail SHALL fold the detail. Full detail SHALL show it. For an item that is not a tool call, quiet detail SHALL be the same as compact detail. A thought in the `hidden` mode SHALL stay hidden.
 
 #### Scenario: Full detail shows a folded thought
 - **WHEN** the thoughts mode is `folded`, the detail is full and a thought has the lines `one` and `two`
 - **THEN** the transcript shows `one` and `two`
 
+#### Scenario: Default detail of a new view
+- **WHEN** the configuration file is empty and the user makes a new session
+- **THEN** the session view has quiet detail
+
+#### Scenario: Quiet detail folds a thought
+- **WHEN** the thoughts mode is `folded`, the detail is quiet and a thought has the lines `one` and `two`
+- **THEN** the transcript shows the one thought row and does not show `two`
+
 ### Requirement: Detail toggle
-The action `transcript.detail_toggle` SHALL change the detail of the visible session view between `compact` and `full`.
-The footer SHALL show the message `Full detail` or `Compact detail`.
+The action `transcript.detail_toggle` SHALL change the detail of the visible session view to the next one in the order `quiet`, `compact`, `full`, and then `quiet` again.
+The footer SHALL show the message `Quiet detail`, `Compact detail` or `Full detail`.
 The action MUST NOT change the detail of a different session view.
 
 #### Scenario: Toggle to full detail
@@ -372,11 +380,16 @@ The action MUST NOT change the detail of a different session view.
 
 #### Scenario: Other session keeps its detail
 - **WHEN** the user runs `transcript.detail_toggle` in session A and then makes session B visible
-- **THEN** session B shows compact detail
+- **THEN** session B shows quiet detail
+
+#### Scenario: Cycle of the three levels
+- **WHEN** the detail is quiet and the user presses `Ctrl+O` three times
+- **THEN** the detail is compact, then full, then quiet
+- **AND** the footer shows `Compact detail`, then `Full detail`, then `Quiet detail`
 
 ### Requirement: Items that the user opened or folded
 An item that the user opened or folded in the viewer SHALL keep that state.
-The state SHALL apply in the viewer and in the transcript.
+A run row and a child row are items for this rule. The state SHALL apply in the viewer and in the transcript.
 The state SHALL win over the detail of the session view.
 The action `transcript.detail_toggle` SHALL remove the state from each item of that view.
 
@@ -385,8 +398,16 @@ The action `transcript.detail_toggle` SHALL remove the state from each item of t
 - **THEN** the transcript shows that tool call in full detail and each other item in compact detail
 
 #### Scenario: Detail toggle clears the state
-- **WHEN** the detail is compact, the user opens one tool call in the viewer, closes the viewer and presses `Ctrl+O` two times
+- **WHEN** the detail is compact, the user opens one tool call in the viewer, closes the viewer and presses `Ctrl+O` three times
 - **THEN** the transcript shows that tool call in compact detail
+
+#### Scenario: Opened run row stays open
+- **WHEN** the detail is quiet, the user opens one run row in the viewer and closes the viewer
+- **THEN** the transcript shows that run row opened and each other run row folded
+
+#### Scenario: Detail toggle folds a run row
+- **WHEN** the detail is quiet, the user opens one run row and shows one child row, and presses `Ctrl+O` three times
+- **THEN** the run row shows folded, and its child row shows folded after the user opens it again
 
 ### Requirement: Text width
 The text of the transcript SHALL wrap at the width of the text column: from column 4 to the column before the last.
@@ -550,7 +571,7 @@ A compaction MUST NOT remove or change the earlier items.
 ### Requirement: Space between items
 One empty row SHALL be between two items that follow each other.
 A half row of a user message SHALL take the place of that empty row, also after a body of `tool-calls`.
-No empty row SHALL be between two notes. Tool rows and Explored rows that follow each other SHALL count as one item for this rule.
+No empty row SHALL be between two notes. Tool rows, Explored rows, run rows and their child rows that follow each other SHALL count as one item for this rule.
 The rule `Body of a tool row` of `tool-calls` SHALL give the rows between them.
 
 #### Scenario: Message, two tool calls, message
@@ -567,6 +588,14 @@ The rule `Body of a tool row` of `tool-calls` SHALL give the rows between them.
 #### Scenario: User message after a body
 - **WHEN** the detail is compact, a failed tool call has the text content `Permission denied: rm`, and the user message `retry` follows it
 - **THEN** the row under `Permission denied: rm` is the half row `▄`, and the row under it shows `retry`
+
+#### Scenario: Run row between messages
+- **WHEN** the detail is quiet and the timeline has an agent message, two completed edits and an agent message
+- **THEN** one empty row is above the run row and one below it
+
+#### Scenario: Child rows touch
+- **WHEN** a run row of three completed reads is opened
+- **THEN** no empty row is between the run row and the child rows
 
 ### Requirement: Empty session
 While the timeline of the visible session has no item, the transcript SHALL show the first screen of the `app-shell` capability.
@@ -646,7 +675,7 @@ After each movement the first row of the cursor item SHALL be in view. After a s
 
 ### Requirement: Jumps in the viewer
 `view.previous_prompt` and `view.next_prompt` SHALL move the item cursor to the nearest user message before or after the cursor.
-`view.previous_tool` and `view.next_tool` SHALL do the same for tool rows and Explored rows, and for the child rows of an opened Explored row.
+`view.previous_tool` and `view.next_tool` SHALL do the same for tool rows, Explored rows and run rows, and for the child rows of an opened Explored row or run row.
 When no such item exists in that direction, the cursor SHALL stay.
 
 #### Scenario: Next tool call
@@ -661,10 +690,19 @@ When no such item exists in that direction, the cursor SHALL stay.
 - **WHEN** the cursor is on the first child row of an opened Explored row of 3 reads and the user presses `]`
 - **THEN** the cursor is on the second child row of that Explored row
 
+#### Scenario: Next run row
+- **WHEN** the detail is quiet, the cursor is on a user message, a run row is below it and the user presses `]`
+- **THEN** the cursor is on that run row
+
+#### Scenario: Next child row of a run
+- **WHEN** the cursor is on an opened run row and the user presses `]`
+- **THEN** the cursor is on the first child row of that run row
+
 ### Requirement: Open and fold in the viewer
 `view.toggle_item` SHALL open the cursor item when it shows folded detail, and SHALL fold it when it shows open.
 On an item with no detail the action SHALL have no effect.
 `view.toggle_all` SHALL open each item when one item or more shows folded detail. If not, it SHALL fold each item.
+A folded run row and a folded child row show folded detail.
 
 #### Scenario: Open one thought
 - **WHEN** the thoughts mode is `folded`, the cursor is on a thought and the user presses `Enter`
@@ -675,6 +713,11 @@ On an item with no detail the action SHALL have no effect.
 - **WHEN** the detail is compact and the user presses `a` and then `a`
 - **THEN** after the first key each item shows its detail
 - **AND** after the second key each item shows folded
+
+#### Scenario: Open all in quiet detail
+- **WHEN** the detail is quiet and the user presses `a` and then `a`
+- **THEN** after the first key each run row is opened and each child row shows its detail
+- **AND** after the second key each run row is folded
 
 ### Requirement: Viewer actions with no target
 The capabilities `tool-calls` and `subagents` own `view.cancel_item` and `view.open_subagent` for their items. This capability owns `view.open_media` for an item with an `image` or `audio` block.
@@ -917,6 +960,7 @@ With no visible session, and after a signal or a crash, `lott` SHALL print no tr
 The first row of each item of the gutter table SHALL have the icon of its row in column 1, with the role of its row.
 The icon SHALL show only on the first row of the item.
 An item that the table does not name SHALL have an empty gutter, and its rows SHALL start in column 4.
+A child row has an empty gutter, and its kind icon in column 4 has the role `gutter`.
 
 #### Scenario: Gutter table
 - **WHEN** the transcript shows an item of a row of this table
@@ -931,6 +975,8 @@ An item that the table does not name SHALL have an empty gutter, and its rows SH
 | Mode switch row | Mode switch | `gutter` |
 | Folded Explored row | Explored row | `gutter` |
 | Opened Explored row | Open item | `accent` |
+| Folded run row | Folded item | `gutter` |
+| Opened run row | Open item | `accent` |
 | Subagent item | Subagent | `gutter` |
 | Question note | Question of the agent | `text_dim` |
 | Note and notice | The mark of its kind | The role of its kind |
@@ -938,6 +984,11 @@ An item that the table does not name SHALL have an empty gutter, and its rows SH
 #### Scenario: Shell command item
 - **WHEN** the user runs `!sleep 60`
 - **THEN** the row of the item has an empty gutter and starts with `$ sleep 60` in column 4
+
+#### Scenario: Gutter of a child row
+- **WHEN** a run row of an edit is opened
+- **THEN** column 1 of the child row is empty
+- **AND** column 4 holds the edit icon with the role `gutter`
 
 ### Requirement: Look of an agent message
 An agent message SHALL show its text from column 4, with the role `agent`.

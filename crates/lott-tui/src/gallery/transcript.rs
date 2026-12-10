@@ -85,6 +85,15 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("transcript-full-detail", "cargo test", full_detail),
         Scene::new("transcript-child-view", "Subagent", child_view),
         Scene::new("transcript-unsafe-text", "U+200B", unsafe_text),
+        Scene::new("transcript-quiet-runs", "Ran 1 command", quiet_runs),
+        Scene::new(
+            "transcript-quiet-words",
+            "explored 4 files, 1 search, 1 running, 1 failed",
+            quiet_words,
+        ),
+        Scene::new("transcript-quiet-open", "cargo test", quiet_open),
+        Scene::new("transcript-quiet-failed", "1 failed", quiet_failed),
+        Scene::new("transcript-quiet-waits", "waits for you", quiet_waits),
     ]
 }
 
@@ -539,6 +548,13 @@ fn exploring(setup: &Setup) -> State {
 /// The story of a turn: the tool rows of an edit and a test run.
 fn story(setup: &Setup, state: &mut State) {
     prompt(setup, state, "fix the failing parser test");
+    story_reads(setup, state);
+    story_failed_run(setup, state);
+    story_fix(setup, state);
+}
+
+/// The reads and the search of the story.
+fn story_reads(setup: &Setup, state: &mut State) {
     read(setup, state, "r1", "src/parser.rs", ToolStatus::Completed);
     read(setup, state, "r2", "tests/parser.rs", ToolStatus::Completed);
     call(
@@ -550,6 +566,10 @@ fn story(setup: &Setup, state: &mut State) {
         ToolStatus::Completed,
         |_| {},
     );
+}
+
+/// The test run of the story that fails.
+fn story_failed_run(setup: &Setup, state: &mut State) {
     call(
         setup,
         state,
@@ -572,6 +592,10 @@ fn story(setup: &Setup, state: &mut State) {
         ],
         Some(101),
     );
+}
+
+/// The edit of the story and the test run that passes.
+fn story_fix(setup: &Setup, state: &mut State) {
     call(
         setup,
         state,
@@ -1494,6 +1518,116 @@ fn unsafe_text(setup: &Setup) -> State {
             "A long line of text with no break for the reader, as an agent can write it, "
                 .repeat(4)
         ),
+    );
+    state
+}
+
+// ---- The quiet look ----
+
+/// A state with an open session in quiet detail.
+fn quiet_session(setup: &Setup) -> State {
+    session_with(setup, |settings| settings.transcript.detail = Detail::Quiet)
+}
+
+/// The story in quiet detail, with a message between its runs.
+fn quiet_runs(setup: &Setup) -> State {
+    let mut state = quiet_session(setup);
+    prompt(setup, &mut state, "fix the failing parser test");
+    agent(setup, &mut state, "I read the parser and its test.");
+    story_reads(setup, &mut state);
+    agent(setup, &mut state, "I run the tests to see the failure.");
+    story_failed_run(setup, &mut state);
+    agent(
+        setup,
+        &mut state,
+        "The loop does not advance. I correct it and run the tests again.",
+    );
+    story_fix(setup, &mut state);
+    agent(setup, &mut state, "All 12 tests pass.");
+    state
+}
+
+/// One run with 2 edits, 3 commands, 4 reads and 1 search: one read runs and
+/// one command failed.
+fn quiet_words(setup: &Setup) -> State {
+    let mut state = quiet_session(setup);
+    running(setup, &mut state);
+    let calls = [
+        ("e1", "Edit src/parser.rs", ToolKind::Edit),
+        ("e2", "Edit src/lexer.rs", ToolKind::Edit),
+        ("x1", "cargo build", ToolKind::Execute),
+        ("x2", "cargo test", ToolKind::Execute),
+        ("x3", "cargo clippy", ToolKind::Execute),
+        ("r1", "Read src/ast.rs", ToolKind::Read),
+        ("r2", "Read src/lib.rs", ToolKind::Read),
+        ("r3", "Read Cargo.toml", ToolKind::Read),
+        ("s1", "Search parse_expr", ToolKind::Search),
+        ("r4", "Read src/token.rs", ToolKind::Read),
+    ];
+    for (id, title, kind) in calls {
+        let status = match id {
+            "x1" => ToolStatus::Failed,
+            "r4" => ToolStatus::InProgress,
+            _ => ToolStatus::Completed,
+        };
+        call(setup, &mut state, id, title, kind, status, |_| {});
+    }
+    state
+}
+
+/// The run of the story, opened, with the full detail of the failed command.
+fn quiet_open(setup: &Setup) -> State {
+    let mut state = quiet_session(setup);
+    story(setup, &mut state);
+    agent(setup, &mut state, "All 12 tests pass.");
+    // Open the run row in the viewer, then the child row of the failed command:
+    // it is the fourth child row.
+    for name in ["f3", "g", "j", "enter", "j", "j", "j", "j", "enter", "q"] {
+        press(setup, &mut state, name);
+    }
+    state
+}
+
+/// A folded run row with a failed command and no open tool call.
+fn quiet_failed(setup: &Setup) -> State {
+    let mut state = quiet_session(setup);
+    prompt(setup, &mut state, "run the tests");
+    story_failed_run(setup, &mut state);
+    agent(setup, &mut state, "One test fails: `parses_a_group`.");
+    state
+}
+
+/// A run with a completed read and a command that waits for a permission answer.
+fn quiet_waits(setup: &Setup) -> State {
+    let mut state = quiet_session(setup);
+    running(setup, &mut state);
+    read(
+        setup,
+        &mut state,
+        "r1",
+        "src/parser.rs",
+        ToolStatus::Completed,
+    );
+    call(
+        setup,
+        &mut state,
+        "x1",
+        "rm -rf target",
+        ToolKind::Execute,
+        ToolStatus::Pending,
+        |_| {},
+    );
+    feed(
+        setup,
+        &mut state,
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "p1".into(),
+            kind: RequestKind::Permission {
+                tool_call: Some("x1".into()),
+                options: permission_options(),
+                details: None,
+            },
+        }),
     );
     state
 }

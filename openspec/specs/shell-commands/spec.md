@@ -280,7 +280,7 @@ The `accessibility` capability owns the output in the screen reader mode.
 - **AND** the item does not show `l7`
 
 #### Scenario: Long output in full detail
-- **WHEN** a command wrote the 12 lines `l1` to `l12` and the user runs `transcript.detail_toggle`
+- **WHEN** the detail is compact, a command wrote the 12 lines `l1` to `l12` and the user runs `transcript.detail_toggle`
 - **THEN** the item shows `l1` to `l12`
 
 #### Scenario: Silent command

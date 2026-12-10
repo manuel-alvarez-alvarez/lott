@@ -77,7 +77,7 @@ The contexts `list`, `popup`, `sessions`, `providers`, `dialog`, `confirm`, `for
 | `queue.pull_last` | none | none | Move the last queued prompt to the draft | `prompt-turn` |
 | `transcript.view` | `/transcript` | none | Open the transcript viewer | `transcript` |
 | `transcript.find` | `/find` | search text | Open the viewer with a search | `transcript` |
-| `transcript.detail_toggle` | none | none | Change between compact and full detail | `transcript` |
+| `transcript.detail_toggle` | none | none | Change to the next detail level | `transcript` |
 | `transcript.thoughts_toggle` | none | none | Show or fold the thoughts | `transcript` |
 | `transcript.scroll_up` | none | none | Scroll the transcript up by half a page | `transcript` |
 | `transcript.scroll_down` | none | none | Scroll the transcript down by half a page | `transcript` |

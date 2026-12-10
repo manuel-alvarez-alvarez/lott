@@ -10,7 +10,7 @@ The group `transcript` SHALL also have a scene for each row of the quiet table, 
 | Id | Content | Text in the frame |
 | --- | --- | --- |
 | `transcript-quiet-runs` | The story in quiet detail: folded run rows between the messages. | `Ran 1 command` |
-| `transcript-quiet-words` | A folded run row with each kind of segment, one tool call that runs and one that failed, at 100 columns. | `explored 4 files, 1 search, 1 running, 1 failed` |
+| `transcript-quiet-words` | A folded run row with the tool calls of the scenario `All segments` of `tool-calls`, at 100 columns. | `explored 4 files, 1 search, 1 running, 1 failed` |
 | `transcript-quiet-open` | An opened run row with its child rows, one of them with its full detail. | `cargo test` |
 | `transcript-quiet-failed` | A folded run row with a failed command and no open tool call. | `1 failed` |
 | `transcript-quiet-waits` | A run row that waits for a permission answer. | `waits for you` |

@@ -129,12 +129,16 @@ fn a_message_of_the_agent_during_the_editor_shows_after_it(version: Version) {
     let holder = tempfile::tempdir().unwrap();
     let started = holder.path().join("started");
     let sent = holder.path().join("sent");
+    let prompted = holder.path().join("prompted");
     let fixture = Fixture::new(
         version,
         Script::new()
             .handshake(initialize_result(Some("fake"), None))
             .new_session("s1", None)
             .read_prompt(None)
+            .then(Step::Touch {
+                path: prompted.clone(),
+            })
             .then(Step::WaitForFile {
                 path: started.clone(),
             })
@@ -143,6 +147,9 @@ fn a_message_of_the_agent_during_the_editor_shows_after_it(version: Version) {
     );
     let mut terminal = fixture.lott();
     terminal.press(b"go\r");
+    // A prompt that waits for its session stays in the queue while the editor
+    // runs, so the editor starts after the agent has the prompt.
+    terminal.wait_until("the agent got the prompt", |_| exists(&prompted));
 
     terminal.press(CTRL_G);
     terminal.wait_until("the editor runs", |_| exists(&fixture.path("started")));

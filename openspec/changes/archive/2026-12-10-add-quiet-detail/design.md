@@ -17,6 +17,13 @@
 - Red text only for a failure. No new colour role.
 - No new key.
 
+## The user accepted one revision on 2026-12-10
+
+The row `transcript-quiet-words` of the delta of `gallery` asked for each kind of segment at 100 columns.
+The eight segments of `Words of a run row` need 109 columns or more, so no scene could meet the row.
+The row now names the tool calls of the scenario `All segments` of `tool-calls`.
+The user accepted this text after the first acceptance of the change.
+
 ## Choices of this change
 
 ### Icon of a folded run row

@@ -59,7 +59,7 @@ The capability in the last column owns the effect of the setting.
 | `ui.mouse` | `on`, `wheel`, `off` | `on` | The mouse events that `lott` takes | `terminal-integration` |
 | `ui.hyperlinks` | `auto`, `on`, `off` | `auto` | Write terminal hyperlinks | `terminal-integration` |
 | `ui.max_width` | integer | 0 | The largest width of the transcript in columns. 0 is no limit. | `transcript` |
-| `transcript.detail` | `compact`, `full` | `compact` | The detail of a new session view | `transcript` |
+| `transcript.detail` | `quiet`, `compact`, `full` | `quiet` | The detail of a new session view | `transcript` |
 | `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
 | `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent in compact detail. 0 shows output only while a tool call runs and after it fails. It does not apply to `!` commands. | `tool-calls` |
 | `transcript.failed_output_lines` | integer, 1 to 100 | 20 | The output lines of a failed tool call in compact detail | `tool-calls` |
@@ -100,7 +100,7 @@ The capability in the last column owns the effect of the setting.
 
 #### Scenario: Defaults of the look
 - **WHEN** the configuration file is empty and the colour depth is `truecolor`
-- **THEN** the theme is `terminal`, `ui.icons` is `auto`, thoughts show folded and the footer shows no agent name
+- **THEN** the theme is `terminal`, `ui.icons` is `auto`, the detail of a new session view is quiet, thoughts show folded and the footer shows no agent name
 
 #### Scenario: Setting of zero
 - **WHEN** the configuration file sets `transcript.tool_output_lines = 0`

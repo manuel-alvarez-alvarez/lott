@@ -58,10 +58,12 @@ pub const QUIT: &[u8] = b"\x03\x03";
 /// The name and the version of `lott`, as the start view shows them.
 pub const NAME_AND_VERSION: &str = concat!("lott ", env!("CARGO_PKG_VERSION"));
 
-/// The variables that name the terminal that runs the tests. They change the
-/// icons, the colors and the notification method of `lott`.
+/// The variables that name the terminal that runs the tests, and its colours.
+/// They change the icons, the colors and the notification method of `lott`.
 const TERMINAL_VARIABLES: &[&str] = &[
+    "COLORFGBG",
     "COLORTERM",
+    "NO_COLOR",
     "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION",
     "KITTY_WINDOW_ID",

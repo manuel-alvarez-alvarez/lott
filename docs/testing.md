@@ -29,7 +29,8 @@ Only `lott` and `lott-acp` have an `agent` binary.
 
 In `lott`, make the command with `common::command`, not `CommandBuilder::new`.
 It removes the variables that name the terminal that runs the tests, such as `TERM_PROGRAM=ghostty`, and sets `TERM=xterm-256color`.
-Without it, a test sees the icons and the methods of that terminal, and fails in one terminal and passes in CI.
+It also removes the colour variables of that terminal, such as `NO_COLOR`.
+Without it, a test sees the icons, the colours and the methods of that terminal, and fails in one terminal and passes in CI.
 A test that names a terminal sets the variable after the call.
 
 ## Gallery tests

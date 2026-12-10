@@ -19,7 +19,7 @@ A theme SHALL give each role one colour and zero or more styles. The styles SHAL
 | --- | --- |
 | `text` | Normal text |
 | `text_dim` | Text of less weight: hints, times, facts and folded lines |
-| `accent` | The marks of the active part: the spinner, the selection bar and the headings of a sheet |
+| `accent` | The marks of the active part: the spinner, the selection bar, the headings of a sheet and the running count of a run row |
 | `user` | The text and the icon of a user message, and the key of a hint |
 | `user_background` | The plane of a user message and of a queued prompt |
 | `agent` | The text of an agent message |
@@ -61,7 +61,7 @@ A theme SHALL give each role one colour and zero or more styles. The styles SHAL
 | `attention_background` | The band of a request |
 | `avatar` | The agent icon |
 | `gutter` | A gutter icon that has no role of its own, such as the kind icon of a tool row |
-| `tool_text` | The title and the facts of a tool row, and the words of an Explored row |
+| `tool_text` | The title and the facts of a tool row, the words of an Explored row and the words of a run row |
 
 #### Scenario: Custom colour reaches the screen
 - **WHEN** a custom theme sets `error = "#ff00ff"` and a tool call fails

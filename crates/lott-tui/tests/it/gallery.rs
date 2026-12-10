@@ -94,7 +94,7 @@ const DIALOGS: [(&str, &str); 19] = [
 ];
 
 /// The ids of the table of the group `transcript`, as the spec writes them.
-const TRANSCRIPT_IDS: [&str; 35] = [
+const TRANSCRIPT_IDS: [&str; 40] = [
     "transcript-user-message",
     "transcript-agent-markdown",
     "transcript-agent-streaming",
@@ -130,6 +130,11 @@ const TRANSCRIPT_IDS: [&str; 35] = [
     "transcript-full-detail",
     "transcript-child-view",
     "transcript-unsafe-text",
+    "transcript-quiet-runs",
+    "transcript-quiet-words",
+    "transcript-quiet-open",
+    "transcript-quiet-failed",
+    "transcript-quiet-waits",
 ];
 
 fn repository() -> PathBuf {
@@ -821,6 +826,72 @@ fn each_transcript_scene_draws() {
 
         assert!(frame.contains(scene.text), "{id}:\n{frame}");
     }
+}
+
+/// The table of the quiet look, as the spec writes it: the id of each scene
+/// and the text in its frame.
+const QUIET_TABLE: [(&str, &str); 5] = [
+    ("transcript-quiet-runs", "Ran 1 command"),
+    (
+        "transcript-quiet-words",
+        "explored 4 files, 1 search, 1 running, 1 failed",
+    ),
+    ("transcript-quiet-open", "cargo test"),
+    ("transcript-quiet-failed", "1 failed"),
+    ("transcript-quiet-waits", "waits for you"),
+];
+
+/// The frame of the scene `id` with the base settings.
+fn frame_of(id: &str) -> String {
+    rows(&gallery::draw(&scene(id), &Look::default())).join("\n")
+}
+
+// Scenario: gallery > Scenes of the quiet look > Scene table of the quiet look
+#[test]
+fn scene_table_of_the_quiet_look() {
+    let dir = written(&[]);
+    let files = files(dir.path());
+
+    for (id, text) in QUIET_TABLE {
+        assert!(files.contains_key(&format!("{id}.ansi")), "{id}");
+        let frame = frame_of(id);
+        assert!(frame.contains(text), "{id}:\n{frame}");
+    }
+    // Folded run rows between the messages: nothing of a tool call shows.
+    let runs = frame_of("transcript-quiet-runs");
+    assert!(runs.contains("▸  Explored 2 files, 1 search"), "{runs}");
+    assert!(runs.contains("▸  Ran 1 command, 1 failed"), "{runs}");
+    assert!(runs.contains("▸  Edited 1 file, ran 1 command"), "{runs}");
+    assert!(!runs.contains("cargo test"), "{runs}");
+    // An opened run row, its child rows and one full detail.
+    let open = frame_of("transcript-quiet-open");
+    assert!(open.contains("▾  Edited 1 file"), "{open}");
+    assert!(open.contains("✎ Edit src/parser.rs"), "{open}");
+    assert!(open.contains("test parses_a_group ... FAILED"), "{open}");
+    assert!(!open.contains("advance(input)"), "{open}");
+    // One run with each part of the words, and a run that waits.
+    let words = frame_of("transcript-quiet-words");
+    let all = "▸  Edited 2 files, ran 3 commands, explored 4 files, 1 search, 1 running, 1 failed";
+    assert!(words.contains(all), "{words}");
+    let waits = frame_of("transcript-quiet-waits");
+    let waiting = "▌▸  Ran 1 command, explored 1 file, 1 running";
+    assert!(waits.contains(waiting), "{waits}");
+    // A failed command and no open tool call.
+    let failed = frame_of("transcript-quiet-failed");
+    assert!(failed.contains("▸  Ran 1 command, 1 failed"), "{failed}");
+    assert!(!failed.contains("running"), "{failed}");
+}
+
+// Scenario: gallery > Base settings > Detail of a scene
+#[test]
+fn detail_of_a_scene() {
+    let compact = frame_of("transcript-tool-rows");
+    assert!(compact.contains("▷  cargo test"), "{compact}");
+    assert!(!compact.contains("ran 1 command"), "{compact}");
+
+    let quiet = frame_of("transcript-quiet-runs");
+    assert!(quiet.contains("▸  Ran 1 command"), "{quiet}");
+    assert!(!quiet.contains("▷"), "{quiet}");
 }
 
 /// The variant table of the group `variants`, as the spec writes it: the id

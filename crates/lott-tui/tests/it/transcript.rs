@@ -4343,6 +4343,404 @@ fn the_plane_and_the_half_row_of_a_user_message_reach_the_last_column() {
     assert_eq!(buffer[(79, 0)].symbol(), "▄");
 }
 
+// ---- The quiet look: the run rows and their child rows. ----
+
+const DIFF_ADDED: Color = Color::Rgb(0x9a, 0xe0, 0xad);
+const DIFF_REMOVED: Color = Color::Rgb(0xf5, 0xa3, 0xa3);
+
+/// The tool calls of the scenario `All segments`.
+fn all_segments(state: &mut State) {
+    use ToolKind::{Edit, Execute, Read, Search};
+    use ToolStatus::{Completed, Failed, InProgress};
+    for (id, kind, status) in [
+        ("e1", Edit, Completed),
+        ("e2", Edit, Completed),
+        ("x1", Execute, Failed),
+        ("x2", Execute, Completed),
+        ("x3", Execute, Completed),
+        ("r1", Read, Completed),
+        ("r2", Read, Completed),
+        ("r3", Read, Completed),
+        ("s1", Search, Completed),
+        ("r4", Read, InProgress),
+    ] {
+        state.update(call(id, id, kind, status, |_| {}));
+    }
+}
+
+/// A completed edit and a failed command: the run of the opened row tests.
+fn edit_and_failed_command(state: &mut State) {
+    state.update(call(
+        "a",
+        "Edit src/a.rs",
+        ToolKind::Edit,
+        ToolStatus::Completed,
+        |call| {
+            call.content = Field::Value(vec![ToolContent::Diff(lott_core::model::Diff {
+                path: "/work/src/a.rs".into(),
+                old_text: Some("let a = 1;\n".into()),
+                new_text: "let a = 2;\n".into(),
+            })]);
+        },
+    ));
+    state.update(call(
+        "b",
+        "cargo test",
+        ToolKind::Execute,
+        ToolStatus::Failed,
+        |_| {},
+    ));
+}
+
+/// Open the run row in the viewer, and with `show` the detail of its first
+/// child row. Then close the viewer.
+fn open_run(state: &mut State, show: bool) {
+    let shown: &[&str] = if show { &["j", "enter"] } else { &[] };
+    for name in ["f3", "g", "enter"].iter().chain(shown).chain(&["esc"]) {
+        state.update(key(name));
+    }
+}
+
+/// The columns of `text` in the row `y`, which holds only cells of one column.
+fn columns_of(buffer: &Buffer, y: u16, text: &str) -> std::ops::Range<u16> {
+    let row = row_text(buffer, y);
+    let at = row
+        .find(text)
+        .unwrap_or_else(|| panic!("no {text:?} in {row:?}"));
+    let from = u16::try_from(row[..at].chars().count()).unwrap();
+    from..from + u16::try_from(text.chars().count()).unwrap()
+}
+
+/// Check that each cell of `text` in the row `y` has the colour `colour`.
+fn assert_colour(buffer: &Buffer, y: u16, text: &str, colour: Color) {
+    for x in columns_of(buffer, y, text) {
+        assert_eq!(buffer[(x, y)].fg, colour, "column {x} of {text:?}");
+    }
+}
+
+// Scenario: tool-calls > Words of a run row > Roles of the segments
+// Scenario: themes > Colour roles > Role table
+#[test]
+fn each_segment_of_a_run_row_has_the_colour_of_its_role() {
+    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Quiet);
+    for (id, status) in [("a", ToolStatus::Failed), ("b", ToolStatus::InProgress)] {
+        state.update(call(id, id, ToolKind::Execute, status, |_| {}));
+    }
+    let terminal = draw(&state, 80, 12);
+    let buffer = terminal.backend().buffer();
+    assert!(row_text(buffer, 0).starts_with(" ▸  Ran 2 commands, 1 running, 1 failed "));
+    assert_eq!(buffer[(1, 0)].fg, DIM, "gutter");
+    assert_colour(buffer, 0, "Ran 2 commands, ", DIM);
+    assert_colour(buffer, 0, "1 running", JADE);
+    assert_colour(buffer, 0, "1 failed", ERROR);
+    let running = columns_of(buffer, 0, "1 running");
+    for x in [running.start - 2, running.end] {
+        assert_eq!(buffer[(x, 0)].symbol(), ",");
+        assert_eq!(buffer[(x, 0)].fg, DIM, "the comma in column {x}");
+    }
+}
+
+// Scenario: tool-calls > Status of a run row > Running run row
+#[test]
+fn a_running_run_row_ends_with_the_running_icon_and_the_seconds() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    let base = Instant::now();
+    state.update_at(
+        call(
+            "a",
+            "cargo test",
+            ToolKind::Execute,
+            ToolStatus::InProgress,
+            |_| {},
+        ),
+        base,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view_at(&state, frame, base + Duration::from_secs(3)))
+        .expect("the screen draws");
+    let row = row_text(terminal.backend().buffer(), 0);
+    assert!(row.starts_with(" ▸  Ran 1 command, 1 running "), "{row:?}");
+    assert!(row.ends_with("● 3s "), "{row:?}");
+}
+
+// Scenario: tool-calls > Words of a run row > All segments
+#[test]
+fn a_run_row_with_all_segments_has_the_running_icon_at_the_right_edge() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    all_segments(&mut state);
+    let terminal = draw(&state, 100, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    " ▸  Edited 2 files, ran 3 commands, explored 4 files, 1 search, 1 running, 1 failed               ● "
+    "                                                                                                    "
+    "                                                                                                    "
+    "                                                                                                    "
+    "                                                                                                    "
+    "                                                                                                    "
+    "────────────────────────────────────────────────────────────────────────────────────────────────────"
+    " »                                                                                                ⏎ "
+    "────────────────────────────────────────────────────────────────────────────────────────────────────"
+    " Enter send  F3 select  ? keys                                                                      "
+    "#);
+}
+
+// Scenario: tool-calls > Status of a run row > Failed and open tool calls
+#[test]
+fn a_run_row_with_a_failed_command_and_an_open_read_has_the_running_icon() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    for (id, kind, status) in [
+        ("a", ToolKind::Execute, ToolStatus::Failed),
+        ("b", ToolKind::Read, ToolStatus::InProgress),
+    ] {
+        state.update(call(id, id, kind, status, |_| {}));
+    }
+    let terminal = draw(&state, 80, 12);
+    let row = row_text(terminal.backend().buffer(), 0);
+    assert!(row.contains("1 failed"), "{row:?}");
+    assert!(row.ends_with("● "), "{row:?}");
+}
+
+// Scenario: tool-calls > Status of a run row > Failed tool call and no open one
+#[test]
+fn a_run_row_with_a_failed_edit_and_no_open_call_ends_with_the_failed_icon() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    for (id, kind, status) in [
+        ("a", ToolKind::Edit, ToolStatus::Failed),
+        ("b", ToolKind::Read, ToolStatus::Completed),
+    ] {
+        state.update(call(id, id, kind, status, |_| {}));
+    }
+    let terminal = draw(&state, 80, 12);
+    let row = row_text(terminal.backend().buffer(), 0);
+    assert!(row.ends_with("✗ "), "{row:?}");
+}
+
+// Scenario: tool-calls > Opened run row > Open a run row
+#[test]
+fn enter_on_a_run_row_of_an_edit_and_a_read_shows_two_child_rows() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    for (id, title, kind) in [
+        ("a", "Edit src/a.rs", ToolKind::Edit),
+        ("b", "Read src/b.rs", ToolKind::Read),
+    ] {
+        state.update(call(id, title, kind, ToolStatus::Completed, |_| {}));
+    }
+    // The cursor of the viewer is on the run row, and the viewer stays open.
+    for name in ["f3", "g", "enter"] {
+        state.update(key(name));
+    }
+    let terminal = draw(&state, 60, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    "── Transcript ─────────────────────────────── item 1 of 3 ──"
+    "▌▾  Edited 1 file, explored 1 file                        ✓ "
+    "▌   ✎ Edit src/a.rs                                       ✓ "
+    "▌   ≡ Read src/b.rs                                       ✓ "
+    "                                                            "
+    " Enter fold  [ ] tool  a all  Esc close                     "
+    "────────────────────────────────────────────────────────────"
+    " »                                                        ⏎ "
+    "────────────────────────────────────────────────────────────"
+    "                                                            "
+    "#);
+}
+
+// Scenario: tool-calls > Opened run row > Facts of a child row
+#[test]
+fn the_child_row_of_a_new_file_shows_its_facts_and_no_diff() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    state.update(new_file(
+        "Write src/lexer.rs",
+        "/work/src/lexer.rs",
+        "one\ntwo\nthree",
+    ));
+    open_run(&mut state, false);
+    let terminal = draw(&state, 60, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    " ▾  Edited 1 file                                         ✓ "
+    "    ✎ Write src/lexer.rs · +3 −0 · new file               ✓ "
+    "                                                            "
+    "                                                            "
+    "                                                            "
+    "                                                            "
+    "────────────────────────────────────────────────────────────"
+    " »                                                        ⏎ "
+    "────────────────────────────────────────────────────────────"
+    " Enter send  F3 select  ? keys                              "
+    "#);
+}
+
+// Scenario: themes > Colour roles > Role table
+#[test]
+fn the_parts_of_an_opened_run_have_the_colours_of_their_roles() {
+    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Quiet);
+    edit_and_failed_command(&mut state);
+    open_run(&mut state, false);
+    let terminal = draw(&state, 60, 12);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(1, 0)].symbol(), "▾");
+    assert_eq!(buffer[(1, 0)].fg, JADE, "the open item icon has `accent`");
+    assert_eq!(buffer[(4, 1)].symbol(), "✎");
+    assert_eq!(buffer[(4, 1)].fg, DIM, "gutter");
+    assert_colour(buffer, 1, "Edit src/a.rs · ", DIM);
+    // The diff counts keep the roles of the diff.
+    assert_colour(buffer, 1, "+1", DIFF_ADDED);
+    assert_colour(buffer, 1, "−1", DIFF_REMOVED);
+    assert_colour(buffer, 1, "✓", SUCCESS);
+    assert_colour(buffer, 2, "✗", ERROR);
+}
+
+// Scenario: tool-calls > Words of a run row > Words at 40 columns
+#[test]
+fn the_words_of_a_run_row_are_cut_at_40_columns() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    all_segments(&mut state);
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    " ▸  Edited 2 files, ran 3 commands,…  ● "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    "────────────────────────────────────────"
+    " Enter send  F3 select  ? keys          "
+    "#);
+}
+
+// Scenario: tool-calls > Opened run row > Child row at the smallest screen
+#[test]
+fn an_opened_run_at_the_smallest_screen() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    let base = Instant::now();
+    state.update_at(
+        call(
+            "a",
+            "Edit src/lib.rs",
+            ToolKind::Edit,
+            ToolStatus::InProgress,
+            |_| {},
+        ),
+        base,
+    );
+    state.update_at(
+        status_of("a", ToolStatus::Completed),
+        base + Duration::from_millis(1200),
+    );
+    open_run(&mut state, false);
+    let terminal = draw(&state, 40, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    " ▾  Edited 1 file                ✓ 1.2s "
+    "    ✎ Edit src/lib.rs            ✓ 1.2s "
+    "                                        "
+    "                                        "
+    "                                        "
+    "                                        "
+    "────────────────────────────────────────"
+    " »                                    ⏎ "
+    "────────────────────────────────────────"
+    " Enter send  F3 select  ? keys          "
+    "#);
+}
+
+// Scenario: tool-calls > Body of a tool row > Body of a child row
+#[test]
+fn a_shown_child_row_at_16_colours() {
+    let mut state = rows_state(Detail::Quiet, |settings| {
+        settings.ui.theme = Some("terminal".into());
+        settings.ui.colors = lott_core::settings::Colors::Ansi16;
+    });
+    edit_and_failed_command(&mut state);
+    open_run(&mut state, true);
+    let terminal = draw(&state, 60, 14);
+    assert_snapshot!(terminal.backend(), @r#"
+    " ▾  Edited 1 file, ran 1 command, 1 failed                ✗ "
+    "    ✎ Edit src/a.rs · +1 −1                               ✓ "
+    "                                                            "
+    "      1   - let a = 1;                                      "
+    "        1 + let a = 2;                                      "
+    "                                                            "
+    "    ▷ cargo test                                          ✗ "
+    "                                                            "
+    "                                                            "
+    "                                                            "
+    "────────────────────────────────────────────────────────────"
+    " »                                                        ⏎ "
+    "────────────────────────────────────────────────────────────"
+    " Enter send  F3 select  ? keys                              "
+    "#);
+    for cell in &terminal.backend().buffer().content {
+        for colour in [cell.fg, cell.bg] {
+            assert!(
+                !matches!(colour, Color::Rgb(..) | Color::Indexed(16..)),
+                "{colour:?} is not one of 16 colours"
+            );
+        }
+    }
+}
+
+// Scenario: accessibility > Colour is never the only signal > Signal table
+#[test]
+fn a_run_row_with_no_colour_says_running_and_failed() {
+    let mut state = rows_state(Detail::Quiet, |settings| {
+        settings.ui.colors = lott_core::settings::Colors::None;
+    });
+    all_segments(&mut state);
+    let terminal = draw(&state, 100, 10);
+    let buffer = terminal.backend().buffer();
+    let row = row_text(buffer, 0);
+    assert!(row.contains("1 running, 1 failed"), "{row:?}");
+    assert!(row.trim_end().ends_with('●'), "the status icon: {row:?}");
+    for cell in &buffer.content {
+        assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+    }
+}
+
+// Scenario: tool-calls > Run row > Run row icon
+#[test]
+fn a_folded_run_row_of_one_edit_has_the_icon_of_each_form() {
+    for (ascii, icon) in [(false, "▸"), (true, ">")] {
+        let mut state = rows_state(Detail::Quiet, |settings| settings.ui.ascii = ascii);
+        state.update(call(
+            "a",
+            "Edit src/a.rs",
+            ToolKind::Edit,
+            ToolStatus::Completed,
+            |_| {},
+        ));
+        let terminal = draw(&state, 60, 10);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 0)].symbol(), icon);
+        assert_eq!(columns_of(buffer, 0, "Edited 1 file").start, 4);
+    }
+}
+
+// Requirement: accessibility > ASCII symbols: an opened run has only ASCII.
+#[test]
+fn an_opened_run_in_ascii() {
+    let mut state = rows_state(Detail::Quiet, |settings| settings.ui.ascii = true);
+    edit_and_failed_command(&mut state);
+    open_run(&mut state, false);
+    let terminal = draw(&state, 60, 10);
+    assert_snapshot!(terminal.backend(), @r#"
+    " v  Edited 1 file, ran 1 command, 1 failed                x "
+    "    e Edit src/a.rs - +1 -1                               + "
+    "    $ cargo test                                          x "
+    "                                                            "
+    "                                                            "
+    "                                                            "
+    "------------------------------------------------------------"
+    " >                                                        < "
+    "------------------------------------------------------------"
+    " Enter send  F3 select  ? keys                              "
+    "#);
+    for y in 0..3 {
+        let row = row_text(terminal.backend().buffer(), y);
+        assert!(row.is_ascii(), "{row:?}");
+    }
+}
+
 /// The default settings with compact detail: a scenario that names no detail
 /// starts in compact detail.
 fn compact_settings() -> Settings {

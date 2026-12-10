@@ -13,7 +13,7 @@ The user wants to read the conversation first, and to open the tool calls when i
 - `compact` and `full` stay as they are.
 - The change adds no key and no colour role.
 
-Decision record [0017](../../../docs/decisions/0017-quiet-detail-with-run-rows.md) records the reasons.
+Decision record [0017](../../../../docs/decisions/0017-quiet-detail-with-run-rows.md) records the reasons.
 
 ## Capabilities
 

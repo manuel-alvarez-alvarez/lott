@@ -165,6 +165,7 @@ pub fn trials() -> Vec<Trial> {
             "the_click_table_has_its_effects",
             the_click_table_has_its_effects,
         ),
+        ("click_on_a_run_row", click_on_a_run_row),
         (
             "a_click_during_the_key_guard_sends_no_answer",
             a_click_during_the_key_guard_sends_no_answer,
@@ -1231,8 +1232,9 @@ fn palette_notifications_go_off_for_the_editor_and_on_again(version: Version) {
     let mark = terminal.mark();
     terminal.press(b"\x07");
     terminal.wait_until("the editor runs", |_| started.exists());
+    // The editor can start before the test reads the bytes of `lott`.
+    wait_for_output_after(&terminal, mark, PALETTE_OFF);
     let before = terminal.output_since(mark);
-    assert!(before.contains(PALETTE_OFF), "{before:?}");
     assert!(!before.contains(PALETTE_ON), "{before:?}");
     let back = terminal.mark();
     std::fs::write(&release, "").unwrap();
@@ -1679,9 +1681,9 @@ fn the_terminal_goes_to_the_editor_and_comes_back(version: Version) {
     let mark = terminal.mark();
     terminal.press(b"\x07");
     terminal.wait_until("the editor runs", |_| started.exists());
-    let before = terminal.output_since(mark);
-    assert!(before.contains("\x1b[?1002l"), "{before:?}");
-    assert!(before.contains("\x1b[?2004l"), "{before:?}");
+    // The editor can start before the test reads the bytes of `lott`.
+    wait_for_output_after(&terminal, mark, "\x1b[?1002l");
+    wait_for_output_after(&terminal, mark, "\x1b[?2004l");
     let back = terminal.mark();
     std::fs::write(&release, "").unwrap();
     wait_for_output_after(&terminal, back, "\x1b[?1002h");
@@ -2031,6 +2033,27 @@ fn the_click_table_has_its_effects(version: Version) {
     terminal.wait_until("the tool call folds", |t| rows(t) == folded);
     drop(terminal);
 
+    // A run row and a child row of the transcript: open each, and fold it again.
+    let fixture = tool_call_with_text(version);
+    let mut terminal = fixture.lott(&Start::default());
+    wait_for_text(&terminal, "Ready.");
+    let folded = rows(&terminal);
+    let run_row = row_of(&terminal, "Used 1 tool");
+    click(&mut terminal, 4, run_row);
+    wait_for_text(&terminal, "Edit a.txt");
+    let opened = rows(&terminal);
+    let child = row_of(&terminal, "Edit a.txt");
+    click(&mut terminal, 6, child);
+    wait_for_text(&terminal, "four");
+    // The transcript follows the end, so the row moved up.
+    let child = row_of(&terminal, "Edit a.txt");
+    click(&mut terminal, 6, child);
+    terminal.wait_until("the child row folds", |t| rows(t) == opened);
+    let run_row = row_of(&terminal, "Used 1 tool");
+    click(&mut terminal, 4, run_row);
+    terminal.wait_until("the run row folds", |t| rows(t) == folded);
+    drop(terminal);
+
     // A thought row of the transcript: open the item, and fold it again.
     let fixture = Fixture::with(
         version,
@@ -2105,6 +2128,23 @@ fn the_click_table_has_its_effects(version: Version) {
     click(&mut terminal, 3, row);
     wait_for_text(&terminal, "Late tool");
     wait_for_text_gone(&terminal, "1 new");
+}
+
+// Scenario: terminal-integration > Mouse click > Click on a run row
+fn click_on_a_run_row(version: Version) {
+    let fixture = tool_call_with_text(version);
+    let mut terminal = fixture.lott(&Start::default());
+    wait_for_text(&terminal, "Ready.");
+    let folded = rows(&terminal);
+    let row = row_of(&terminal, "Used 1 tool");
+    click(&mut terminal, 4, row);
+    wait_for_text(&terminal, "Edit a.txt");
+    // The scenario has a second between the clicks. The wait is for that
+    // time, not for an effect.
+    terminal.wait_at_most(Duration::from_secs(1), |_| false);
+    let row = row_of(&terminal, "Used 1 tool");
+    click(&mut terminal, 4, row);
+    terminal.wait_until("the run row folds", |t| rows(t) == folded);
 }
 
 /// A permission option that the window of the dialog cuts still answers with
