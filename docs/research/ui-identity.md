@@ -247,7 +247,7 @@ Each direction shows a tool row in six states, in the frame "States of a tool ro
 
 Each direction changes the present specs in the same ways:
 
-- Compact detail folds a diff too. Today a diff shows in compact detail ([tool-calls spec](../../openspec/specs/tool-calls/spec.md#requirement-diff-in-compact-detail)). A failed tool call and a running command still show their output.
+- Compact detail folds a diff too. On 2026-12-07 a diff showed in compact detail. A failed tool call and a running command still show their output.
 - Each direction adds roles. Each palette table lists them. `canvas_background` is the base plane that `lott` paints.
 - The reference background of the contrast check is the direction's own canvas, not `#1e1e1e` or `#ffffff`.
 - The present rule for fixed themes forbids a change with the background. The spec task must change that rule for the signature theme.

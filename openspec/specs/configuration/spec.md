@@ -61,9 +61,8 @@ The capability in the last column owns the effect of the setting.
 | `ui.max_width` | integer | 0 | The largest width of the transcript in columns. 0 is no limit. | `transcript` |
 | `transcript.detail` | `quiet`, `compact`, `full` | `quiet` | The detail of a new session view | `transcript` |
 | `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
-| `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent in compact detail. 0 shows output only while a tool call runs and after it fails. It does not apply to `!` commands. | `tool-calls` |
+| `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent that runs, in compact detail. 0 shows no output while a tool call runs. It does not apply to `!` commands. | `tool-calls` |
 | `transcript.failed_output_lines` | integer, 1 to 100 | 20 | The output lines of a failed tool call in compact detail | `tool-calls` |
-| `transcript.diff_lines` | integer, 1 to 1000 | 40 | The diff lines of a tool call in compact detail | `tool-calls` |
 | `transcript.syntax_highlight` | boolean | true | Colour the code in code blocks and diffs | `transcript` |
 | `composer.vim` | boolean | false | Use the vim mode | `vim-mode` |
 | `composer.max_rows` | integer, 3 to 40 | 10 | The largest number of text rows of the composer | `composer` |
@@ -109,6 +108,11 @@ The capability in the last column owns the effect of the setting.
 #### Scenario: Output lines of a command
 - **WHEN** the configuration file is empty
 - **THEN** `shell.output_lines` is 5
+
+#### Scenario: Removed diff setting
+- **WHEN** the configuration file sets `transcript.diff_lines = 40`
+- **THEN** a warning note shows `unknown setting transcript.diff_lines`
+- **AND** each other setting applies
 
 ### Requirement: Order of the sources
 For each setting, `lott` SHALL use the first value of this list: a command line option, an environment variable, the configuration file, the default.

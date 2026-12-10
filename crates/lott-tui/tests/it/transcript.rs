@@ -2803,8 +2803,8 @@ fn the_background_of_a_diff_row_starts_in_column_6() {
 // ---- Tool rows ----
 
 use lott_core::model::{
-    Diff, Location, OptionKind, PermissionOutcome, TerminalExit, TerminalUpdate, ToolContent,
-    ToolKind,
+    Diff, Location, OptionKind, PermissionOutcome, SubagentUpdate, TerminalExit, TerminalUpdate,
+    ToolContent, ToolKind,
 };
 use std::time::Duration;
 
@@ -3329,8 +3329,7 @@ fn compact_edit() {
     ));
     let rows = texts(&state);
     assert!(rows[0].starts_with("✎  Edit a.rs · +2 −1"), "{rows:?}");
-    assert_eq!(rows.len(), 1 + 5, "the 5 lines of the diff: {rows:?}");
-    assert!(!rows.iter().any(|row| row == "a.rs"), "{rows:?}");
+    assert_eq!(rows.len(), 1, "no diff and no location: {rows:?}");
 }
 
 // Scenario: tool-calls > Body in compact detail > Compact raw input
@@ -3392,7 +3391,7 @@ fn command_that_ends_well() {
     ));
     state.update(terminal_of("term1", &numbered("l", 1..=8), Some(0)));
     state.update(status_of("a", ToolStatus::Completed));
-    assert_eq!(body_of(&state), with_more(3, numbered("l", 4..=8)));
+    assert_eq!(texts(&state).len(), 1, "{:?}", texts(&state));
 }
 
 // Scenario: tool-calls > Output of a tool call > Long text content
@@ -3403,7 +3402,7 @@ fn long_text_content() {
         "a",
         "Work",
         ToolKind::Other,
-        ToolStatus::Completed,
+        ToolStatus::InProgress,
         |call| {
             call.content = text_content(&numbered("t", 1..=12).join("\n"));
         },
@@ -3419,7 +3418,7 @@ fn short_text_content() {
         "a",
         "Work",
         ToolKind::Other,
-        ToolStatus::Completed,
+        ToolStatus::InProgress,
         |call| {
             call.content = text_content("ok");
         },
@@ -3441,7 +3440,7 @@ fn setting_of_zero_while_the_command_runs() {
         },
     ));
     state.update(terminal_of("term1", &numbered("l", 1..=8), None));
-    assert_eq!(body_of(&state), with_more(3, numbered("l", 4..=8)));
+    assert_eq!(texts(&state).len(), 1, "{:?}", texts(&state));
 }
 
 // Scenario: tool-calls > Output of a tool call > Setting of zero after a good end
@@ -3462,6 +3461,111 @@ fn setting_of_zero_after_a_good_end() {
     let rows = shown(&state, 80);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(row_and_fact(&rows[0]).0, "Run");
+}
+
+// Scenario: tool-calls > Output of a tool call > Pending and paused tool calls
+#[test]
+fn pending_and_paused_tool_calls() {
+    let mut state = rows_state(Detail::Compact, |s| s.transcript.tool_output_lines = 5);
+    for (id, status) in [("a", ToolStatus::Pending), ("b", ToolStatus::Paused)] {
+        state.update(call(id, id, ToolKind::Other, status, |call| {
+            call.content = text_content("wait");
+        }));
+    }
+    let rows = texts(&state);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!((rows[1].as_str(), rows[3].as_str()), ("wait", "wait"));
+}
+
+// Scenario: tool-calls > Body in compact detail > Completed command
+#[test]
+fn completed_command() {
+    let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(call(
+        "a",
+        "Run",
+        ToolKind::Execute,
+        ToolStatus::Completed,
+        |call| {
+            call.content = terminal_content("term1");
+        },
+    ));
+    state.update(terminal_of("term1", &numbered("l", 1..=8), Some(0)));
+    state.update(call(
+        "b",
+        "Work",
+        ToolKind::Other,
+        ToolStatus::Completed,
+        |_| {},
+    ));
+    let rows = shown(&state, 80);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(!rows.iter().any(|row| row.contains("l8")), "{rows:?}");
+}
+
+// Scenario: tool-calls > Body in compact detail > Edit in progress
+#[test]
+fn edit_in_progress() {
+    let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(call(
+        "a",
+        "Edit a.rs",
+        ToolKind::Edit,
+        ToolStatus::InProgress,
+        |call| {
+            call.content = Field::Value(vec![ToolContent::Diff(Diff {
+                path: "/work/a.rs".into(),
+                old_text: Some("a\nb\nc".into()),
+                new_text: "a\nB\nc\nd".into(),
+            })]);
+        },
+    ));
+    assert_eq!(shown(&state, 80).len(), 1);
+}
+
+// Scenario: tool-calls > Body in compact detail > Cancelled command
+#[test]
+fn cancelled_command() {
+    let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(call(
+        "a",
+        "Run",
+        ToolKind::Execute,
+        ToolStatus::Cancelled,
+        |call| {
+            call.content = terminal_content("term1");
+        },
+    ));
+    state.update(terminal_of("term1", &numbered("l", 1..=3), None));
+    assert_eq!(shown(&state, 80).len(), 1);
+}
+
+// Scenario: tool-calls > Body in compact detail > Subagent line of a completed tool call
+#[test]
+fn subagent_line_of_a_completed_tool_call() {
+    let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(update(
+        "s1",
+        SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value("Review the tests".into()),
+            ..SubagentUpdate::default()
+        })),
+    ));
+    state.update(call(
+        "a",
+        "Task",
+        ToolKind::Other,
+        ToolStatus::Completed,
+        |call| {
+            call.content = Field::Value(vec![ToolContent::Session("c1".into())]);
+        },
+    ));
+    let rows = texts(&state);
+    assert!(
+        rows.iter().any(|row| row == "→ Subagent Review the tests"),
+        "{rows:?}"
+    );
 }
 
 // Scenario: tool-calls > Output of a failed tool call > Long error text
@@ -3696,7 +3800,7 @@ fn new_file(title: &str, path: &str, lines: &str) -> Event {
 // Scenario: tool-calls > New file fact > New file named by the title
 #[test]
 fn new_file_named_by_the_title() {
-    let mut state = rows_state(Detail::Compact, |_| {});
+    let mut state = rows_state(Detail::Full, |_| {});
     state.update(new_file(
         "Write src/lexer.rs",
         "/work/src/lexer.rs",
@@ -3713,7 +3817,7 @@ fn new_file_named_by_the_title() {
 // Scenario: tool-calls > New file fact > New file with a path row
 #[test]
 fn new_file_with_a_path_row() {
-    let mut state = rows_state(Detail::Compact, |_| {});
+    let mut state = rows_state(Detail::Full, |_| {});
     state.update(new_file("Write", "/work/notes.txt", "a\nb"));
     let rows = texts(&state);
     assert_eq!(row_and_fact(&format!(" {}", rows[0])).0, "Write · +2 −0");
@@ -3864,7 +3968,7 @@ fn edit_of(title: &str, path: &str, old: Option<&str>) -> Event {
 // Scenario: tool-calls > Header of a diff > Title names the path
 #[test]
 fn title_names_the_path() {
-    let mut state = rows_state(Detail::Compact, |_| {});
+    let mut state = rows_state(Detail::Full, |_| {});
     state.update(edit_of("Edit src/a.rs", "/work/src/a.rs", Some("y")));
     let body = body_of(&state);
     assert!(!body.iter().any(|row| row == "src/a.rs"), "{body:?}");
@@ -3874,7 +3978,7 @@ fn title_names_the_path() {
 // Scenario: tool-calls > Header of a diff > Title names a new file
 #[test]
 fn title_names_a_new_file() {
-    let mut state = rows_state(Detail::Compact, |_| {});
+    let mut state = rows_state(Detail::Full, |_| {});
     state.update(edit_of("Write notes.txt", "/work/notes.txt", None));
     let body = body_of(&state);
     assert!(
@@ -3886,7 +3990,7 @@ fn title_names_a_new_file() {
 // Scenario: tool-calls > Header of a diff > Path inside a longer word
 #[test]
 fn path_inside_a_longer_word() {
-    let mut state = rows_state(Detail::Compact, |_| {});
+    let mut state = rows_state(Detail::Full, |_| {});
     state.update(edit_of("Edit beta.rs", "/work/a.rs", Some("y")));
     assert_eq!(body_of(&state)[0], "a.rs");
 }
@@ -3963,25 +4067,6 @@ fn an_update_of_another_option_does_not_end_the_mode_switch() {
     assert_eq!(row_and_fact(&shown(&state, 80)[0]).0, "Plan →");
     state.update(options("Code", "Slow"));
     assert_eq!(row_and_fact(&shown(&state, 80)[0]).0, "Plan → Code");
-}
-
-// Requirement: tool-calls > Diff in compact detail: the key of `diff.review` from the key map.
-#[test]
-fn the_row_under_a_cut_diff_names_the_key_of_the_hint_rule() {
-    let mut state = rows_state(Detail::Compact, |s| {
-        s.transcript.diff_lines = 1;
-        s.keys
-            .entry("global".into())
-            .or_default()
-            .insert("diff.review".into(), vec!["f4".into(), "ctrl+r".into()]);
-    });
-    state.update(edit_of("Edit a.rs", "/work/a.rs", Some("y\nz")));
-    let body = body_of(&state);
-    assert_eq!(
-        body.last().map(String::as_str),
-        Some("… +2 lines · Ctrl+R review"),
-        "{body:?}"
-    );
 }
 
 // Scenario: transcript > Blocks that are not text > Resource link in full detail

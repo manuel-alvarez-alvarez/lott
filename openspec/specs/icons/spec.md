@@ -27,7 +27,7 @@ The code points are those of Nerd Fonts 3.5.1, Material Design icons (reason: th
 | Tool kind `edit` | `nf-md-pencil_outline` | U+F0CB6 | `✎` | `e` |
 | Tool kind `delete` | `nf-md-delete_outline` | U+F09E7 | `⌫` | `d` |
 | Tool kind `move` | `nf-md-file_move_outline` | U+F1031 | `⇄` | `m` |
-| Explored row, tool kind `search` | `nf-md-magnify` | U+F0349 | `⌕` | `s` |
+| Tool kind `search` | `nf-md-magnify` | U+F0349 | `⌕` | `s` |
 | Tool kind `execute` | `nf-md-console_line` | U+F07B7 | `▷` | `$` |
 | Tool kind `fetch` | `nf-md-web` | U+F059F | `⇣` | `f` |
 | Mode switch, tool kind `switch_mode` | `nf-md-circle_half_full` | U+F1396 | `◐` | `%` |
@@ -52,8 +52,8 @@ The code points are those of Nerd Fonts 3.5.1, Material Design icons (reason: th
 - **THEN** the gutter of the message holds U+F167A, then `◇`, then `~`
 
 #### Scenario: Icons of the new rows
-- **WHEN** the icon form is `nerd`, then `unicode`, then `ascii`, and the transcript shows an Explored row, a mode switch row and a Subagent item
-- **THEN** column 1 of the Explored row holds U+F0349, then `⌕`, then `s`
+- **WHEN** the icon form is `nerd`, then `unicode`, then `ascii`, and the transcript shows the tool row of a search, a mode switch row and a Subagent item
+- **THEN** column 1 of the tool row of the search holds U+F0349, then `⌕`, then `s`
 - **AND** column 1 of the mode switch row holds U+F1396, then `◐`, then `%`
 - **AND** column 1 of the Subagent item holds U+F14DD, then `◈`, then `&`
 

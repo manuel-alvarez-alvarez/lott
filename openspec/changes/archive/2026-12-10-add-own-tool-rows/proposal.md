@@ -16,7 +16,7 @@ The user wants each tool call on its own row, the output only of a tool call tha
 - `Enter` in the viewer and a click open and fold each tool row. An opened tool row shows the full body.
 - Quiet detail, the detail toggle, the keys and the screen reader mode do not change.
 
-Decision record [0018](../../../docs/decisions/0018-own-tool-rows-and-a-short-compact-body.md) records the reasons.
+Decision record [0018](../../../../docs/decisions/0018-own-tool-rows-and-a-short-compact-body.md) records the reasons.
 
 ## Capabilities
 

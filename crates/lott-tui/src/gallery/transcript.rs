@@ -804,6 +804,7 @@ fn tool_kinds(setup: &Setup) -> State {
 
 fn tool_think(setup: &Setup) -> State {
     let mut state = setup.session();
+    running(setup, &mut state);
     call(
         setup,
         &mut state,
@@ -845,7 +846,7 @@ fn tool_think(setup: &Setup) -> State {
         "t2",
         "Switch to plan",
         ToolKind::SwitchMode,
-        ToolStatus::Completed,
+        ToolStatus::InProgress,
         |call| {
             call.content = text_content("plan");
         },

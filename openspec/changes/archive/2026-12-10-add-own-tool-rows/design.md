@@ -50,3 +50,28 @@ Without this rule, many scenarios of diffs and terminals could not show their li
 
 The archive does not change the `## Purpose` of a spec.
 So the archive task edits the purpose of `tool-calls` by hand, because it names the `Explored` rows.
+
+## Decisions
+
+### A title with two or more lines is a part of the full body
+
+A tool row with no content, no location and no raw data has no detail.
+If its title has two or more lines, the row opens, because the folded row shows them as one line.
+
+| Option | Reason |
+| --- | --- |
+| Chosen: the row opens | `Full detail` puts the full title in the full body. |
+| The row never opens | The user cannot read a long command in compact detail. |
+
+A title that the folded row cuts only because the screen is narrow does not make a detail.
+The scenario `Tool row with no detail` names no title, and this choice is the smaller change.
+
+### A child row of a run row always has a detail
+
+Quiet detail does not change. So the rule `A tool row with no full body` does not apply to a child row.
+
+### The scene `transcript-tool-think` shows its mode switch in progress
+
+Compact detail shows no body of a completed tool call, so the text `plan` of the scene needs an open status.
+The other option was full detail for the scene. The scene table does not name full detail for it.
+

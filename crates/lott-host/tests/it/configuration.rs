@@ -190,7 +190,6 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.transcript.thoughts, Thoughts::Folded);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.transcript.failed_output_lines, 20);
-    assert_eq!(s.transcript.diff_lines, 40);
     assert!(s.transcript.syntax_highlight);
     assert!(!s.composer.vim);
     assert_eq!(s.composer.max_rows, 10);
@@ -320,6 +319,20 @@ fn setting_of_zero() {
         texts(&loaded.notes)
     );
     assert_eq!(loaded.config.settings().transcript.tool_output_lines, 0);
+}
+
+// Scenario: configuration > Settings > Removed diff setting
+#[test]
+fn the_removed_diff_setting_gives_an_unknown_setting_note() {
+    let home = Home::with_file("[transcript]\ndiff_lines = 40\ntool_output_lines = 3\n");
+
+    let loaded = home.load();
+
+    assert_eq!(
+        texts(&loaded.notes),
+        ["unknown setting transcript.diff_lines"]
+    );
+    assert_eq!(loaded.config.settings().transcript.tool_output_lines, 3);
 }
 
 // Scenario: configuration > Settings > Output lines of a command

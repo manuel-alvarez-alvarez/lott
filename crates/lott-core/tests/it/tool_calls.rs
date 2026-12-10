@@ -660,7 +660,7 @@ fn a_think_tool_call_shows_no_row_with_hidden_thoughts() {
 
 // Scenario: tool-calls > Body in compact detail > Compact edit
 #[test]
-fn an_edit_row_shows_the_diff_counts_and_the_lines_of_the_diff() {
+fn an_edit_row_shows_the_diff_counts_and_no_line_of_the_diff() {
     let mut state = compact();
     send(
         &mut state,
@@ -670,54 +670,142 @@ fn an_edit_row_shows_the_diff_counts_and_the_lines_of_the_diff() {
             ..titled("t1", "Write", ToolStatus::Completed)
         },
     );
-    assert_eq!(
-        raw_lines(&state, 80),
-        [
-            "✎ Write · +5 −0  [✓]",
-            "",
-            "  a.txt (new file)",
-            "    1 + n1",
-            "    2 + n2",
-            "    3 + n3",
-            "    4 + n4",
-            "    5 + n5",
-        ]
-    );
+    assert_eq!(raw_lines(&state, 80), ["✎ Write · +5 −0  [✓]"]);
 }
 
-// Scenario: tool-calls > Diff in compact detail > Diff longer than the limit
+// Scenario: tool-calls > Body in compact detail > Status table
 #[test]
-fn a_long_diff_in_compact_detail_shows_the_limit_and_the_rest_count() {
-    let mut state = state_with(Detail::Compact, |s| s.transcript.diff_lines = 40);
+fn the_compact_body_follows_the_status_table() {
+    for (status, body) in [
+        (ToolStatus::Pending, &["… +1 lines", "e2", "e3"][..]),
+        (ToolStatus::InProgress, &["… +1 lines", "e2", "e3"]),
+        (ToolStatus::Paused, &["… +1 lines", "e2", "e3"]),
+        (ToolStatus::Failed, &["e1", "e2", "e3"]),
+        (ToolStatus::Completed, &[]),
+        (ToolStatus::Cancelled, &[]),
+        (ToolStatus::Stopped, &[]),
+    ] {
+        let mut state = state_with(Detail::Compact, |s| s.transcript.tool_output_lines = 2);
+        send(
+            &mut state,
+            ToolCallUpdate {
+                content: Field::Value(vec![
+                    text(&numbered("e", 3)),
+                    diff("/work/a.txt", None, "new"),
+                ]),
+                locations: Field::Value(vec![lott_core::model::Location {
+                    path: "/work/a.rs".into(),
+                    line: None,
+                }]),
+                raw_input: Field::Value(r#"{"timeout":30}"#.into()),
+                raw_output: Field::Value(r#"{"code":0}"#.into()),
+                ..titled("t1", "Run", status)
+            },
+        );
+        assert_eq!(trimmed(&state)[1..], *body, "{status:?}");
+    }
+}
+
+/// A completed `execute` call with the output lines `l1` to `l30` in a
+/// display terminal.
+fn long_command(state: &mut State) {
     send(
-        &mut state,
+        state,
         ToolCallUpdate {
-            content: Field::Value(vec![diff("/work/a.txt", None, &numbered("n", 100))]),
-            ..titled("t1", "Write", ToolStatus::Completed)
+            content: Field::Value(vec![ToolContent::Terminal("term1".into())]),
+            ..with_kind("t1", "Run", ToolKind::Execute, ToolStatus::Completed)
         },
     );
-    let rows = trimmed(&state);
-    assert_eq!(rows[1], "a.txt (new file)");
-    assert_eq!(rows[2], "1 + n1");
-    assert_eq!(rows[41], "40 + n40");
-    assert_eq!(rows[42], "… +60 lines · F4 review");
-    assert_eq!(rows.len(), 43);
+    state.update(update(output("term1", &(numbered("l", 30) + "\n"))));
+    state.update(update(terminal("term1", |t| t.exit = exit(Some(0), None))));
 }
 
-// Scenario: tool-calls > Diff in compact detail > Diff of a pending tool call
+/// The rows of `l1` to `l30` under the tool row, from column 6.
+fn shows_each_output_line(state: &State) {
+    let rows = lines(state, 80);
+    for n in 1..=30 {
+        let row = format!("  l{n}");
+        assert!(rows.contains(&row), "{row}: {rows:?}");
+    }
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Open a completed tool row
 #[test]
-fn a_diff_of_a_pending_tool_call_shows_under_the_row() {
+fn enter_on_a_completed_tool_row_shows_its_full_body() {
+    let mut state = compact();
+    long_command(&mut state);
+    assert_eq!(lines(&state, 80).len(), 1);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    press(&mut state, "q");
+    shows_each_output_line(&state);
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Open a read
+#[test]
+fn enter_on_a_read_shows_its_text_content() {
     let mut state = compact();
     send(
         &mut state,
         ToolCallUpdate {
-            content: Field::Value(vec![diff("/work/a.txt", None, &numbered("n", 5))]),
-            ..titled("t1", "Write", ToolStatus::Pending)
+            content: Field::Value(vec![text("fn main() {}")]),
+            ..with_kind("t1", "Read", ToolKind::Read, ToolStatus::Completed)
         },
     );
-    let rows = trimmed(&state);
-    assert_eq!(rows.len(), 7, "{rows:?}");
-    assert_eq!(rows[6], "5 + n5");
+    assert_eq!(lines(&state, 80).len(), 1);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    press(&mut state, "q");
+    assert_eq!(lines(&state, 80)[1..], ["  fn main() {}"]);
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Fold an opened tool row
+#[test]
+fn enter_on_an_opened_tool_row_folds_it_to_the_compact_body() {
+    let mut state = compact();
+    long_command(&mut state);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    press(&mut state, "enter");
+    press(&mut state, "q");
+    assert_eq!(lines(&state, 80).len(), 1);
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Fold a tool row in full detail
+#[test]
+fn a_folded_tool_row_in_full_detail_shows_the_compact_body() {
+    let mut state = full();
+    long_command(&mut state);
+    shows_each_output_line(&state);
+    press(&mut state, "f3");
+    press(&mut state, "enter");
+    press(&mut state, "q");
+    assert_eq!(lines(&state, 80).len(), 1);
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Count of the items
+#[test]
+fn the_viewer_counts_each_read_as_one_item() {
+    let mut state = compact();
+    let message = |state: &mut State, kind, id: &str| {
+        state.update(update(SessionUpdate::MessageChunk {
+            kind,
+            id: Some(id.into()),
+            block: ContentBlock::Text(id.into()),
+        }));
+    };
+    message(&mut state, MessageKind::User, "u1");
+    message(&mut state, MessageKind::Agent, "a1");
+    read(&mut state, "r1", ToolStatus::Completed);
+    read(&mut state, "r2", ToolStatus::Completed);
+    send(
+        &mut state,
+        with_kind("e1", "Edit", ToolKind::Edit, ToolStatus::Completed),
+    );
+    message(&mut state, MessageKind::Agent, "a2");
+    press(&mut state, "f3");
+    press(&mut state, "k");
+    assert_eq!(viewer_fact(&state), "item 5 of 6");
 }
 
 // Scenario: tool-calls > Output of a failed tool call > Long error text
@@ -815,7 +903,7 @@ fn a_running_terminal_shows_its_last_lines_in_compact_detail() {
 
 // Scenario: tool-calls > Output of a tool call > Command that ends well
 #[test]
-fn a_terminal_that_ended_well_keeps_its_last_lines() {
+fn a_terminal_that_ended_well_shows_no_output() {
     let mut state = compact();
     send(
         &mut state,
@@ -833,10 +921,7 @@ fn a_terminal_that_ended_well_keeps_its_last_lines() {
             ..tool("t1")
         },
     );
-    assert_eq!(
-        trimmed(&state),
-        ["• Run  [✓]", "… +3 lines", "l4", "l5", "l6", "l7", "l8"]
-    );
+    assert_eq!(trimmed(&state), ["• Run  [✓]"]);
 }
 
 // Scenario: tool-calls > Full detail > Completed tool call in full detail
@@ -1051,7 +1136,7 @@ fn twenty(changed: Option<(usize, &str)>) -> String {
 // Scenario: tool-calls > Diff from two texts > One changed line in a long file
 #[test]
 fn a_diff_shows_the_changed_line_with_three_lines_of_context() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(
         &mut state,
         diff(
@@ -1079,7 +1164,7 @@ fn a_diff_shows_the_changed_line_with_three_lines_of_context() {
 // Scenario: tool-calls > Diff from two texts > Aligned number columns
 #[test]
 fn the_number_columns_of_a_diff_are_as_wide_as_the_widest_number_that_shows() {
-    let mut state = compact();
+    let mut state = full();
     // A file of 150 lines, with a change in line 12: the hunk shows the
     // lines 9 to 15, so each number column is 2 columns wide.
     let old = numbered("l", 150);
@@ -1109,7 +1194,7 @@ fn the_number_columns_of_a_diff_are_as_wide_as_the_widest_number_that_shows() {
 // Scenario: tool-calls > Diff from two texts > Two hunks
 #[test]
 fn two_far_changes_make_two_hunks_with_a_gap_row() {
-    let mut state = compact();
+    let mut state = full();
     let old = numbered("l", 40);
     let new = old.replace("l2\n", "L2\n").replace("l38\n", "L38\n");
     one_diff(&mut state, diff("/work/a.txt", Some(&old), &new));
@@ -1122,7 +1207,7 @@ fn two_far_changes_make_two_hunks_with_a_gap_row() {
 // Scenario: tool-calls > Diff from two texts > Only the line ends differ
 #[test]
 fn texts_that_differ_only_in_line_ends_show_no_change() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(
         &mut state,
         diff("/work/a.txt", Some("a\r\nb\r\n"), "a\nb\n"),
@@ -1133,7 +1218,7 @@ fn texts_that_differ_only_in_line_ends_show_no_change() {
 // Scenario: tool-calls > Colours of a diff > Changed word
 #[test]
 fn a_changed_word_has_the_word_background_roles() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(
         &mut state,
         diff("/work/a.txt", Some("let port = 80;"), "let port = 8080;"),
@@ -1158,7 +1243,7 @@ fn a_changed_word_has_the_word_background_roles() {
 // Scenario: tool-calls > Colours of a diff > Diff with no colour
 #[test]
 fn a_diff_with_no_colour_shows_plus_and_minus_signs() {
-    let mut state = state_with(Detail::Compact, |s| s.ui.colors = Colors::None);
+    let mut state = state_with(Detail::Full, |s| s.ui.colors = Colors::None);
     one_diff(&mut state, diff("/work/a.txt", Some("a"), "b"));
     let rows = under(&state);
     assert!(rows.iter().any(|row| row.ends_with("- a")), "{rows:?}");
@@ -1168,7 +1253,7 @@ fn a_diff_with_no_colour_shows_plus_and_minus_signs() {
 // Scenario: tool-calls > Syntax colour of a diff > Rust file
 #[test]
 fn a_rust_diff_line_has_different_colours_for_keyword_and_string() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/a.rs", None, "let x = \"a\";"));
     let frame = frame_of(&state, 80, 20);
     let row = &frame.rows[2];
@@ -1187,7 +1272,7 @@ fn a_rust_diff_line_has_different_colours_for_keyword_and_string() {
 // Scenario: tool-calls > Syntax colour of a diff > Unknown extension
 #[test]
 fn a_diff_of_an_unknown_extension_has_no_syntax_colour() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/data.xyz", None, "let x = \"a\";"));
     let frame = frame_of(&state, 80, 20);
     let roles: Vec<SpanRole> = frame.rows[2]
@@ -1205,7 +1290,7 @@ fn a_diff_of_an_unknown_extension_has_no_syntax_colour() {
 // Scenario: tool-calls > Header of a diff > Path inside the session directory
 #[test]
 fn a_path_inside_the_session_directory_shows_relative() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/src/a.rs", Some("a"), "b"));
     assert_eq!(under(&state)[0], "src/a.rs");
 }
@@ -1213,7 +1298,7 @@ fn a_path_inside_the_session_directory_shows_relative() {
 // Scenario: tool-calls > Header of a diff > Path outside the session directory
 #[test]
 fn a_path_outside_the_session_directory_shows_in_full() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/etc/hosts", Some("a"), "b"));
     assert_eq!(under(&state)[0], "/etc/hosts");
 }
@@ -1221,7 +1306,7 @@ fn a_path_outside_the_session_directory_shows_in_full() {
 // Scenario: tool-calls > Header of a diff > New file
 #[test]
 fn a_new_file_has_the_new_file_header_and_numbered_added_lines() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/notes.txt", None, "a\nb"));
     assert_eq!(under(&state), ["notes.txt (new file)", "1 + a", "2 + b"]);
 }
@@ -1229,7 +1314,7 @@ fn a_new_file_has_the_new_file_header_and_numbered_added_lines() {
 // Scenario: tool-calls > Diff with no change > Equal texts
 #[test]
 fn equal_texts_show_the_header_and_no_change() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/a.rs", Some("same"), "same"));
     assert_eq!(under(&state), ["a.rs", "No change"]);
 }
@@ -1237,7 +1322,7 @@ fn equal_texts_show_the_header_and_no_change() {
 // Requirement tool-calls > Diff with no change: a v2 diff with no change entry and no patch.
 #[test]
 fn a_v2_diff_with_no_change_entry_and_no_patch_shows_only_no_change() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, ToolContent::Patch(PatchDiff::default()));
     assert_eq!(under(&state), ["No change"]);
 }
@@ -1245,7 +1330,7 @@ fn a_v2_diff_with_no_change_entry_and_no_patch_shows_only_no_change() {
 // Scenario: tool-calls > Diff that is too large > Two large texts
 #[test]
 fn two_large_texts_show_no_diff_and_no_counts() {
-    let mut state = compact();
+    let mut state = full();
     let big = "x\n".repeat(512 * 1024);
     one_diff(
         &mut state,
@@ -1289,7 +1374,7 @@ fn each_change_of_a_v2_diff_has_its_header_line() {
         (change("chmod", "/work/run.sh"), "chmod run.sh"),
     ];
     for (change, header) in table {
-        let mut state = compact();
+        let mut state = full();
         let patch = PatchDiff {
             changes: vec![change],
             patch: None,
@@ -1302,7 +1387,7 @@ fn each_change_of_a_v2_diff_has_its_header_line() {
 // Scenario: tool-calls > Patch of a v2 diff > Git patch
 #[test]
 fn a_git_patch_shows_dim_headers_and_coloured_lines() {
-    let mut state = compact();
+    let mut state = full();
     let patch = PatchDiff {
         changes: vec![change("modify", "/work/a.rs")],
         patch: Some(Patch {
@@ -1331,7 +1416,7 @@ fn a_git_patch_shows_dim_headers_and_coloured_lines() {
 // Scenario: tool-calls > Patch of a v2 diff > No patch
 #[test]
 fn a_v2_diff_with_no_patch_shows_only_its_header_lines() {
-    let mut state = compact();
+    let mut state = full();
     let patch = PatchDiff {
         changes: vec![change("add", "/work/a.rs")],
         patch: None,
@@ -1343,7 +1428,7 @@ fn a_v2_diff_with_no_patch_shows_only_its_header_lines() {
 // Scenario: tool-calls > Patch of a v2 diff > Unknown patch format
 #[test]
 fn a_patch_of_an_unknown_format_is_not_shown() {
-    let mut state = compact();
+    let mut state = full();
     let patch = PatchDiff {
         changes: vec![change("modify", "/work/a.rs")],
         patch: Some(Patch {
@@ -1370,7 +1455,7 @@ fn dimmed_diff_rows(state: &State) -> Vec<bool> {
 // Scenario: tool-calls > Diff of a change that did not happen > Rejected edit
 #[test]
 fn the_diff_of_a_rejected_edit_shows_dim() {
-    let mut state = compact();
+    let mut state = full();
     one_diff(&mut state, diff("/work/a.txt", None, "x"));
     state.update(update(SessionUpdate::PermissionAnswered {
         tool_call: "t1".into(),
@@ -1386,7 +1471,7 @@ fn the_diff_of_a_rejected_edit_shows_dim() {
 // Scenario: tool-calls > Diff of a change that did not happen > Failed edit
 #[test]
 fn the_diff_of_a_failed_edit_shows_dim() {
-    let mut state = compact();
+    let mut state = full();
     send(
         &mut state,
         ToolCallUpdate {

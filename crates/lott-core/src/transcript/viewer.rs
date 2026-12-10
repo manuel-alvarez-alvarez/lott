@@ -627,11 +627,9 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
         show_time: false,
         utc_offset: 0,
         syntax_highlight: false,
-        diff_lines: 40,
         tool_output_lines: 5,
         failed_output_lines: 20,
         shell_output_lines: 5,
-        review_key: None,
         spinner: None,
     };
     // A child row of a run row shows its detail for each match.

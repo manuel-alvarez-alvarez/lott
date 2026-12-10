@@ -66,11 +66,9 @@ pub(crate) fn render_options(settings: &Settings, width: u16, face: &Face<'_>) -
         show_time: width >= TIME_COLUMNS,
         utc_offset: face.utc_offset,
         syntax_highlight: settings.transcript.syntax_highlight,
-        diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
         tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
         failed_output_lines: usize::try_from(settings.transcript.failed_output_lines).unwrap_or(20),
         shell_output_lines: usize::try_from(settings.shell.output_lines).unwrap_or(5),
-        review_key: face.review_key,
         spinner: None,
     }
 }

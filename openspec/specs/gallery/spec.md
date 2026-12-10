@@ -199,21 +199,21 @@ The group `transcript` SHALL show each item of the timeline and each state of a 
 | `transcript-table` | A table of three columns. | `Test` |
 | `transcript-table-stacked` | A table too wide for the screen, as stacked records. | `Test` |
 | `transcript-thoughts` | A folded thought with its duration and an open thought with its text. | `Thought` |
-| `transcript-explored` | A closed Explored row of two reads and one search, and its open form with each child row. | `Explored 2 files, 1 search` |
-| `transcript-exploring` | An Explored row with a read in progress. | `Exploring parser.rs` |
-| `transcript-tool-rows` | The story: an Explored row, an execute row with output, an edit row with its diff and a completed test run. | `cargo test` |
+| `transcript-tool-reads` | A completed read, a completed search and a completed fetch, each on its own tool row, and a read of `src/parser.rs` in progress. | `parser.rs` |
+| `transcript-tool-opened` | A completed command row that is folded, and a completed read row that is opened, with its text content, its location and its raw input. | `fn parse_expr` |
+| `transcript-tool-rows` | The story: a tool row for each read, an edit row with its counts, and an execute row of a test run that runs with its last output rows. | `cargo test` |
 | `transcript-tool-running` | An execute row in progress with the last 5 rows of its terminal output. | `cargo test` |
 | `transcript-tool-failed` | A failed execute row with its exit status and up to 20 rows of output. | `exit 101` |
 | `transcript-tool-statuses` | One tool row in each status: pending, in progress, paused, completed, failed, cancelled and stopped. | `Stopped` |
 | `transcript-tool-waits` | A tool row that waits for a permission answer. | `waits for you` |
-| `transcript-tool-kinds` | One tool row of each other kind: delete, move, fetch, other and an unknown kind. | `Move` |
+| `transcript-tool-kinds` | One tool row of each other kind: delete, move, other and an unknown kind. | `Move` |
 | `transcript-tool-think` | A `think` tool call as a thought, and a `switch_mode` call as a mode switch row. | `plan` |
-| `transcript-tool-edit-diff` | An edit row with a diff that is cut, with word highlights and the hint of the review. | `F4 review` |
+| `transcript-tool-edit-diff` | In full detail, an edit row with its diff, with word highlights. | `src/parser.rs` |
 | `transcript-tool-new-file` | A write of a new file with the fact `new file`. | `new file` |
-| `transcript-tool-diff-cases` | A diff with no change, a diff that is too large and a diff of a change that did not happen. | `src/parser.rs` |
-| `transcript-tool-v2-changes` | The changes of a v2 diff: an add, a modify and a move, and the patch. | `src/lexer.rs` |
+| `transcript-tool-diff-cases` | In full detail, a diff with no change, a diff that is too large and a diff of a change that did not happen. | `src/parser.rs` |
+| `transcript-tool-v2-changes` | In full detail, the changes of a v2 diff: an add, a modify and a move, and the patch. | `src/lexer.rs` |
 | `transcript-tool-permission-fact` | A tool row with the fact of a rejected permission. | `Reject` |
-| `transcript-tool-content` | A tool call with a text block, an image, an audio, a resource link, an embedded text resource, a terminal with no output and an unsupported item. | `unsupported` |
+| `transcript-tool-content` | In full detail, a tool call with a text block, an image, an audio, a resource link, an embedded text resource, a terminal with no output and an unsupported item. | `unsupported` |
 | `transcript-tool-full-detail` | The full detail of a tool call: the input as `key: value` rows, the raw input and the raw output. | `command:` |
 | `transcript-media` | An agent message with an image, an audio and a resource link. | `README.md` |
 | `transcript-subagent` | A Subagent item with its act row, its count and its duration, and a session message. | `Subagent` |
@@ -227,6 +227,11 @@ The group `transcript` SHALL show each item of the timeline and each state of a 
 | `transcript-full-detail` | The session view in full detail. | `cargo test` |
 | `transcript-child-view` | The child view of a subagent with its timeline, and the row of the child view in place of the composer. | `Subagent` |
 | `transcript-unsafe-text` | Agent text with invisible characters, a tab and a long line, as the content-safety capability shows them. | `U+200B` |
+
+#### Scenario: Scenes that the change removed
+- **WHEN** the gallery command writes the group `transcript`
+- **THEN** it writes no scene `transcript-explored` and no scene `transcript-exploring`
+- **AND** no frame of the group shows `F4 review`
 
 ### Requirement: Scenes of the quiet look
 The group `transcript` SHALL also have a scene for each row of the quiet table, with `transcript.detail = "quiet"`.

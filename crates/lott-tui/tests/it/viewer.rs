@@ -361,15 +361,10 @@ fn the_detail_toggle_clears_the_opened_state() {
     }
     assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
     let rows = screen(&state, 40, 20);
-    // A compact tool row: the kind icon in column 1, and its last output
-    // lines under a cut row.
+    // A compact tool row: the kind icon in column 1, and no output.
     assert!(
         rows.iter().any(|row| row.starts_with(" •  Two")),
         "the tool row of Two: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.trim() == "… +2 lines"),
-        "{rows:?}"
     );
     let rows = rows.join("\n");
     assert!(
@@ -753,6 +748,25 @@ fn the_status_row_of_the_viewer_offers_open_on_a_folded_tool_row() {
     let state = run_in_viewer();
     let row = status(&state, 80, 20);
     assert!(row.starts_with(" Enter open"), "{row}");
+}
+
+// Scenario: tool-calls > Open and fold a tool row > Tool row with no detail
+#[test]
+fn a_tool_row_with_no_full_body_does_not_open() {
+    let mut state = sized(80, 20);
+    tool(
+        &mut state,
+        "t1",
+        "Work",
+        ToolKind::Other,
+        ToolStatus::Completed,
+    );
+    press(&mut state, "f3");
+    let before = screen(&state, 80, 20);
+    press(&mut state, "enter");
+    assert_eq!(screen(&state, 80, 20), before);
+    let row = status(&state, 80, 20);
+    assert!(row.starts_with(" [ ] tool  a all  Esc close"), "{row}");
 }
 
 // Scenario: transcript > Hints of the viewer > Hints of the viewer

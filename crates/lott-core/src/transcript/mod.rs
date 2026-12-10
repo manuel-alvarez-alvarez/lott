@@ -53,8 +53,6 @@ pub(crate) struct Face<'a> {
     pub now: Option<std::time::Instant>,
     /// The tool call whose diff the band shows. Its rows show no diff line.
     pub band_diff: Option<&'a crate::model::ToolCallId>,
-    /// The key of `diff.review`.
-    pub review_key: Option<crate::Key>,
 }
 
 /// Hint shown in the transcript while the visible session has no items.
@@ -858,6 +856,7 @@ pub(crate) fn viewer_toggle_item(session: &mut Session) {
 /// call of a run row, and the row opens or folds. A
 /// tool call of a folded row opens it. Another item shows full detail when
 /// it shows folded detail, and the detail of the view when it shows full detail.
+/// A tool row with no full body does not change.
 pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, run: bool) {
     let view = &session.transcript;
     let items = session.timeline.items();
@@ -872,7 +871,14 @@ pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, run: bool) {
             }
             return;
         }
-        _ => {}
+        role => {
+            // A thought, a message and each other item keep their own rule.
+            let tool_row =
+                matches!(&items[cursor], Item::ToolCall(call) if call.kind != ToolKind::Think);
+            if tool_row && !item_has_detail(session, cursor, role) {
+                return;
+            }
+        }
     }
     let view = &mut session.transcript;
     let current = view
@@ -912,7 +918,7 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
             Item::ToolCall(call) if call.kind == ToolKind::Think => {
                 run || session.transcript.thoughts != Thoughts::Shown
             }
-            Item::ToolCall(_) => true,
+            Item::ToolCall(_) => item_has_detail(session, idx, roles[idx]),
             // In quiet detail, each other item with a detail opens and folds too.
             other => {
                 run && item_shows_row(other, session.transcript.thoughts, Detail::Quiet)
@@ -947,6 +953,16 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
     }
 }
 
+/// Whether the full body of a tool row has a part that the folded row does not
+/// show: content, a location, raw data or a second line of the title.
+fn has_full_body(call: &crate::model::ToolCall) -> bool {
+    !call.content.is_empty()
+        || !call.locations.is_empty()
+        || call.raw_input.is_some()
+        || call.raw_output.is_some()
+        || call.label().trim_end().contains('\n')
+}
+
 /// Whether the item `idx` has a detail that `view.toggle_item` opens and folds.
 pub(crate) fn item_has_detail(session: &Session, idx: usize, role: RunRole) -> bool {
     use crate::model::{CompactionStatus, ContentBlock, ResourceBody};
@@ -967,7 +983,10 @@ pub(crate) fn item_has_detail(session: &Session, idx: usize, role: RunRole) -> b
         Item::ToolCall(call) if call.kind == ToolKind::Think => {
             role.in_run() || view.thoughts != Thoughts::Shown
         }
-        Item::ToolCall(_) | Item::ShellCommand(_) => true,
+        // A tool row has a detail when it has a full body. A child row of a
+        // run row always has one.
+        Item::ToolCall(call) => role.in_run() || has_full_body(call),
+        Item::ShellCommand(_) => true,
         Item::Message(m) if m.kind == MessageKind::Thought => {
             view.thoughts != Thoughts::Shown || text_resource(&m.content)
         }

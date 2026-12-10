@@ -2,7 +2,7 @@
 
 Each group is one code task. Each code task ends with a program that works and with `just check` green.
 Each code task writes or updates one test for each scenario of its requirements.
-It cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+It cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 Each requirement of the delta specs is in one group only.
 In the test tables, `(new)` marks a test that does not exist yet.
 A scenario that the tables do not name keeps its present test.
@@ -57,13 +57,13 @@ Requirements:
 
 ## 2. Compact body, open and fold, and archive
 
-- [ ] 2.1 Show the compact body by the status of the tool call: the running output, the failed output, or no body. Show no diff in compact detail.
-- [ ] 2.2 Remove the setting `transcript.diff_lines`. Give `transcript.tool_output_lines = 0` its new meaning.
-- [ ] 2.3 Open and fold each tool row with `Enter` in the viewer and with a click. Show the full body under an opened tool row.
-- [ ] 2.4 Show the diff after a permission answer only in full detail and under an opened tool row.
-- [ ] 2.5 Add, change and remove the gallery scenes of the delta of `gallery`.
-- [ ] 2.6 Archive the change, as [spec-workflow.md](../../../docs/spec-workflow.md#archive-the-change) tells.
-- [ ] 2.7 After the archive, edit the `## Purpose` of `openspec/specs/tool-calls/spec.md`: remove `the Explored rows and`. The archive does not change a purpose.
+- [x] 2.1 Show the compact body by the status of the tool call: the running output, the failed output, or no body. Show no diff in compact detail.
+- [x] 2.2 Remove the setting `transcript.diff_lines`. Give `transcript.tool_output_lines = 0` its new meaning.
+- [x] 2.3 Open and fold each tool row with `Enter` in the viewer and with a click. Show the full body under an opened tool row.
+- [x] 2.4 Show the diff after a permission answer only in full detail and under an opened tool row.
+- [x] 2.5 Add, change and remove the gallery scenes of the delta of `gallery`.
+- [x] 2.6 Archive the change, as [spec-workflow.md](../../../../docs/spec-workflow.md#archive-the-change) tells.
+- [x] 2.7 After the archive, edit the `## Purpose` of `openspec/specs/tool-calls/spec.md`: remove `the Explored rows and`. The archive does not change a purpose.
 
 Requirements:
 

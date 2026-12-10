@@ -1433,7 +1433,9 @@ fn the_transcript_shows_no_line_of_the_diff_that_the_band_shows() {
 // Scenario: permissions > Diff only in the band > Open run during a request
 #[test]
 fn the_transcript_shows_the_diff_of_a_tool_call_whose_band_shows_no_diff() {
-    let mut rig = Rig::new();
+    let mut settings = Settings::default();
+    settings.transcript.detail = lott_core::settings::Detail::Full;
+    let mut rig = Rig::with(settings, 80, 24);
     rig.call(with_content(
         "t1",
         "Edit a.rs",
@@ -1444,9 +1446,6 @@ fn the_transcript_shows_the_diff_of_a_tool_call_whose_band_shows_no_diff() {
         "Prune",
         vec![text_item("Delete 3 branches")],
     ));
-    rig.key("f3", 10);
-    rig.key("enter", 20);
-    rig.key("esc", 30);
     // The request is for the tool call with no diff: the diff of `t1` shows.
     rig.ask_for("s1", "r1", "t2", yes_no());
     let rows = transcript_rows(&rig);

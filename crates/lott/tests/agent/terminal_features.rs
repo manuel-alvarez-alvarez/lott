@@ -202,6 +202,7 @@ pub fn trials() -> Vec<Trial> {
             the_click_table_has_its_effects,
         ),
         ("click_on_a_run_row", click_on_a_run_row),
+        ("click_on_a_tool_row", click_on_a_tool_row),
         (
             "a_click_during_the_key_guard_sends_no_answer",
             a_click_during_the_key_guard_sends_no_answer,
@@ -2183,6 +2184,49 @@ fn click_on_a_run_row(version: Version) {
     terminal.wait_until("the run row folds", |t| rows(t) == folded);
 }
 
+// Scenario: terminal-integration > Mouse click > Click on a tool row
+fn click_on_a_tool_row(version: Version) {
+    let fixture = Fixture::with(
+        version,
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .tool_call("s1", "t1", "Run ls", "completed")
+            .tool_call_update(
+                "s1",
+                "t1",
+                json!({
+                    "kind": "execute",
+                    "content": [{
+                        "type": "content",
+                        "content": { "type": "text", "text": "l1\n\nl2\n\nl3" },
+                    }],
+                }),
+            )
+            .then(Step::Write {
+                line: agent_message_chunk("s1", "Ready."),
+            })
+            .then(Step::ReadAll { save: None }),
+    );
+    let mut terminal = fixture.lott(&Start {
+        config: COMPACT,
+        ..Start::default()
+    });
+    wait_for_text(&terminal, "Ready.");
+    let folded = rows(&terminal);
+    assert!(!flowing_text(&terminal.screen()).contains("l3"));
+    let row = row_of(&terminal, "Run ls");
+    click(&mut terminal, 4, row);
+    wait_for_text(&terminal, "l3");
+    // The scenario has a second between the clicks. The wait is for that
+    // time, not for an effect.
+    terminal.wait_at_most(Duration::from_secs(1), |_| false);
+    // The transcript follows the end, so the row moved up.
+    let row = row_of(&terminal, "Run ls");
+    click(&mut terminal, 4, row);
+    terminal.wait_until("the tool row folds", |t| rows(t) == folded);
+}
+
 /// A permission option that the window of the dialog cuts still answers with
 /// a click on its visible rows.
 fn a_cut_permission_option_answers_with_a_click_on_its_visible_rows(version: Version) {
@@ -2481,7 +2525,7 @@ fn a_diff_copies_without_line_numbers(version: Version) {
     let pbcopy = fixture.install_clipboard_program("pbcopy", 0);
     let mut terminal = fixture.lott(&Start {
         // A diff shows only in an opened run: full detail opens each run.
-        config: "[transcript]\ndetail = \"full\"\ndiff_lines = 10\n",
+        config: "[transcript]\ndetail = \"full\"\n",
         ..Start::default()
     });
     wait_for_text(&terminal, "four");

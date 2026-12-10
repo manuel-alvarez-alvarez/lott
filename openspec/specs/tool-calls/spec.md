@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The tool-calls capability shows what the agent does: the row of each tool call, its status, its diffs, its terminal output, and the Explored rows and run rows that group tool calls.
+The tool-calls capability shows what the agent does: the row of each tool call, its status, its diffs, its terminal output, and run rows that group tool calls.
 
 ## Requirements
 
@@ -27,6 +27,7 @@ An update for an unknown ID SHALL make the tool call. An update for a known ID S
 ### Requirement: Rows of a detail level
 The detail of the session view SHALL select the rows of the tool calls, as the level table tells.
 A scenario of a spec that names no detail level and no run row SHALL start with `transcript.detail = "compact"`.
+A scenario that checks a part of a body that compact detail does not show, and names no detail level, SHALL start with full detail.
 
 #### Scenario: Level table
 - **WHEN** the agent sends a completed read and a completed edit, and the detail is a level of this table
@@ -35,15 +36,15 @@ A scenario of a spec that names no detail level and no run row SHALL start with 
 | Detail | Rows |
 | --- | --- |
 | `quiet` | One run row |
-| `compact` | One Explored row and one tool row |
-| `full` | One opened Explored row and one tool row with its full detail |
+| `compact` | Two tool rows: the read, then the edit |
+| `full` | Two tool rows, each with its full body |
 
 #### Scenario: Default rows
 - **WHEN** the configuration file is empty and the agent sends a completed edit
 - **THEN** the transcript shows the run row `Edited 1 file` and no tool row
 
 ### Requirement: Row of a tool call
-In compact and full detail, each tool call that is not in an Explored row and not a thought SHALL show as its own tool row: the kind icon in column 1, and the title and its facts from column 4.
+In compact and full detail, each tool call of every kind SHALL have its own row, as `Kinds` tells. A tool row SHALL have the kind icon in column 1, and the title and its facts from column 4.
 The status icon and the duration SHALL be at the right edge. The title and the facts SHALL have the role `tool_text`.
 The facts SHALL be, in this order: the diff counts, the new file fact, the exit status and the permission fact. ` · ` SHALL be before each fact. A fact that does not apply SHALL NOT show.
 
@@ -63,6 +64,16 @@ The facts SHALL be, in this order: the diff counts, the new file fact, the exit 
 #### Scenario: Row at the smallest screen
 - **WHEN** the terminal has 40 columns and 10 rows, the icon form is `unicode`, and a completed `edit` tool call has the title `Edit src/lib.rs`, no diff and a duration of 1.2 seconds
 - **THEN** the tool row has `✎` in column 1, `Edit src/lib.rs` from column 4, and `✓ 1.2s` in columns 33 to 38
+
+#### Scenario: Reads and a search
+- **WHEN** the icon form is `unicode`, and the agent sends the completed reads `Read a.rs` and `Read b.rs` and then the completed search `Search port`, with no item between them
+- **THEN** the transcript shows three tool rows: `≡` with `Read a.rs`, `≡` with `Read b.rs`, and `⌕` with `Search port`
+- **AND** the transcript does not show `Explored`
+
+#### Scenario: Read in progress
+- **WHEN** `ui.animations` is false and the agent sends a read with the title `Read src/parser.rs` and the status `in_progress`
+- **THEN** the tool row shows `Read src/parser.rs` and ends with `●`
+- **AND** the transcript does not show `Exploring`
 
 ### Requirement: Status marks
 The status icon of a tool call SHALL be the icon of its status in `icons`, at the right edge of its row.
@@ -188,7 +199,7 @@ An empty title SHALL show the name of the tool. With no name it SHALL show `Tool
 
 ### Requirement: Kinds
 The kind of a tool call SHALL select the icon of its row, as the kind table tells. An unknown kind SHALL count as `other`.
-In compact and full detail, the kinds `read`, `search` and `fetch` SHALL show in an Explored row. There, the kind `think` SHALL show as a thought and the kind `switch_mode` as a mode switch row.
+In compact and full detail, the kind `think` SHALL show as a thought and the kind `switch_mode` as a mode switch row. Each other kind SHALL show as a tool row.
 
 #### Scenario: Kind table
 - **WHEN** the icon form is `unicode`, the detail is full and the agent sends a completed tool call with the title `Work` and a kind of this table
@@ -196,9 +207,9 @@ In compact and full detail, the kinds `read`, `search` and `fetch` SHALL show in
 
 | Kind | Icon | Row |
 | --- | --- | --- |
-| `read` | `≡` | Child row of an opened Explored row |
-| `search` | `⌕` | Child row of an opened Explored row |
-| `fetch` | `⇣` | Child row of an opened Explored row |
+| `read` | `≡` | Tool row |
+| `search` | `⌕` | Tool row |
+| `fetch` | `⇣` | Tool row |
 | `edit` | `✎` | Tool row |
 | `delete` | `⌫` | Tool row |
 | `move` | `⇄` | Tool row |
@@ -211,23 +222,10 @@ In compact and full detail, the kinds `read`, `search` and `fetch` SHALL show in
 - **THEN** the transcript does not show `Plan the steps`
 - **AND** the transcript shows no row for that tool call
 
-### Requirement: Diff in compact detail
-In compact detail each diff SHALL show under its tool row, with its path row and up to `transcript.diff_lines` lines.
-When the diff has more lines, the row `… +N lines · <key> review` SHALL follow. N SHALL be the number of lines that do not show. The key SHALL be the key of `diff.review` from the key map.
-A diff SHALL show for each status of the tool call.
-
-#### Scenario: Diff longer than the limit
-- **WHEN** the configuration changes no key, `transcript.diff_lines` is 40 and a tool call has a diff of 100 lines
-- **THEN** the transcript shows the first 40 lines of the diff and then `… +60 lines · F4 review`
-
-#### Scenario: Diff of a pending tool call
-- **WHEN** a tool call with the status `pending` has a diff of 5 lines
-- **THEN** the transcript shows the 5 lines of the diff under the tool row
-
 ### Requirement: Full detail
-In full detail each tool row SHALL show, in this order: the full title, each content item, the locations, the raw input and the raw output.
+In full detail the tool row of a tool call of every kind SHALL show its full body: in this order, the full title, each content item, the locations, the raw input and the raw output.
 Each content item, each diff and each display terminal SHALL show all its lines.
-Each Explored row SHALL show opened, by the rule `Opened Explored row`.
+The kinds `read`, `search` and `fetch` SHALL show the same body as the kinds `edit` and `execute`.
 
 #### Scenario: Completed tool call in full detail
 - **WHEN** the detail is full and a completed tool call of kind `other` has the text content `page body` and the location `/work/a.rs`
@@ -240,6 +238,14 @@ Each Explored row SHALL show opened, by the rule `Opened Explored row`.
 #### Scenario: Long output in full detail
 - **WHEN** the detail is full and a completed `execute` tool call has a display terminal with the output lines `l1` to `l30`
 - **THEN** the transcript shows `l1` to `l30` and no `… +`
+
+#### Scenario: Read in full detail
+- **WHEN** the detail is full, the session directory is `/work`, and a completed read with the title `Read src/main.rs` has the text content `fn main() {}` and the location `/work/src/main.rs`
+- **THEN** the transcript shows the tool row, then `fn main() {}`, then `src/main.rs`
+
+#### Scenario: Search in full detail
+- **WHEN** the detail is full and a completed search has the text content `src/a.rs:3: let port = 80;` and `rawInput` `{"pattern":"port"}`
+- **THEN** the transcript shows `src/a.rs:3: let port = 80;`, then `Input`, then `pattern: port`
 
 ### Requirement: Raw input and raw output
 In full detail the raw input SHALL show under the heading `Input`, and the raw output under `Output`. A raw value that the agent did not give SHALL show no heading.
@@ -625,142 +631,9 @@ When a v1 load ends, each open tool call from the replay SHALL get the status `s
 - **WHEN** the replay has `tool_call` `t2` with status `pending` and then `tool_call_update` for `t2` with status `completed`
 - **THEN** the tool row of `t2` shows the status icon `✓` and no duration
 
-### Requirement: Explored row
-In compact and full detail, tool calls of the kinds `read`, `search` and `fetch` that follow each other in the timeline SHALL show as one Explored row.
-An item that shows no row SHALL NOT separate two of these tool calls. A row of each other item SHALL separate them.
-One such tool call alone SHALL also show as an Explored row.
-The row SHALL have the Explored icon in column 1, its words from column 4, and its status and duration at the right edge.
-
-#### Scenario: Reads and a search
-- **WHEN** the agent sends 2 completed tool calls of kind `read` and then 1 completed tool call of kind `search`, with no item between them
-- **THEN** the transcript shows the one row `Explored 2 files, 1 search`
-
-#### Scenario: One read alone
-- **WHEN** the agent sends an agent message, 1 completed tool call of kind `read` with the title `Read a.txt`, and an agent message
-- **THEN** the transcript shows the Explored row `Explored 1 file`
-
-#### Scenario: Hidden thought between two reads
-- **WHEN** `transcript.thoughts` is `hidden` and the agent sends a completed read, a thought and a completed read
-- **THEN** the transcript shows the one row `Explored 2 files`
-
-#### Scenario: Shown thought between two reads
-- **WHEN** `transcript.thoughts` is `shown` and the agent sends a completed read, a thought and a completed read
-- **THEN** the transcript shows two rows `Explored 1 file`, with the thought between them
-
-#### Scenario: Edit between two reads
-- **WHEN** the agent sends a completed read, a completed edit and a completed read
-- **THEN** the transcript shows the row `Explored 1 file`, the tool row of the edit and the row `Explored 1 file`, in this order
-
-#### Scenario: Explored icon
-- **WHEN** the icon form is `unicode` and the agent sends 1 completed read
-- **THEN** the Explored row has `⌕` in column 1 and `Explored 1 file` from column 4
-
-### Requirement: Words of an Explored row
-When each tool call of the row has a final status or `stopped`, the words SHALL be `Explored` and the counts, with `, ` between them, in the role `tool_text`.
-The counts SHALL be the reads as files, the searches, and the fetches as pages, in this order. A count of 0 SHALL NOT show.
-While a tool call is open, the words SHALL be `Exploring` and the name of the newest open tool call, in the role `text`.
-Words that do not fit SHALL end with `…`.
-
-#### Scenario: Count table
-- **WHEN** an Explored row has the tool calls of a row of this table, each with a final status
-- **THEN** the row shows the words of that row
-
-| Tool calls | Words |
-| --- | --- |
-| One read | `Explored 1 file` |
-| Two reads and one search | `Explored 2 files, 1 search` |
-| Two reads, one search and one fetch | `Explored 2 files, 1 search, 1 page` |
-| Two searches | `Explored 2 searches` |
-| Three fetches | `Explored 3 pages` |
-
-#### Scenario: Open read
-- **WHEN** an Explored row has a completed read and a read of `/work/src/parser.rs` that is in progress
-- **THEN** the row shows `Exploring parser.rs`
-- **AND** `Exploring parser.rs` has the role `text`
-
-#### Scenario: Words at 40 columns
-- **WHEN** the screen has 40 columns and an open read has a name of 60 characters
-- **THEN** the Explored row shows `Exploring`, the start of the name and `…` before its status
-
-### Requirement: Status of an Explored row
-The Explored row SHALL show at the right edge the status of the first row of the status table that applies, and then its duration.
-The duration SHALL be the time from the first start to the last final status of its tool calls, by the rules `Duration` and `Duration format`.
-While a tool call of the row is open, the duration SHALL be the elapsed time since the first start, in whole seconds.
-
-#### Scenario: Status table
-- **WHEN** the tool calls of an Explored row are in the case of a row of this table, and no row above it applies
-- **THEN** the row shows the status of that row
-
-| Case | Status |
-| --- | --- |
-| A permission request of a tool call waits for the user | The `pending` icon and `waits for you`, with the role `attention` |
-| A tool call is `in progress` | The `in progress` icon |
-| A tool call is `pending` | The `pending` icon |
-| A tool call is `paused` | The `paused` icon |
-| A tool call is `failed` | The `failed` icon |
-| A tool call is `cancelled` | The `cancelled` icon |
-| A tool call is `stopped` | The `stopped` icon |
-| Each tool call is `completed` | The `completed` icon |
-
-#### Scenario: Explored row in progress
-- **WHEN** `ui.animations` is false and an Explored row started 3 seconds before with a read in progress
-- **THEN** the row ends with `● 3s`
-
-#### Scenario: Completed Explored row
-- **WHEN** the first read of an Explored row started at 0 s and the last one completed at 4.3 s
-- **THEN** the row ends with `✓ 4.3s`
-
-#### Scenario: Failed read in an Explored row
-- **WHEN** the agent sends 2 completed reads, 1 failed read with the text content `No such file` and 2 completed reads
-- **THEN** the transcript shows the one row `Explored 5 files` with the status icon `✗`
-- **AND** the row under it is empty, and the row under that row shows `No such file` from column 6
-
-### Requirement: Output of an Explored row
-An Explored row SHALL show no content, no diff and no output of its tool calls.
-The one exception SHALL be a failed tool call: its content SHALL show as a body under the Explored row, by the rule `Output of a failed tool call`.
-
-#### Scenario: Completed read with text
-- **WHEN** the detail is compact and a completed tool call of kind `fetch` has the text content `page body`
-- **THEN** the transcript shows the row `Explored 1 page`
-- **AND** the transcript does not show `page body`
-
-#### Scenario: Read in full detail
-- **WHEN** the detail is full and a completed read has the text content `fn main() {}`
-- **THEN** the transcript does not show `fn main() {}`
-
-### Requirement: Opened Explored row
-An opened Explored row SHALL show the open item icon in column 1, and then one child row for each of its tool calls, in the order of the timeline.
-A child row SHALL have the kind icon in column 4, the title from column 6, and its status and duration at the right edge. A child row SHALL show no body.
-In full detail each Explored row SHALL show opened.
-
-#### Scenario: Explored row opened with Enter
-- **WHEN** the icon form is `unicode`, the item cursor of the viewer is on an Explored row of a read of `src/parser.rs` and a search, and the user presses `Enter`
-- **THEN** the row has `▾` in column 1
-- **AND** the next two rows show `≡ Read src/parser.rs` and `⌕ ` and the title of the search, from column 4
-
-#### Scenario: Child row at the smallest screen
-- **WHEN** the terminal has 40 columns and 10 rows, the icon form is `unicode`, and an opened Explored row has a completed read with the title `Read src/lib.rs` and a duration of 1.2 seconds
-- **THEN** the child row has `≡` in column 4, `Read src/lib.rs` from column 6, and `✓ 1.2s` in columns 33 to 38
-
-#### Scenario: Child row in ASCII
-- **WHEN** `ui.ascii` is true and an opened Explored row has a completed read with the title `Read a.txt`
-- **THEN** the child row has `r` in column 4 and `Read a.txt` from column 6
-
-### Requirement: Updates of an Explored row
-An update for a tool call of an Explored row MUST NOT open the row. The words and the status of the row SHALL follow the update.
-A new tool call of the kind `read`, `search` or `fetch` directly after an Explored row SHALL join that row.
-
-#### Scenario: Read that completes
-- **WHEN** an Explored row has 2 completed reads and 1 read of `/work/c.rs` in progress, the row shows `Exploring c.rs`, and the agent sends status `completed` for that read
-- **THEN** the transcript shows the one row `Explored 3 files`
-
-#### Scenario: New read after an Explored row
-- **WHEN** the last item of the timeline is the row `Explored 2 files` and the agent sends a new completed read
-- **THEN** the transcript shows the one row `Explored 3 files`
-
 ### Requirement: Tool row that waits for the user
 While a permission request of a tool call waits for the user, the row of that tool call SHALL have the bar `▌` (ASCII `|`) in column 0, with the role `attention`.
-The row SHALL end with the `pending` icon and `waits for you`, with the role `attention`, and no duration. For a tool call of an Explored row or of a run row, the row SHALL be that row.
+The row SHALL end with the `pending` icon and `waits for you`, with the role `attention`, and no duration. For a tool call of a run row, the row SHALL be that run row.
 When the request ends, the bar SHALL go away.
 
 #### Scenario: Waiting tool row
@@ -768,26 +641,14 @@ When the request ends, the bar SHALL go away.
 - **THEN** the tool row of that tool call has `▌` in column 0 and ends with `○ waits for you`
 
 #### Scenario: Waiting read
-- **WHEN** an Explored row has a completed read, and a permission request for a second read of that row opens
-- **THEN** the Explored row has `▌` in column 0 and ends with `○ waits for you`
+- **WHEN** the agent sends the completed read `Read a.rs`, and then a permission request for the read `Read b.rs` opens
+- **THEN** the tool row of `Read b.rs` has `▌` in column 0 and ends with `○ waits for you`
+- **AND** the tool row of `Read a.rs` has no `▌` and ends with `✓`
 
 #### Scenario: Waiting run row
 - **WHEN** the detail is quiet, and the agent asks for the permission of an `execute` call that follows a completed read
 - **THEN** the run row has `▌` in column 0 and ends with `○ waits for you`
 - **AND** the words have `1 running`
-
-### Requirement: Tool rows in the viewer
-In the viewer, each tool row SHALL be one item, and each Explored row SHALL be one item.
-`view.toggle_item` on an Explored row SHALL open or fold it. The child rows of an opened Explored row SHALL be items of the viewer.
-`view.toggle_item` on a tool row SHALL show or fold the full detail of that tool call. The Explored row SHALL fold again after `transcript.detail_toggle`.
-
-#### Scenario: Open an Explored row
-- **WHEN** the item cursor of the viewer is on the row `Explored 2 files` and the user presses `Enter`
-- **THEN** the viewer shows the Explored row and under it the two child rows of the reads
-
-#### Scenario: Count of the items
-- **WHEN** the timeline has a user message, an agent message, an Explored row of 2 reads, the tool row of an edit and an agent message, and the item cursor is on the edit
-- **THEN** the viewer counts the edit as item 4 of 5 items
 
 ### Requirement: Name of a tool call
 The name of a tool call SHALL be the last part of the path of its first diff, or with no diff of its first location.
@@ -799,11 +660,11 @@ With none of them, the name SHALL be the title of the tool call. `lott` MUST NOT
 - **THEN** the name of the tool call is `lib.rs`
 
 #### Scenario: Read with no location
-- **WHEN** an open read has the title `Read the docs`, no diff and no location
-- **THEN** the Explored row shows `Exploring Read the docs`
+- **WHEN** a running turn has one open read, with the title `Read the docs`, no diff and no location
+- **THEN** the act of the turn is `Exploring Read the docs`
 
 ### Requirement: Body of a tool row
-A body SHALL be the rows that show under one tool row, one Explored row or one child row of a run row: its content, diffs, display terminals, `… +N lines` rows, locations, raw data and `session` line.
+A body SHALL be the rows that show under one tool row or one child row of a run row: its content, diffs, display terminals, `… +N lines` rows, locations, raw data and `session` line.
 No cell of a body SHALL be left of column 6 (reason: it is two columns right of the title, which starts in column 4).
 One empty row SHALL be above a body and one below it. Rows without a body SHALL touch. A body at the end of the rows SHALL also give the space to the next item.
 
@@ -833,9 +694,8 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
 | 4 | `execute` | `Run cargo test` | A display terminal with the command `cargo test`, the output line `test parser::column ... FAILED` and the exit code 1 | 2.1 s | `failed` at 6.1 s |
 
 ```text
- ▾  Explored 2 files                              ✓
-    ≡ Read src/lib.rs                             ✓
-    ≡ Read src/main.rs                            ✓
+ ≡  Read src/lib.rs                               ✓
+ ≡  Read src/main.rs                              ✓
  ✎  Edit src/main.rs · +1 −1                 ✓ 1.9s
 
       1 1   let a = 1;
@@ -851,7 +711,7 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
 
 #### Scenario: Rows that touch
 - **WHEN** the detail is compact and the agent sends a completed read, a completed `other` tool call with no content and a completed `execute` tool call with no content
-- **THEN** the Explored row and the two tool rows follow each other with no empty row between them
+- **THEN** the three tool rows follow each other with no empty row between them
 
 #### Scenario: Body at the end of the rows
 - **WHEN** a tool row with a body is the last tool row before an agent message
@@ -863,7 +723,7 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
 - **AND** column 39 of the row is empty
 
 #### Scenario: Body at 16 colours
-- **WHEN** `ui.theme` is `terminal`, `ui.colors` is `16`, and the transcript shows an edit with a diff of 3 lines
+- **WHEN** `ui.theme` is `terminal`, `ui.colors` is `16`, the detail is full, and the transcript shows an edit with a diff of 3 lines
 - **THEN** each row of the diff starts in column 6 or deeper
 - **AND** the terminal receives no sequence that starts with `CSI 38 ; 2`, `CSI 48 ; 2`, `CSI 38 ; 5` or `CSI 48 ; 5`
 
@@ -876,23 +736,50 @@ One empty row SHALL be above a body and one below it. Rows without a body SHALL 
 - **THEN** one empty row is above the diff, each row of the diff starts in column 6 or deeper, and one empty row is below it
 
 ### Requirement: Body in compact detail
-In compact detail a tool row SHALL show as its body: its output by `Output of a tool call`, each diff by `Diff in compact detail`, and its `session` line.
-The locations, the raw input and the raw output SHALL NOT show in compact detail.
+In compact detail the body of a folded tool row SHALL follow the status of its tool call, as the status table tells.
+A compact body MUST NOT show a diff, the locations, the raw input or the raw output, at each status.
+The `session` line SHALL show at each status, by the rule `Session content`.
 
 #### Scenario: Compact edit
 - **WHEN** the detail is compact and a completed tool call of kind `edit` has a diff of 5 lines and the location `/work/a.rs`
-- **THEN** the transcript shows the tool row with `+` and `−` counts and the 5 lines of the diff under it
-- **AND** the transcript does not show the line `a.rs` of the location
+- **THEN** the transcript shows the tool row with `+` and `−` counts
+- **AND** the transcript shows no line of the diff and not the line `a.rs` of the location
 
 #### Scenario: Compact raw input
 - **WHEN** the detail is compact and a tool call of kind `execute` has `rawInput` `{"timeout":30}`
 - **THEN** the transcript does not show `timeout`
 
+#### Scenario: Status table
+- **WHEN** the detail is compact and a tool call has a status of this table
+- **THEN** its folded tool row shows the body of that row
+
+| Status | Body |
+| --- | --- |
+| `pending`, `in progress` or `paused` | The running output, by `Output of a tool call` |
+| `failed` | The failed output, by `Output of a failed tool call` |
+| `completed`, `cancelled` or `stopped` | No body |
+
+#### Scenario: Completed command
+- **WHEN** the detail is compact and a completed `execute` call has a display terminal with the output lines `l1` to `l8`, and a completed `other` call follows it
+- **THEN** the transcript shows the two tool rows with no row between them
+- **AND** the transcript does not show `l8`
+
+#### Scenario: Edit in progress
+- **WHEN** the detail is compact and an `edit` tool call in progress has a diff of 5 lines
+- **THEN** the transcript shows the tool row and no line of the diff
+
+#### Scenario: Cancelled command
+- **WHEN** the detail is compact and a cancelled `execute` call has a display terminal with the output lines `l1` to `l3`
+- **THEN** the transcript shows the tool row and no output line
+
+#### Scenario: Subagent line of a completed tool call
+- **WHEN** the detail is compact and a completed tool call of kind `other` has the content item `session` for a child session with the title `Review the tests`
+- **THEN** the transcript shows `→ Subagent Review the tests` under the tool row
+
 ### Requirement: Output of a tool call
-A tool row SHALL show the last `transcript.tool_output_lines` rows of each text content item and of the output of each display terminal.
-The rows SHALL show while the tool call runs and SHALL stay after it ends. For N earlier rows, the row `… +N lines` SHALL be above them.
-With the value 0, output SHALL show only while the tool call is open, as its last 5 rows (reason: the default of the setting), and after a failure.
-A content block that is not text SHALL show as its one display line.
+In compact detail, a tool call with an open status SHALL show the last `transcript.tool_output_lines` rows of each text content item and of the output of each display terminal.
+For N earlier rows, the row `… +N lines` SHALL be above them. A content block that is not text SHALL show as its one display line.
+These rows SHALL go away when the tool call gets a status that is not open. With the value 0, no rows SHALL show.
 
 #### Scenario: Command that prints
 - **WHEN** `transcript.tool_output_lines` is 5 and a display terminal runs and got the output lines `l1` to `l20`
@@ -900,23 +787,27 @@ A content block that is not text SHALL show as its one display line.
 
 #### Scenario: Command that ends well
 - **WHEN** `transcript.tool_output_lines` is 5, and a display terminal that got the output lines `l1` to `l8` ends with the exit code 0, and its tool call gets the status `completed`
-- **THEN** the transcript shows `… +3 lines` and then `l4` to `l8` under the tool row
+- **THEN** the transcript shows the tool row and no output line
 
 #### Scenario: Long text content
-- **WHEN** `transcript.tool_output_lines` is 5 and a completed tool call of kind `other` has one text content item with the lines `t1` to `t12`
+- **WHEN** `transcript.tool_output_lines` is 5 and a tool call of kind `other` in progress has one text content item with the lines `t1` to `t12`
 - **THEN** the transcript shows `… +7 lines` and then `t8` to `t12`
 
 #### Scenario: Short text content
-- **WHEN** a completed tool call of kind `other` has one text content item with the line `ok`
+- **WHEN** a tool call of kind `other` in progress has one text content item with the line `ok`
 - **THEN** the transcript shows `ok` under the tool row and no `… +`
 
 #### Scenario: Setting of zero while the command runs
 - **WHEN** `transcript.tool_output_lines` is 0 and a display terminal runs and got the output lines `l1` to `l8`
-- **THEN** the transcript shows `… +3 lines` and then `l4` to `l8`
+- **THEN** the transcript shows the tool row and no output line
 
 #### Scenario: Setting of zero after a good end
 - **WHEN** `transcript.tool_output_lines` is 0 and a tool call with a display terminal of 8 output lines gets the status `completed`
 - **THEN** the transcript shows the tool row and no output line
+
+#### Scenario: Pending and paused tool calls
+- **WHEN** `transcript.tool_output_lines` is 5, and one `other` tool call is `pending` and one is `paused`, each with the text content `wait`
+- **THEN** the transcript shows `wait` under each of the two tool rows
 
 ### Requirement: Output of a failed tool call
 In compact detail, a failed tool call SHALL show the last `transcript.failed_output_lines` rows of each text content item and of the output of each display terminal.
@@ -977,7 +868,6 @@ The new mode SHALL be the mode of the first mode update of the session after the
 ### Requirement: Permission fact
 After the user answers a permission request for a tool call, its row SHALL show the fact of the permission table.
 With two or more requests for one tool call, the fact SHALL be that of the newest request. A tool call with no request SHALL show no such fact.
-For a tool call of an Explored row, the fact SHALL show on its child row, and not on the Explored row.
 
 #### Scenario: Permission table
 - **WHEN** a permission request of a tool call ends as in a row of this table
@@ -993,9 +883,8 @@ For a tool call of an Explored row, the fact SHALL show on its child row, and no
 | The outcome `cancelled` | `cancelled` |
 
 #### Scenario: Fact of a read
-- **WHEN** the user answers the permission request of a read with an option of kind `allow_once`, and the Explored row of the read is opened
-- **THEN** the child row of the read shows `allowed once`
-- **AND** the Explored row does not show `allowed once`
+- **WHEN** the user answers the permission request of a read with the title `Read a.rs` with an option of kind `allow_once`
+- **THEN** the tool row of the read shows `Read a.rs · allowed once`
 
 ### Requirement: New file fact
 A tool row SHALL show the fact `new file` after the diff counts when the file of its diff is new and the path row of that diff does not show, by the rule `Header of a diff`.
@@ -1061,7 +950,7 @@ A folded run row SHALL have the folded item icon in column 1 and its words from 
 ### Requirement: Words of a run row
 The words of a run row SHALL be the segments of the segment table that count 1 or more, in its order, with `, ` between them.
 The first letter SHALL be a capital letter. Each tool call SHALL count in the segment of its kind, at each status.
-The explored segment SHALL be `explored` and the counts of `Words of an Explored row`.
+The explored segment SHALL be `explored` and the counts of the count table.
 `N running` SHALL have the role `accent`, `N failed` the role `error`, and each other character the role `tool_text`.
 Words that do not fit SHALL end with `…`.
 
@@ -1086,7 +975,7 @@ Words that do not fit SHALL end with `…`.
 
 #### Scenario: Only reads and searches
 - **WHEN** a run row has only 2 completed reads and 1 completed search
-- **THEN** the row shows `Explored 2 files, 1 search`, as an Explored row does
+- **THEN** the row shows `Explored 2 files, 1 search`
 
 #### Scenario: Read in progress
 - **WHEN** a run row has a completed read and a read of `/work/src/parser.rs` that is in progress
@@ -1101,8 +990,38 @@ Words that do not fit SHALL end with `…`.
 - **WHEN** the screen has 40 columns and a run row has the tool calls of the scenario `All segments`
 - **THEN** the words end with `…` before the status of the row
 
+#### Scenario: Count table
+- **WHEN** the detail is quiet and a run row has only the tool calls of a row of this table, each with a final status
+- **THEN** the run row shows the words of that row
+- **AND** a count of 0 does not show
+
+| Tool calls | Words |
+| --- | --- |
+| One read | `Explored 1 file` |
+| Two reads and one search | `Explored 2 files, 1 search` |
+| Two reads, one search and one fetch | `Explored 2 files, 1 search, 1 page` |
+| Two searches | `Explored 2 searches` |
+| Three fetches | `Explored 3 pages` |
+
 ### Requirement: Status of a run row
-The run row SHALL show at the right edge the status and the duration of its tool calls, by the rules `Status of an Explored row`, `Duration` and `Duration format`.
+The run row SHALL show at the right edge the status of the first row of the status table that applies, and then its duration.
+The duration SHALL be the time from the first start to the last final status of its tool calls, by the rules `Duration` and `Duration format`.
+While a tool call of the row is open, the duration SHALL be the elapsed time since the first start, in whole seconds.
+
+#### Scenario: Status table
+- **WHEN** the tool calls of a run row are in the case of a row of this table, and no row above it applies
+- **THEN** the run row shows the status of that row
+
+| Case | Status |
+| --- | --- |
+| A permission request of a tool call waits for the user | The `pending` icon and `waits for you`, with the role `attention` |
+| A tool call is `in progress` | The `in progress` icon |
+| A tool call is `pending` | The `pending` icon |
+| A tool call is `paused` | The `paused` icon |
+| A tool call is `failed` | The `failed` icon |
+| A tool call is `cancelled` | The `cancelled` icon |
+| A tool call is `stopped` | The `stopped` icon |
+| Each tool call is `completed` | The `completed` icon |
 
 #### Scenario: Running run row
 - **WHEN** `ui.animations` is false and a run row started 3 seconds before with an `execute` call in progress
@@ -1222,3 +1141,33 @@ On a child row, each action SHALL act on its tool call.
 #### Scenario: Media on a folded run row
 - **WHEN** a folded run row has a tool call with an image, and the user presses `Shift+O`
 - **THEN** the footer shows `No media here`
+
+### Requirement: Open and fold a tool row
+Each tool row SHALL be one item of the viewer. `view.toggle_item` and a click SHALL open a folded tool row and fold an opened one.
+An opened tool row SHALL show its full body, by `Full detail`. A folded tool row SHALL show the body of compact detail.
+A tool row SHALL start folded in compact detail and opened in full detail. A tool row with no full body SHALL have no detail.
+
+#### Scenario: Open a completed tool row
+- **WHEN** the detail is compact, the item cursor of the viewer is on the tool row of a completed `execute` call with the output lines `l1` to `l30`, and the user presses `Enter`
+- **THEN** `l1` to `l30` show under the tool row, from column 6
+
+#### Scenario: Open a read
+- **WHEN** the detail is compact, the item cursor is on the tool row of a completed read with the text content `fn main() {}`, and the user presses `Enter`
+- **THEN** `fn main() {}` shows under the tool row, from column 6
+
+#### Scenario: Fold an opened tool row
+- **WHEN** the detail is compact, the item cursor is on the opened tool row of a completed `execute` call with the output lines `l1` to `l30`, and the user presses `Enter`
+- **THEN** the transcript shows the tool row and no output line
+
+#### Scenario: Fold a tool row in full detail
+- **WHEN** the detail is full, the item cursor is on the tool row of a completed `execute` call with the output lines `l1` to `l30`, and the user presses `Enter`
+- **THEN** the transcript shows the tool row and no output line
+
+#### Scenario: Count of the items
+- **WHEN** the detail is compact, the timeline has a user message, an agent message, 2 reads, an edit and an agent message, and the item cursor is on the edit
+- **THEN** the viewer counts the edit as item 5 of 6 items
+
+#### Scenario: Tool row with no detail
+- **WHEN** the configuration changes no key, the detail is compact, the item cursor is on the tool row of a completed `other` call with no content, no location and no raw data, and the user presses `Enter`
+- **THEN** the transcript does not change
+- **AND** the status row of the viewer does not show `Enter open`

@@ -228,7 +228,6 @@ impl Reader {
             "thoughts" => t.thoughts, choice, THOUGHTS;
             "tool_output_lines" => t.tool_output_lines, integer, 0..=100;
             "failed_output_lines" => t.failed_output_lines, integer, 1..=100;
-            "diff_lines" => t.diff_lines, integer, 1..=1000;
             "syntax_highlight" => t.syntax_highlight, boolean;
         )
     }

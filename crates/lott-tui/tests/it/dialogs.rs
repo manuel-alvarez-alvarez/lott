@@ -10,6 +10,7 @@ use lott_core::model::{
     PermissionOption, Question, QuestionMode, ReportedState, RequestKind, SessionEvent,
     SessionUpdate, StateReport, ToolCallUpdate, ToolContent, ToolKind,
 };
+use lott_core::settings::Detail;
 use lott_core::settings::{Colors, Settings};
 use lott_core::{Abilities, AgentEvent, Event, Key, State, StoredSession, action};
 use ratatui::Terminal;
@@ -75,7 +76,10 @@ fn option(id: &str, name: &str, kind: OptionKind) -> PermissionOption {
 }
 
 fn base_state(mut settings: Settings, columns: u16, rows: u16, now: Instant) -> State {
-    settings.transcript.detail = lott_core::settings::Detail::Compact;
+    // The default of the setting is quiet detail. A test can select full detail.
+    if settings.transcript.detail == lott_core::settings::Detail::Quiet {
+        settings.transcript.detail = lott_core::settings::Detail::Compact;
+    }
     let mut state = State::new(settings, Vec::new());
     state.update_at(Event::Resize { columns, rows }, now);
     state.update_at(
@@ -976,7 +980,9 @@ fn the_dialog_rows_of_the_signal_table_show_without_colour() {
 // Scenario: permissions > Diff only in the band > Diff after the answer
 #[test]
 fn diff_after_the_answer() {
-    let (mut state, now) = asking(Settings::default(), (80, 30), "Write a.rs", 4, yes_no());
+    let mut full = Settings::default();
+    full.transcript.detail = Detail::Full;
+    let (mut state, now) = asking(full, (80, 30), "Write a.rs", 4, yes_no());
     let count = |state: &State| {
         screen(state, 80, 30)
             .iter()
@@ -996,6 +1002,21 @@ fn diff_after_the_answer() {
         .filter(|row| row.contains("+ line "))
         .collect();
     assert_eq!(diff.len(), 3, "{rows:#?}");
+}
+
+// Scenario: permissions > Diff only in the band > Compact row after the answer
+#[test]
+fn compact_row_after_the_answer() {
+    let mut compact = Settings::default();
+    compact.transcript.detail = Detail::Compact;
+    let (mut state, now) = asking(compact, (80, 30), "Write a.rs", 4, yes_no());
+    press(&mut state, "1", now + Duration::from_millis(500));
+    let rows = screen(&state, 80, 30);
+    assert!(
+        rows.iter().any(|row| row.contains("Write a.rs")),
+        "{rows:#?}"
+    );
+    assert!(!rows.iter().any(|row| row.contains("+ line ")), "{rows:#?}");
 }
 
 // Scenario: app-shell > Column of the dialog hints > Hints of the quit band

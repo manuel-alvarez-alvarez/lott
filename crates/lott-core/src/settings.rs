@@ -218,8 +218,6 @@ pub struct Transcript {
     pub tool_output_lines: u32,
     /// From 1 to 100. The output lines of a failed tool call.
     pub failed_output_lines: u32,
-    /// From 1 to 1000.
-    pub diff_lines: u32,
     pub syntax_highlight: bool,
 }
 
@@ -230,7 +228,6 @@ impl Default for Transcript {
             thoughts: Thoughts::Folded,
             tool_output_lines: 5,
             failed_output_lines: 20,
-            diff_lines: 40,
             syntax_highlight: true,
         }
     }

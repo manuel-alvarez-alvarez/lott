@@ -571,7 +571,7 @@ A compaction MUST NOT remove or change the earlier items.
 ### Requirement: Space between items
 One empty row SHALL be between two items that follow each other.
 A half row of a user message SHALL take the place of that empty row, also after a body of `tool-calls`.
-No empty row SHALL be between two notes. Tool rows, Explored rows, run rows and their child rows that follow each other SHALL count as one item for this rule.
+No empty row SHALL be between two notes. Tool rows, run rows and the child rows of a run row that follow each other SHALL count as one item for this rule.
 The rule `Body of a tool row` of `tool-calls` SHALL give the rows between them.
 
 #### Scenario: Message, two tool calls, message
@@ -675,7 +675,7 @@ After each movement the first row of the cursor item SHALL be in view. After a s
 
 ### Requirement: Jumps in the viewer
 `view.previous_prompt` and `view.next_prompt` SHALL move the item cursor to the nearest user message before or after the cursor.
-`view.previous_tool` and `view.next_tool` SHALL do the same for tool rows, Explored rows and run rows, and for the child rows of an opened Explored row or run row.
+`view.previous_tool` and `view.next_tool` SHALL do the same for tool rows and run rows, and for the child rows of an opened run row.
 When no such item exists in that direction, the cursor SHALL stay.
 
 #### Scenario: Next tool call
@@ -687,8 +687,8 @@ When no such item exists in that direction, the cursor SHALL stay.
 - **THEN** the cursor stays
 
 #### Scenario: Next tool row of an open run
-- **WHEN** the cursor is on the first child row of an opened Explored row of 3 reads and the user presses `]`
-- **THEN** the cursor is on the second child row of that Explored row
+- **WHEN** the detail is quiet, the cursor is on the first child row of an opened run row of 3 reads and the user presses `]`
+- **THEN** the cursor is on the second child row of that run row
 
 #### Scenario: Next run row
 - **WHEN** the detail is quiet, the cursor is on a user message, a run row is below it and the user presses `]`
@@ -973,8 +973,6 @@ A child row has an empty gutter, and its kind icon in column 4 has the role `gut
 | Thought | Thought | `thought` |
 | Tool row | The icon of its kind | `gutter` |
 | Mode switch row | Mode switch | `gutter` |
-| Folded Explored row | Explored row | `gutter` |
-| Opened Explored row | Open item | `accent` |
 | Folded run row | Folded item | `gutter` |
 | Opened run row | Open item | `accent` |
 | Subagent item | Subagent | `gutter` |
@@ -1028,11 +1026,11 @@ The verb of `view.toggle_item` SHALL be `open` on a folded item and `fold` on an
 The verbs of the other hints SHALL be `tool`, `all` and `close`. While no search input and no search shows, the status row SHALL show no other text.
 
 #### Scenario: Hints of the viewer
-- **WHEN** the configuration changes no key and the item cursor is on an opened Explored row
+- **WHEN** the configuration changes no key and the item cursor is on an opened tool row
 - **THEN** the status row starts with ` Enter fold  [ ] tool  a all  Esc close`
 
 #### Scenario: Hint of a folded item
-- **WHEN** the configuration changes no key and the item cursor is on a folded Explored row
+- **WHEN** the configuration changes no key and the item cursor is on a folded tool row
 - **THEN** the status row starts with ` Enter open`
 
 #### Scenario: Status row with no count

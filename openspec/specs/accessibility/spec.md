@@ -73,7 +73,7 @@ Each state of the signal table SHALL have the signal of its row. This SHALL appl
 
 | State | Signal without colour |
 | --- | --- |
-| The status of a tool call, of an Explored row or of a run row | The status icon of the `icons` capability |
+| The status of a tool call or of a run row | The status icon of the `icons` capability |
 | A row of a tool call that waits for the user | `waits for you` and the bar in column 0 |
 | The running and the failed tool calls of a run row | The words `running` and `failed` |
 | A request of the agent | The bar of the band and the icon of the request |
@@ -898,8 +898,8 @@ For one state and one user action, the two front ends SHALL send the same messag
 
 ### Requirement: Wording of the screen reader mode
 The screen reader mode SHALL keep its own texts: its labels, its status lines, its menus and its prompts.
-It MUST NOT print a text that only the look of the full screen UI has: the welcome text and the hint row of the first screen, the words of an Explored row or of a run row, the lead line of a band, a hint of the footer and the text of the composer row.
-It SHALL print each tool call as its own line, and no Explored row and no run row, at each detail level.
+It MUST NOT print a text that only the look of the full screen UI has: the welcome text and the hint row of the first screen, the words of a run row, the lead line of a band, a hint of the footer and the text of the composer row.
+It SHALL print each tool call as its own line, and no run row, at each detail level.
 
 #### Scenario: Start in the screen reader mode
 - **WHEN** the user runs `lott --screen-reader -- fake-agent` and the agent `Fake Agent` answers `initialize`

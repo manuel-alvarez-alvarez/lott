@@ -24,10 +24,6 @@ use super::wrap::{wrap_code_line, wrap_words_prefixed};
 /// The lines of a raw input or a raw output that show.
 const RAW_LINES: usize = 100;
 
-/// The output lines of a tool call that is open while
-/// `transcript.tool_output_lines` is 0: the default of the setting.
-const OPEN_OUTPUT_LINES: usize = 5;
-
 /// The place of a tool call in a run row of quiet detail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RunRole {
@@ -797,15 +793,14 @@ fn full_row(
 
 /// The rows of the body of a tool call, from column 6.
 ///
-/// A tool row shows its output, its diffs and its `session` line, and full
-/// detail adds the rest.
+/// Full detail shows each part. Compact detail shows the last output lines of
+/// a tool call that is open or failed, and the `session` line at each status.
 fn render_body(
     call: &ToolCall,
     ctx: ItemContext<'_>,
     detail: Detail,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
-    let failed = call.status == ToolStatus::Failed;
     let inner = RenderOptions {
         width: options.width.saturating_sub(2).max(1),
         ..options
@@ -822,22 +817,15 @@ fn render_body(
     };
     let full = detail == Detail::Full;
     // The output lines that show. `None`: each line.
-    let limit = if full {
-        None
-    } else if failed {
-        Some(options.failed_output_lines)
-    } else if options.tool_output_lines == 0 {
-        Some(if call.status.is_open() {
-            OPEN_OUTPUT_LINES
-        } else {
-            0
-        })
-    } else {
-        Some(options.tool_output_lines)
+    let limit = match call.status {
+        _ if full => None,
+        ToolStatus::Failed => Some(options.failed_output_lines),
+        status if status.is_open() => Some(options.tool_output_lines),
+        _ => Some(0),
     };
     let shows_output = limit != Some(0);
     // The band shows the diff of its tool call, and the transcript shows it once.
-    let show_diff = ctx.band_diff != Some(&call.id);
+    let show_diff = full && ctx.band_diff != Some(&call.id);
     let mut out = Vec::new();
     for item in &call.content {
         match item {
@@ -846,10 +834,10 @@ fn render_body(
                 if path_row_hidden(call, diff, ctx.session_cwd) {
                     rows.header.clear();
                 }
-                out.extend(diff_rows(rows, full, inner));
+                out.extend(diff_rows(rows));
             }
             ToolContent::Patch(patch) if show_diff => {
-                out.extend(diff_rows(diff::render_patch(patch, style), full, inner))
+                out.extend(diff_rows(diff::render_patch(patch, style)))
             }
             ToolContent::Diff(_) | ToolContent::Patch(_) => {}
             ToolContent::Terminal(id) if shows_output => out.extend(terminal_rows(
@@ -915,26 +903,10 @@ fn indent_spans(indent: usize) -> Vec<TranscriptSpan> {
     )]
 }
 
-/// Rows of a diff: the header, and the body with the limit of compact detail.
-/// The row under a cut diff names the key of the review.
-fn diff_rows(rows: DiffRows, full: bool, options: RenderOptions) -> Vec<TranscriptRow> {
+/// The rows of a diff: the header and each line of the body.
+fn diff_rows(rows: DiffRows) -> Vec<TranscriptRow> {
     let mut out = rows.header;
-    let total = rows.body.len();
-    let limit = if full { total } else { options.diff_lines };
-    for lines in rows.body.into_iter().take(limit) {
-        out.extend(lines);
-    }
-    if total > limit {
-        let mut more = more_row(total - limit, options);
-        if let Some(key) = options.review_key {
-            let dot = if options.ascii { " - " } else { " · " };
-            more.spans.push(TranscriptSpan::new(
-                format!("{dot}{} review", key.hint_label()),
-                SpanStyle::dim().as_chrome(),
-            ));
-        }
-        out.push(more);
-    }
+    out.extend(rows.body.into_iter().flatten());
     out
 }
 
@@ -1247,10 +1219,10 @@ pub(crate) fn request_rows(
     for item in call.iter().flat_map(|call| call.content.iter()) {
         match item {
             ToolContent::Diff(diff) => {
-                diffs.extend(diff_rows(diff::render_diff(diff, style), true, options));
+                diffs.extend(diff_rows(diff::render_diff(diff, style)));
             }
             ToolContent::Patch(patch) => {
-                diffs.extend(diff_rows(diff::render_patch(patch, style), true, options));
+                diffs.extend(diff_rows(diff::render_patch(patch, style)));
             }
             ToolContent::Terminal(id) => {
                 terminal_ids.push(id);

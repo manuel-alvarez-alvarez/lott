@@ -330,16 +330,12 @@ pub(crate) struct RenderOptions {
     /// The offset of the local time from UTC, in seconds.
     pub utc_offset: i32,
     pub syntax_highlight: bool,
-    /// `transcript.diff_lines`.
-    pub diff_lines: usize,
     /// `transcript.tool_output_lines`. The output lines of a tool call in compact detail.
     pub tool_output_lines: usize,
     /// `transcript.failed_output_lines`. The output lines of a failed tool call.
     pub failed_output_lines: usize,
     /// `shell.output_lines`. The output lines of a `!` command in compact detail.
     pub shell_output_lines: usize,
-    /// The key of `diff.review`, which the row under a cut diff names.
-    pub review_key: Option<crate::Key>,
     /// The step of the spinner of an in-progress tool call. `None`: no motion.
     pub spinner: Option<usize>,
 }
