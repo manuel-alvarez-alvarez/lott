@@ -190,6 +190,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.transcript.thoughts, Thoughts::Folded);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.transcript.failed_output_lines, 20);
+    assert_eq!(s.transcript.diff_lines, 40);
     assert!(s.transcript.syntax_highlight);
     assert!(!s.composer.vim);
     assert_eq!(s.composer.max_rows, 10);
@@ -323,16 +324,45 @@ fn setting_of_zero() {
 
 // Scenario: configuration > Settings > Removed diff setting
 #[test]
-fn the_removed_diff_setting_gives_an_unknown_setting_note() {
+fn the_diff_setting_gives_no_note() {
     let home = Home::with_file("[transcript]\ndiff_lines = 40\ntool_output_lines = 3\n");
 
     let loaded = home.load();
 
-    assert_eq!(
-        texts(&loaded.notes),
-        ["unknown setting transcript.diff_lines"]
+    assert!(
+        texts(&loaded.notes).is_empty(),
+        "{:?}",
+        texts(&loaded.notes)
     );
     assert_eq!(loaded.config.settings().transcript.tool_output_lines, 3);
+}
+
+// Scenario: configuration > Settings > Diff lines from the file
+#[test]
+fn diff_lines_from_the_file() {
+    let home = Home::with_file("[transcript]\ndiff_lines = 12\n");
+
+    let loaded = home.load();
+
+    assert!(
+        texts(&loaded.notes).is_empty(),
+        "{:?}",
+        texts(&loaded.notes)
+    );
+    assert_eq!(loaded.config.settings().transcript.diff_lines, 12);
+}
+
+// Scenario: configuration > Settings > Diff lines out of the range
+#[test]
+fn diff_lines_out_of_the_range() {
+    let home = Home::with_file("[transcript]\ndiff_lines = 0\n");
+
+    let loaded = home.load();
+
+    let notes = texts(&loaded.notes);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("transcript.diff_lines"), "{notes:?}");
+    assert_eq!(loaded.config.settings().transcript.diff_lines, 40);
 }
 
 // Scenario: configuration > Settings > Output lines of a command

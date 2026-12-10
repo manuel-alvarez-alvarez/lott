@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use lott_core::model::{
     Choice, Diff, Field, FieldKind, FormField, FormSchema, OptionKind, PendingRequest,
     PermissionOption, Question, QuestionMode, ReportedState, RequestKind, SessionEvent,
-    SessionUpdate, StateReport, ToolCallUpdate, ToolContent, ToolKind,
+    SessionUpdate, StateReport, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
 };
 use lott_core::settings::Detail;
 use lott_core::settings::{Colors, Settings};
@@ -1017,6 +1017,34 @@ fn compact_row_after_the_answer() {
         "{rows:#?}"
     );
     assert!(!rows.iter().any(|row| row.contains("+ line ")), "{rows:#?}");
+}
+
+// Scenario: permissions > Diff only in the band > Compact row of an edit that fails after the answer
+#[test]
+fn compact_row_of_an_edit_that_fails_after_the_answer() {
+    let mut compact = Settings::default();
+    compact.transcript.detail = Detail::Compact;
+    let (mut state, now) = asking(compact, (80, 30), "Write a.rs", 4, yes_no());
+    let answered = now + Duration::from_millis(500);
+    press(&mut state, "1", answered);
+    state.update_at(
+        session_event(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: "t1".into(),
+            status: Field::Value(ToolStatus::Failed),
+            ..ToolCallUpdate::default()
+        }))),
+        answered,
+    );
+    let rows = screen(&state, 80, 30);
+    let tool_row = rows
+        .iter()
+        .position(|row| row.contains("Write a.rs"))
+        .unwrap_or_else(|| panic!("no tool row in {rows:?}"));
+    let diff: Vec<&String> = rows[tool_row..]
+        .iter()
+        .filter(|row| row.contains("+ line "))
+        .collect();
+    assert_eq!(diff.len(), 3, "{rows:#?}");
 }
 
 // Scenario: app-shell > Column of the dialog hints > Hints of the quit band

@@ -2,17 +2,17 @@
 
 The one group is one code task. The code task ends with a program that works and with `just check` green.
 The code task writes or updates one test for each scenario of its requirements.
-It cites the scenario as [spec-workflow.md](../../../docs/spec-workflow.md) tells.
+It cites the scenario as [spec-workflow.md](../../../../docs/spec-workflow.md) tells.
 In the test table, `(new)` marks a test that does not exist yet.
 A scenario that the table does not name keeps its present test.
 
 ## 1. Cut diff of a failed tool call in compact detail
 
-- [ ] 1.1 Add the setting `transcript.diff_lines` again: an integer from 1 to 1000, with the default 40.
-- [ ] 1.2 In compact detail, show each diff of a failed tool call under its folded tool row, cut at `transcript.diff_lines`.
-- [ ] 1.3 Show the row `… +N lines · <key> review` under a cut diff, with the key of `diff.review`.
-- [ ] 1.4 Add the gallery scene `transcript-tool-failed-edit`.
-- [ ] 1.5 Archive the change, as [spec-workflow.md](../../../docs/spec-workflow.md#archive-the-change) tells.
+- [x] 1.1 Add the setting `transcript.diff_lines` again: an integer from 1 to 1000, with the default 40.
+- [x] 1.2 In compact detail, show each diff of a failed tool call under its folded tool row, cut at `transcript.diff_lines`.
+- [x] 1.3 Show the row `… +N lines · <key> review` under a cut diff, with the key of `diff.review`.
+- [x] 1.4 Add the gallery scene `transcript-tool-failed-edit`.
+- [x] 1.5 Archive the change, as [spec-workflow.md](../../../../docs/spec-workflow.md#archive-the-change) tells.
 
 Requirements:
 

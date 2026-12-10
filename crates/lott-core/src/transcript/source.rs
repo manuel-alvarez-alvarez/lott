@@ -40,9 +40,11 @@ fn options() -> RenderOptions {
         show_time: false,
         utc_offset: 0,
         syntax_highlight: false,
+        diff_lines: usize::MAX,
         tool_output_lines: usize::MAX,
         failed_output_lines: usize::MAX,
         shell_output_lines: usize::MAX,
+        review_key: None,
         spinner: None,
     }
 }

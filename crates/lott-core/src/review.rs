@@ -272,9 +272,11 @@ fn options(width: usize, ascii: bool, highlight: bool) -> RenderOptions {
         show_time: false,
         utc_offset: 0,
         syntax_highlight: highlight,
+        diff_lines: usize::MAX,
         tool_output_lines: 0,
         failed_output_lines: 0,
         shell_output_lines: 0,
+        review_key: None,
         spinner: None,
     }
 }

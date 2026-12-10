@@ -204,6 +204,7 @@ The group `transcript` SHALL show each item of the timeline and each state of a 
 | `transcript-tool-rows` | The story: a tool row for each read, an edit row with its counts, and an execute row of a test run that runs with its last output rows. | `cargo test` |
 | `transcript-tool-running` | An execute row in progress with the last 5 rows of its terminal output. | `cargo test` |
 | `transcript-tool-failed` | A failed execute row with its exit status and up to 20 rows of output. | `exit 101` |
+| `transcript-tool-failed-edit` | In compact detail, a failed edit row with the first rows of its diff, the row `… +N lines · F4 review` and its error text. | `F4 review` |
 | `transcript-tool-statuses` | One tool row in each status: pending, in progress, paused, completed, failed, cancelled and stopped. | `Stopped` |
 | `transcript-tool-waits` | A tool row that waits for a permission answer. | `waits for you` |
 | `transcript-tool-kinds` | One tool row of each other kind: delete, move, other and an unknown kind. | `Move` |
@@ -231,7 +232,11 @@ The group `transcript` SHALL show each item of the timeline and each state of a 
 #### Scenario: Scenes that the change removed
 - **WHEN** the gallery command writes the group `transcript`
 - **THEN** it writes no scene `transcript-explored` and no scene `transcript-exploring`
-- **AND** no frame of the group shows `F4 review`
+
+#### Scenario: Review row only under a failed edit
+- **WHEN** the gallery command writes the group `transcript`
+- **THEN** the frame of `transcript-tool-failed-edit` shows `F4 review`
+- **AND** no other frame of the group shows `F4 review`
 
 ### Requirement: Scenes of the quiet look
 The group `transcript` SHALL also have a scene for each row of the quiet table, with `transcript.detail = "quiet"`.

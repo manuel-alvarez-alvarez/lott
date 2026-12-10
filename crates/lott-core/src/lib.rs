@@ -4469,6 +4469,13 @@ impl State {
         self.utc_offset = seconds;
     }
 
+    /// The key that the row under a cut diff names for `diff.review`, by the
+    /// key rule of the hints.
+    fn review_key(&self) -> Option<Key> {
+        self.keymap
+            .hint_key(Context::Global, "diff.review", |_| false)
+    }
+
     /// What the screen decides about the look of the rows of the transcript.
     pub(crate) fn face(&self, spinner_step: Option<usize>, now: Instant) -> transcript::Face<'_> {
         transcript::Face {
@@ -4477,6 +4484,7 @@ impl State {
             spinner_step,
             now: Some(now),
             band_diff: None,
+            review_key: self.review_key(),
         }
     }
 

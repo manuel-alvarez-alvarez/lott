@@ -53,6 +53,8 @@ pub(crate) struct Face<'a> {
     pub now: Option<std::time::Instant>,
     /// The tool call whose diff the band shows. Its rows show no diff line.
     pub band_diff: Option<&'a crate::model::ToolCallId>,
+    /// The key of `diff.review`.
+    pub review_key: Option<crate::Key>,
 }
 
 /// Hint shown in the transcript while the visible session has no items.

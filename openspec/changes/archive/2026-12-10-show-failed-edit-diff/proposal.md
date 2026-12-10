@@ -13,7 +13,7 @@ The user decided that a failed edit shows its diff in compact detail, cut at a l
 - The gallery shows the cut diff of a failed edit in one compact scene.
 - Full detail, quiet detail, an opened tool row and the band of a permission request do not change.
 
-Decision record [0019](../../../docs/decisions/0019-diff-of-a-failed-edit-in-compact-detail.md) records the reasons.
+Decision record [0019](../../../../docs/decisions/0019-diff-of-a-failed-edit-in-compact-detail.md) records the reasons.
 
 ## Capabilities
 

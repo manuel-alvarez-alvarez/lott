@@ -94,7 +94,7 @@ const DIALOGS: [(&str, &str); 19] = [
 ];
 
 /// The ids of the table of the group `transcript`, as the spec writes them.
-const TRANSCRIPT_IDS: [&str; 40] = [
+const TRANSCRIPT_IDS: [&str; 41] = [
     "transcript-user-message",
     "transcript-agent-markdown",
     "transcript-agent-streaming",
@@ -107,6 +107,7 @@ const TRANSCRIPT_IDS: [&str; 40] = [
     "transcript-tool-rows",
     "transcript-tool-running",
     "transcript-tool-failed",
+    "transcript-tool-failed-edit",
     "transcript-tool-statuses",
     "transcript-tool-waits",
     "transcript-tool-kinds",
@@ -866,10 +867,30 @@ fn scenes_that_the_change_removed() {
         !ids.iter().any(|id| id == "transcript-exploring"),
         "{ids:?}"
     );
+}
+
+// Scenario: gallery > Scenes of the group transcript > Review row only under a failed edit
+#[test]
+fn only_the_failed_edit_scene_shows_the_review_row() {
+    let ids: Vec<String> = gallery::scenes()
+        .into_iter()
+        .map(|scene| scene.id)
+        .collect();
     for id in ids.iter().filter(|id| id.starts_with("transcript-")) {
         let frame = frame_of(id);
-        assert!(!frame.contains("F4 review"), "{id}:\n{frame}");
+        assert_eq!(
+            frame.contains("F4 review"),
+            id == "transcript-tool-failed-edit",
+            "{id}:\n{frame}"
+        );
     }
+    let frame = frame_of("transcript-tool-failed-edit");
+    assert!(frame.contains("✎  Edit src/parser.rs"), "{frame}");
+    assert!(frame.contains("lines · F4 review"), "{frame}");
+    assert!(
+        frame.contains("The old text is not in src/parser.rs"),
+        "{frame}"
+    );
 }
 
 /// The table of the quiet look, as the spec writes it: the id of each scene

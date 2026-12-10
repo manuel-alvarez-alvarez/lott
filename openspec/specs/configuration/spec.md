@@ -63,6 +63,7 @@ The capability in the last column owns the effect of the setting.
 | `transcript.thoughts` | `folded`, `shown`, `hidden` | `folded` | How thoughts show | `transcript` |
 | `transcript.tool_output_lines` | integer, 0 to 100 | 5 | The output lines of a tool call of the agent that runs, in compact detail. 0 shows no output while a tool call runs. It does not apply to `!` commands. | `tool-calls` |
 | `transcript.failed_output_lines` | integer, 1 to 100 | 20 | The output lines of a failed tool call in compact detail | `tool-calls` |
+| `transcript.diff_lines` | integer, 1 to 1000 | 40 | The diff lines of a failed tool call in compact detail | `tool-calls` |
 | `transcript.syntax_highlight` | boolean | true | Colour the code in code blocks and diffs | `transcript` |
 | `composer.vim` | boolean | false | Use the vim mode | `vim-mode` |
 | `composer.max_rows` | integer, 3 to 40 | 10 | The largest number of text rows of the composer | `composer` |
@@ -111,8 +112,18 @@ The capability in the last column owns the effect of the setting.
 
 #### Scenario: Removed diff setting
 - **WHEN** the configuration file sets `transcript.diff_lines = 40`
-- **THEN** a warning note shows `unknown setting transcript.diff_lines`
+- **THEN** no warning note shows, because the setting is valid again
 - **AND** each other setting applies
+
+#### Scenario: Diff lines from the file
+- **WHEN** the configuration file sets `transcript.diff_lines = 12`
+- **THEN** `lott` takes the value with no note
+- **AND** the value of `transcript.diff_lines` is 12
+
+#### Scenario: Diff lines out of the range
+- **WHEN** the configuration file sets `transcript.diff_lines = 0`
+- **THEN** a warning note names `transcript.diff_lines`
+- **AND** the value of `transcript.diff_lines` is 40
 
 ### Requirement: Order of the sources
 For each setting, `lott` SHALL use the first value of this list: a command line option, an environment variable, the configuration file, the default.

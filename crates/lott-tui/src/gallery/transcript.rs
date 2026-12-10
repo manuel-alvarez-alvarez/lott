@@ -42,6 +42,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("transcript-tool-rows", "cargo test", tool_rows),
         Scene::new("transcript-tool-running", "cargo test", tool_running),
         Scene::new("transcript-tool-failed", "exit 101", tool_failed),
+        Scene::new("transcript-tool-failed-edit", "F4 review", tool_failed_edit),
         Scene::new("transcript-tool-statuses", "Stopped", tool_statuses),
         Scene::new("transcript-tool-waits", "waits for you", tool_waits),
         Scene::new("transcript-tool-kinds", "Move", tool_kinds),
@@ -717,6 +718,45 @@ fn tool_failed(setup: &Setup) -> State {
     let mut lines = numbered("test case_", 24);
     lines.push("error: test failed, to rerun pass `--lib`".into());
     terminal(setup, &mut state, "term1", &lines, Some(101));
+    state
+}
+
+/// A failed edit in compact detail: its diff, cut by a small
+/// `transcript.diff_lines` so that the frame shows the review row, and then
+/// its error text.
+fn tool_failed_edit(setup: &Setup) -> State {
+    let mut state = session_with(setup, |settings| settings.transcript.diff_lines = 6);
+    let old: String = (1..=14)
+        .map(|n| format!("    let value_{n} = read_value({n});\n"))
+        .collect();
+    let new: String = (1..=14)
+        .map(|n| {
+            if n % 3 == 0 {
+                format!("    let value_{n} = read_checked_value({n})?;\n")
+            } else {
+                format!("    let value_{n} = read_value({n});\n")
+            }
+        })
+        .collect();
+    call(
+        setup,
+        &mut state,
+        "e1",
+        "Edit src/parser.rs",
+        ToolKind::Edit,
+        ToolStatus::Failed,
+        |call| {
+            call.locations = location("src/parser.rs");
+            call.content = Field::Value(vec![
+                ToolContent::Diff(Diff {
+                    path: format!("{DIRECTORY}/src/parser.rs").into(),
+                    old_text: Some(old),
+                    new_text: new,
+                }),
+                ToolContent::Content(text("The old text is not in src/parser.rs")),
+            ]);
+        },
+    );
     state
 }
 

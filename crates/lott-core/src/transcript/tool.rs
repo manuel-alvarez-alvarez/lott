@@ -794,7 +794,8 @@ fn full_row(
 /// The rows of the body of a tool call, from column 6.
 ///
 /// Full detail shows each part. Compact detail shows the last output lines of
-/// a tool call that is open or failed, and the `session` line at each status.
+/// a tool call that is open or failed, the cut diffs of a failed one, and the
+/// `session` line at each status.
 fn render_body(
     call: &ToolCall,
     ctx: ItemContext<'_>,
@@ -824,8 +825,10 @@ fn render_body(
         _ => Some(0),
     };
     let shows_output = limit != Some(0);
-    // The band shows the diff of its tool call, and the transcript shows it once.
-    let show_diff = full && ctx.band_diff != Some(&call.id);
+    // Compact detail shows a diff only for a failed tool call. The band shows
+    // the diff of its tool call, and the transcript shows it once.
+    let failed = call.status == ToolStatus::Failed;
+    let show_diff = (full || failed) && ctx.band_diff != Some(&call.id);
     let mut out = Vec::new();
     for item in &call.content {
         match item {
@@ -834,10 +837,10 @@ fn render_body(
                 if path_row_hidden(call, diff, ctx.session_cwd) {
                     rows.header.clear();
                 }
-                out.extend(diff_rows(rows));
+                out.extend(diff_rows(rows, full, inner));
             }
             ToolContent::Patch(patch) if show_diff => {
-                out.extend(diff_rows(diff::render_patch(patch, style)))
+                out.extend(diff_rows(diff::render_patch(patch, style), full, inner))
             }
             ToolContent::Diff(_) | ToolContent::Patch(_) => {}
             ToolContent::Terminal(id) if shows_output => out.extend(terminal_rows(
@@ -903,10 +906,26 @@ fn indent_spans(indent: usize) -> Vec<TranscriptSpan> {
     )]
 }
 
-/// The rows of a diff: the header and each line of the body.
-fn diff_rows(rows: DiffRows) -> Vec<TranscriptRow> {
+/// Rows of a diff: the header, and the body with the limit of compact detail.
+/// The row under a cut diff names the key of the review.
+fn diff_rows(rows: DiffRows, full: bool, options: RenderOptions) -> Vec<TranscriptRow> {
     let mut out = rows.header;
-    out.extend(rows.body.into_iter().flatten());
+    let total = rows.body.len();
+    let limit = if full { total } else { options.diff_lines };
+    for lines in rows.body.into_iter().take(limit) {
+        out.extend(lines);
+    }
+    if total > limit {
+        let mut more = more_row(total - limit, options);
+        if let Some(key) = options.review_key {
+            let dot = if options.ascii { " - " } else { " · " };
+            more.spans.push(TranscriptSpan::new(
+                format!("{dot}{} review", key.hint_label()),
+                SpanStyle::dim().as_chrome(),
+            ));
+        }
+        out.push(more);
+    }
     out
 }
 
@@ -1219,10 +1238,10 @@ pub(crate) fn request_rows(
     for item in call.iter().flat_map(|call| call.content.iter()) {
         match item {
             ToolContent::Diff(diff) => {
-                diffs.extend(diff_rows(diff::render_diff(diff, style)));
+                diffs.extend(diff_rows(diff::render_diff(diff, style), true, options));
             }
             ToolContent::Patch(patch) => {
-                diffs.extend(diff_rows(diff::render_patch(patch, style)));
+                diffs.extend(diff_rows(diff::render_patch(patch, style), true, options));
             }
             ToolContent::Terminal(id) => {
                 terminal_ids.push(id);

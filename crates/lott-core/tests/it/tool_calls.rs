@@ -680,7 +680,10 @@ fn the_compact_body_follows_the_status_table() {
         (ToolStatus::Pending, &["… +1 lines", "e2", "e3"][..]),
         (ToolStatus::InProgress, &["… +1 lines", "e2", "e3"]),
         (ToolStatus::Paused, &["… +1 lines", "e2", "e3"]),
-        (ToolStatus::Failed, &["e1", "e2", "e3"]),
+        (
+            ToolStatus::Failed,
+            &["e1", "e2", "e3", "a.txt (new file)", "1 + new"],
+        ),
         (ToolStatus::Completed, &[]),
         (ToolStatus::Cancelled, &[]),
         (ToolStatus::Stopped, &[]),
@@ -704,6 +707,145 @@ fn the_compact_body_follows_the_status_table() {
         );
         assert_eq!(trimmed(&state)[1..], *body, "{status:?}");
     }
+}
+
+/// An `edit` call with the status `status` and a diff of a new file with
+/// the lines `n1` to `n<lines>`.
+fn edit_with_diff(state: &mut State, status: ToolStatus, lines: usize) {
+    send(
+        state,
+        ToolCallUpdate {
+            content: Field::Value(vec![diff("/work/a.txt", None, &numbered("n", lines))]),
+            ..with_kind("t1", "Write", ToolKind::Edit, status)
+        },
+    );
+}
+
+// Scenario: tool-calls > Diff of a failed tool call > Failed edit
+#[test]
+fn a_failed_edit_shows_its_diff_in_compact_detail() {
+    let mut state = compact();
+    edit_with_diff(&mut state, ToolStatus::Failed, 5);
+    assert_eq!(
+        trimmed(&state)[1..],
+        [
+            "a.txt (new file)",
+            "1 + n1",
+            "2 + n2",
+            "3 + n3",
+            "4 + n4",
+            "5 + n5"
+        ]
+    );
+}
+
+// Scenario: tool-calls > Diff of a failed tool call > Diff longer than the limit
+#[test]
+fn a_long_diff_of_a_failed_edit_ends_with_the_review_row() {
+    let mut state = state_with(Detail::Compact, |s| s.transcript.diff_lines = 40);
+    edit_with_diff(&mut state, ToolStatus::Failed, 100);
+    let rows = trimmed(&state);
+    assert_eq!(rows[1], "a.txt (new file)");
+    assert_eq!(rows[2], "1 + n1");
+    assert_eq!(rows[41], "40 + n40");
+    assert_eq!(rows[42], "… +60 lines · F4 review");
+    assert_eq!(rows.len(), 43);
+}
+
+// Scenario: tool-calls > Diff of a failed tool call > Smaller limit
+#[test]
+fn the_diff_of_a_failed_edit_follows_the_setting() {
+    let mut state = state_with(Detail::Compact, |s| s.transcript.diff_lines = 3);
+    edit_with_diff(&mut state, ToolStatus::Failed, 5);
+    assert_eq!(
+        trimmed(&state)[1..],
+        [
+            "a.txt (new file)",
+            "1 + n1",
+            "2 + n2",
+            "3 + n3",
+            "… +2 lines · F4 review"
+        ]
+    );
+}
+
+// Requirement: tool-calls > Diff of a failed tool call: the key of `diff.review` from the key map.
+#[test]
+fn the_review_row_names_the_key_of_the_key_map() {
+    let mut state = state_with(Detail::Compact, |s| {
+        s.transcript.diff_lines = 1;
+        s.keys
+            .entry("global".into())
+            .or_default()
+            .insert("diff.review".into(), vec!["f4".into(), "ctrl+r".into()]);
+    });
+    edit_with_diff(&mut state, ToolStatus::Failed, 3);
+    assert_eq!(
+        trimmed(&state).last().map(String::as_str),
+        Some("… +2 lines · Ctrl+R review"),
+    );
+}
+
+// Scenario: tool-calls > Diff of a failed tool call > Error text and diff
+#[test]
+fn a_failed_edit_shows_its_diff_and_then_its_error_text() {
+    let mut state = compact();
+    send(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![
+                diff("/work/a.txt", None, &numbered("n", 5)),
+                text("old text not found"),
+            ]),
+            ..with_kind("t1", "Write", ToolKind::Edit, ToolStatus::Failed)
+        },
+    );
+    let rows = trimmed(&state);
+    assert_eq!(rows[1], "a.txt (new file)");
+    assert_eq!(rows[6], "5 + n5");
+    assert_eq!(rows.last().map(String::as_str), Some("old text not found"));
+}
+
+// Scenario: tool-calls > Diff of a failed tool call > Statuses with no diff
+#[test]
+fn an_edit_that_did_not_fail_shows_no_diff_in_compact_detail() {
+    for status in [
+        ToolStatus::Pending,
+        ToolStatus::InProgress,
+        ToolStatus::Paused,
+        ToolStatus::Completed,
+        ToolStatus::Cancelled,
+        ToolStatus::Stopped,
+    ] {
+        let mut state = compact();
+        edit_with_diff(&mut state, status, 5);
+        assert_eq!(
+            trimmed(&state).len(),
+            1,
+            "{status:?}: {:?}",
+            trimmed(&state)
+        );
+    }
+}
+
+// Scenario: tool-calls > Body in compact detail > Failed edit location
+#[test]
+fn a_failed_edit_shows_its_diff_and_no_location() {
+    let mut state = compact();
+    send(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![diff("/work/a.txt", None, &numbered("n", 5))]),
+            locations: Field::Value(vec![lott_core::model::Location {
+                path: "/work/a.rs".into(),
+                line: None,
+            }]),
+            ..with_kind("t1", "Write", ToolKind::Edit, ToolStatus::Failed)
+        },
+    );
+    let rows = trimmed(&state);
+    assert_eq!(rows[6], "5 + n5");
+    assert!(!rows.iter().any(|row| row.contains("a.rs")), "{rows:?}");
 }
 
 /// A completed `execute` call with the output lines `l1` to `l30` in a
