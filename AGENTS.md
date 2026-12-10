@@ -25,6 +25,11 @@ The specs are in `openspec/`.
 Write the spec change in `openspec/` before you write code.
 Follow [docs/spec-workflow.md](docs/spec-workflow.md).
 
+### Decide open points
+
+Decide each open point yourself, record the decision, and continue.
+Ask the user only as [Open points](docs/spec-workflow.md#open-points) tells.
+
 ### Test loop
 
 1. Run `mise install` to get the tools that `mise.toml` names.

@@ -23,9 +23,24 @@ The commands below use the short name `openspec` for `npx -y @fission-ai/openspe
 ## Workflow
 
 1. A spec task writes one change in `openspec/changes/<change-id>/`, with a proposal and delta specs.
-2. The user accepts the change before it lands.
-3. Each code task implements one part of the change. Its tests cite the scenarios.
-4. The last code task archives the change. The deltas then merge into `openspec/specs/`.
+2. The spec task settles each open point itself. See [Open points](#open-points).
+3. The review accepts or rejects the change. No user acceptance is necessary.
+4. Each code task implements one part of the change. Its tests cite the scenarios.
+5. The last code task archives the change. The deltas then merge into `openspec/specs/`.
+
+## Open points
+
+An agent that finds an open point decides it and continues. It does not stop to ask.
+
+1. Choose the option that agrees best with the goal, the current specs and the [decision records](index.md#decision-records).
+   If two options agree equally, choose the smaller change.
+2. Record each decision in `design.md`, under `## Decisions`, with the options and the reason for the choice.
+   A reviewer or the user can then change it in a later task.
+3. Ask the user only when no option can be chosen from these sources and a wrong choice is expensive to reverse.
+   Examples: a decision record must be replaced, or the change removes behavior that the user named.
+   Send all such points in one message, each with options and a recommendation, and continue with the recommendations meanwhile.
+
+Do not ask the user to accept a spec, a plan or a summary.
 
 ## Stages
 
@@ -33,7 +48,7 @@ Each task goes through three stages: develop, review and merge.
 
 | Task | Develop | Review | Merge |
 | --- | --- | --- | --- |
-| Spec task | Write the change. Validate it. | Check the proposal, the requirements and the scenarios. | Land the change only after the user accepts it. |
+| Spec task | Write the change. Record each decision. Validate it. | Check the proposal, the requirements, the scenarios and each decision against the goal. | Land the change. |
 | Code task | Implement one part of the change. Cite the scenarios in the tests. | Check that each cited scenario exists and that its test proves it. | Land the code and its tests. |
 | Last code task | Also archive the change. | Also check the merged specs in `openspec/specs/`. | Land the archive with the code. |
 
