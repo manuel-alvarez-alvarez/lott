@@ -277,8 +277,8 @@ fn full_detail_shows_a_folded_thought_without_changing_thoughts_mode() {
 
 // Scenario: transcript > Detail toggle > Toggle to full detail
 #[test]
-fn ctrl_o_toggles_detail_between_compact_and_full() {
-    let mut state = folded_thoughts();
+fn ctrl_o_changes_compact_detail_to_full() {
+    let mut state = folded_thoughts_in(Detail::Compact);
     state.update(opened("s1"));
     state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
     assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
@@ -287,16 +287,11 @@ fn ctrl_o_toggles_detail_between_compact_and_full() {
     assert_eq!(state.visible().unwrap().detail(), Detail::Full);
     assert_eq!(state.footer_message(), Some("Full detail"));
     assert_eq!(lines(&state, 80, 20), ["one", "", "two"]);
-
-    state.update(key("ctrl+o"));
-    assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
-    assert_eq!(state.footer_message(), Some("Compact detail"));
-    assert_eq!(lines(&state, 80, 20), ["Thought · one"]);
 }
 
 // Scenario: transcript > Detail toggle > Other session keeps its detail
 #[test]
-fn toggling_detail_in_session_a_leaves_session_b_compact() {
+fn toggling_detail_in_session_a_leaves_session_b_quiet() {
     let mut state = folded_thoughts();
     state.update(Event::Agent(AgentEvent::Connected {
         name: "Fake".into(),
@@ -316,11 +311,11 @@ fn toggling_detail_in_session_a_leaves_session_b_compact() {
     state.update(Event::Run(
         action::action("transcript.detail_toggle").unwrap(),
     ));
-    assert_eq!(state.visible().unwrap().detail(), Detail::Full);
+    assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
 
     state.update(session_event(SessionEvent::Closed { id: "a".into() }));
     assert_eq!(state.visible().unwrap().id.0, "b");
-    assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
+    assert_eq!(state.visible().unwrap().detail(), Detail::Quiet);
     assert_eq!(lines(&state, 80, 20), ["Thought · first"]);
 }
 
@@ -455,7 +450,7 @@ fn new_text_after_scroll_up_keeps_rows_above_the_last_unchanged() {
 // Scenario: transcript > New items row > Back to the end
 #[test]
 fn new_items_while_scrolled_up_show_count_until_ctrl_end() {
-    let mut state = State::default();
+    let mut state = compact_state();
     state.update(Event::Resize {
         columns: 80,
         rows: 24,
@@ -797,7 +792,7 @@ fn compaction_table_shows_expected_text_and_spinner_for_each_status() {
 // Scenario: transcript > Compaction items > Summary in chunks and then replaced
 #[test]
 fn compaction_summary_chunks_are_replaced_by_update_summary_and_fold_with_detail() {
-    let mut state = State::default();
+    let mut state = compact_state();
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -871,16 +866,31 @@ fn completed_compaction_keeps_all_ten_earlier_items_and_appends_after_them() {
 
 /// A state with folded thoughts, the setting that these tests check.
 fn folded_thoughts() -> State {
+    folded_thoughts_in(Detail::default())
+}
+
+/// A state with folded thoughts and `detail`.
+fn folded_thoughts_in(detail: Detail) -> State {
     let mut settings = Settings::default();
     settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
+    settings.transcript.detail = detail;
+    State::new(settings, Vec::new())
+}
+
+/// A state with compact detail, for a scenario that names no detail.
+fn compact_state() -> State {
+    let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
     State::new(settings, Vec::new())
 }
 
 // ---- The identity of the transcript: the gutter, the text column, the time. ----
 
-/// A state with one open session, built from the default settings.
+/// A state with one open session, built from the default settings with
+/// compact detail.
 fn state_with(edit: impl FnOnce(&mut Settings)) -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
     settings.ui.animations = false;
     edit(&mut settings);
     let mut state = State::new(settings, Vec::new());
@@ -1585,4 +1595,335 @@ fn the_note_of_ignored_messages_follows_its_item_when_an_echoed_message_merges()
         })
         .collect();
     assert_eq!(notes, ["lott ignored 2 messages · F12 log"]);
+}
+
+// ---- Quiet detail: the run rows in the transcript and in the viewer. ----
+
+/// A state with one open session in quiet detail and folded thoughts.
+fn quiet_state() -> State {
+    state_with(|settings| {
+        settings.transcript.detail = Detail::Quiet;
+        settings.transcript.thoughts = Thoughts::Folded;
+    })
+}
+
+/// A completed tool call of kind `other` with the text content `text`.
+fn work(id: &str, text: &str) -> SessionUpdate {
+    SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from(id),
+        title: Field::Value(format!("Work {id}")),
+        kind: Field::Value(lott_core::model::ToolKind::Other),
+        status: Field::Value(ToolStatus::Completed),
+        content: Field::Value(vec![lott_core::model::ToolContent::Content(
+            ContentBlock::Text(text.into()),
+        )]),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+/// The icons of the run rows of the transcript, in order.
+fn run_icons(state: &State) -> Vec<String> {
+    rows(state, 80, 40)
+        .into_iter()
+        .filter(|row| row.explored)
+        .filter_map(|row| row.gutter.map(|gutter| gutter.text))
+        .collect()
+}
+
+fn viewer_fact(state: &State) -> String {
+    state.viewer_frame(80, 30).expect("the viewer").fact
+}
+
+// Scenario: transcript > Detail of a session view > Default detail of a new view
+#[test]
+fn a_new_session_view_has_quiet_detail_with_an_empty_configuration() {
+    let mut state = State::new(Settings::default(), Vec::new());
+    state.update(opened("s1"));
+    assert_eq!(state.visible().unwrap().detail(), Detail::Quiet);
+}
+
+// Scenario: transcript > Detail of a session view > Quiet detail folds a thought
+#[test]
+fn quiet_detail_folds_a_thought() {
+    let mut state = quiet_state();
+    state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
+    assert_eq!(lines(&state, 80, 20), ["Thought · one"]);
+}
+
+// Scenario: transcript > Detail toggle > Cycle of the three levels
+#[test]
+fn ctrl_o_cycles_quiet_compact_and_full() {
+    let mut state = quiet_state();
+    for (detail, message) in [
+        (Detail::Compact, "Compact detail"),
+        (Detail::Full, "Full detail"),
+        (Detail::Quiet, "Quiet detail"),
+    ] {
+        state.update(key("ctrl+o"));
+        assert_eq!(state.visible().unwrap().detail(), detail);
+        assert_eq!(state.footer_message(), Some(message));
+    }
+}
+
+// Scenario: transcript > Items that the user opened or folded > Opened run row stays open
+#[test]
+fn a_run_row_that_the_user_opened_stays_open_after_the_viewer_closes() {
+    let mut state = quiet_state();
+    state.update(update("s1", edit("a")));
+    state.update(update("s1", agent_chunk(None, "between")));
+    state.update(update("s1", edit("b")));
+    state.update(key("f3"));
+    state.update(key("up"));
+    state.update(key("up"));
+    state.update(key("enter"));
+    state.update(key("esc"));
+    assert_eq!(run_icons(&state), ["▾", "▸"]);
+    assert!(lines(&state, 80, 20).contains(&"✎ Edit a".to_owned()));
+    assert!(!lines(&state, 80, 20).contains(&"✎ Edit b".to_owned()));
+}
+
+// Scenario: transcript > Items that the user opened or folded > Detail toggle folds a run row
+#[test]
+fn the_detail_toggle_folds_a_run_row_and_its_child_row() {
+    let mut state = quiet_state();
+    state.update(update("s1", work("a", "body text")));
+    state.update(key("f3"));
+    state.update(key("enter"));
+    state.update(key("down"));
+    state.update(key("enter"));
+    state.update(key("esc"));
+    assert!(lines(&state, 80, 20).contains(&"  body text".to_owned()));
+    for _ in 0..3 {
+        state.update(key("ctrl+o"));
+    }
+    assert_eq!(state.visible().unwrap().detail(), Detail::Quiet);
+    assert_eq!(run_icons(&state), ["▸"]);
+    state.update(key("f3"));
+    state.update(key("enter"));
+    let shown = lines(&state, 80, 20);
+    assert_eq!(shown, ["Used 1 tool", "• Work a"]);
+}
+
+// Scenario: transcript > Space between items > Run row between messages
+#[test]
+fn a_run_row_has_one_empty_row_above_and_one_below() {
+    let mut state = quiet_state();
+    state.update(update("s1", agent_chunk(None, "first")));
+    state.update(update("s1", edit("a")));
+    state.update(update("s1", edit("b")));
+    state.update(update("s1", agent_chunk(None, "last")));
+    assert_eq!(
+        lines(&state, 80, 20),
+        ["first", "", "Edited 2 files", "", "last"]
+    );
+}
+
+// Scenario: transcript > Space between items > Child rows touch
+#[test]
+fn the_child_rows_of_an_opened_run_row_touch_it() {
+    let mut state = quiet_state();
+    for id in ["a", "b", "c"] {
+        state.update(update("s1", read(id)));
+    }
+    state.update(key("f3"));
+    state.update(key("enter"));
+    assert_eq!(
+        lines(&state, 80, 20),
+        ["Explored 3 files", "≡ Read a", "≡ Read b", "≡ Read c"]
+    );
+}
+
+// Scenario: transcript > Jumps in the viewer > Next run row
+#[test]
+fn the_next_tool_key_moves_from_a_user_message_to_a_run_row() {
+    let mut state = quiet_state();
+    state.update(update("s1", user_chunk(None, "question")));
+    state.update(update("s1", edit("a")));
+    state.update(update("s1", edit("b")));
+    state.update(key("f3"));
+    state.update(key("g"));
+    assert_eq!(viewer_fact(&state), "item 1 of 2");
+    state.update(key("]"));
+    assert_eq!(viewer_fact(&state), "item 2 of 2");
+}
+
+// Scenario: transcript > Jumps in the viewer > Next child row of a run
+#[test]
+fn the_next_tool_key_moves_from_an_opened_run_row_to_its_first_child_row() {
+    let mut state = quiet_state();
+    state.update(update("s1", read("a")));
+    state.update(update("s1", read("b")));
+    state.update(key("f3"));
+    state.update(key("enter"));
+    assert_eq!(viewer_fact(&state), "item 1 of 3");
+    state.update(key("]"));
+    assert_eq!(viewer_fact(&state), "item 2 of 3");
+    assert_eq!(state.viewer_cursor(), Some(0));
+}
+
+// Scenario: transcript > Open and fold in the viewer > Open all in quiet detail
+#[test]
+fn open_all_opens_each_run_row_and_each_child_row_and_folds_them_again() {
+    let mut state = quiet_state();
+    state.update(update("s1", work("a", "detail a")));
+    state.update(update("s1", agent_chunk(None, "between")));
+    state.update(update("s1", work("b", "detail b")));
+    state.update(key("f3"));
+    state.update(key("a"));
+    assert_eq!(run_icons(&state), ["▾", "▾"]);
+    let open = lines(&state, 80, 40);
+    assert!(open.contains(&"  detail a".to_owned()), "{open:?}");
+    assert!(open.contains(&"  detail b".to_owned()), "{open:?}");
+    state.update(key("a"));
+    assert_eq!(run_icons(&state), ["▸", "▸"]);
+    assert_eq!(
+        lines(&state, 80, 40),
+        ["Used 1 tool", "", "between", "", "Used 1 tool"]
+    );
+}
+
+// Scenario: transcript > Gutter of each item > Gutter table
+#[test]
+fn a_folded_run_row_has_the_folded_item_icon_and_an_opened_one_the_open_item_icon() {
+    let mut state = quiet_state();
+    state.update(update("s1", edit("a")));
+    let first = rows(&state, 80, 10).remove(0);
+    assert_eq!(gutter(&first), Some(("▸".into(), SpanRole::Gutter)));
+    state.update(key("f3"));
+    state.update(key("enter"));
+    let first = rows(&state, 80, 10).remove(0);
+    assert_eq!(gutter(&first), Some(("▾".into(), SpanRole::Accent)));
+}
+
+// Scenario: transcript > Gutter of each item > Gutter of a child row
+#[test]
+fn a_child_row_has_an_empty_gutter_and_the_edit_icon_with_the_role_gutter() {
+    let mut state = quiet_state();
+    state.update(update("s1", edit("a")));
+    state.update(key("f3"));
+    state.update(key("enter"));
+    let child = rows(&state, 80, 10).remove(1);
+    assert_eq!(gutter(&child), None);
+    assert_eq!(child.spans[0].text, "✎");
+    assert_eq!(child.spans[0].style.role, SpanRole::Gutter);
+}
+
+// Scenario: terminal-integration > Mouse click > Click on a run row
+#[test]
+fn a_click_on_a_run_row_opens_it_and_a_second_click_folds_it() {
+    let mut state = quiet_state();
+    state.update(update("s1", edit("a")));
+    let click = |state: &mut State| {
+        let at = rows(state, 80, 20)
+            .iter()
+            .position(|row| row.explored)
+            .expect("the run row");
+        state.update(Event::Click(lott_core::mouse::Click::TranscriptRow {
+            row: u16::try_from(at).unwrap(),
+            width: 80,
+            height: 20,
+        }));
+    };
+    click(&mut state);
+    assert_eq!(run_icons(&state), ["▾"]);
+    click(&mut state);
+    assert_eq!(run_icons(&state), ["▸"]);
+}
+
+// Requirement transcript > New items row: an item is new when it shows a row.
+// A tool call that joins a folded run row shows none.
+#[test]
+fn a_tool_call_that_joins_a_folded_run_row_is_not_a_new_item() {
+    let mut state = state_with(|settings| settings.transcript.detail = Detail::Quiet);
+    state.update(Event::Resize {
+        columns: 80,
+        rows: 24,
+    });
+    for i in 1..=40 {
+        state.update(update(
+            "s1",
+            SessionUpdate::Note(Note {
+                kind: NoteKind::Information,
+                text: format!("row {i}"),
+            }),
+        ));
+    }
+    state.update(update("s1", edit("a")));
+    state.update(key("pageup"));
+    state.update(update("s1", edit("b")));
+    state.update(update("s1", edit("c")));
+    let shown = lines(&state, 80, 20);
+    assert!(shown.iter().all(|row| !row.contains("new")), "{shown:?}");
+    state.update(update("s1", agent_chunk(None, "done")));
+    state.update(update("s1", edit("d")));
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "↓ 2 new");
+}
+
+// Scenario: transcript > Open and fold in the viewer > Open all in quiet detail
+#[test]
+fn open_all_in_quiet_detail_also_opens_a_thought_and_a_compaction_summary() {
+    let mut state = quiet_state();
+    state.update(update("s1", thought_chunk(None, "one\n\ntwo")));
+    state.update(update("s1", work("a", "detail a")));
+    state.update(update(
+        "s1",
+        SessionUpdate::Compaction(CompactionUpdate {
+            id: "c1".into(),
+            status: Field::Value(CompactionStatus::Completed),
+            summary: Field::Value(vec![ContentBlock::Text("final".into())]),
+            error: Field::Keep,
+        }),
+    ));
+    let folded = lines(&state, 80, 40);
+    state.update(key("f3"));
+    state.update(key("a"));
+    let open = lines(&state, 80, 40);
+    for text in ["two", "  detail a", "final"] {
+        assert!(open.contains(&text.to_owned()), "{text}: {open:?}");
+    }
+    state.update(key("a"));
+    assert_eq!(lines(&state, 80, 40), folded);
+}
+
+// Scenario: transcript > Open and fold in the viewer > Open all in quiet detail
+#[test]
+fn open_all_in_quiet_detail_opens_the_text_resource_of_a_user_message() {
+    for uri in ["memo://notes", "file:///work/notes.txt"] {
+        let mut state = quiet_state();
+        state.update(update(
+            "s1",
+            SessionUpdate::MessageChunk {
+                kind: MessageKind::User,
+                id: None,
+                block: ContentBlock::Resource {
+                    uri: uri.into(),
+                    mime_type: Some("text/plain".into()),
+                    body: lott_core::model::ResourceBody::Text("resource body".into()),
+                },
+            },
+        ));
+        state.update(update("s1", work("a", "detail a")));
+        let folded = lines(&state, 80, 40);
+        assert!(
+            !folded.iter().any(|row| row.contains("resource body")),
+            "{uri}: {folded:?}"
+        );
+        assert_eq!(run_icons(&state), ["▸"], "{uri}");
+        state.update(key("f3"));
+        state.update(key("a"));
+        // Each run row opens, each child row shows its detail, and the
+        // resource shows its text.
+        let open = lines(&state, 80, 40);
+        assert_eq!(run_icons(&state), ["▾"], "{uri}");
+        for text in ["• Work a", "  detail a"] {
+            assert!(open.contains(&text.to_owned()), "{uri}: {text}: {open:?}");
+        }
+        assert!(
+            open.iter().any(|row| row.contains("resource body")),
+            "{uri}: {open:?}"
+        );
+        state.update(key("a"));
+        assert_eq!(run_icons(&state), ["▸"], "{uri}");
+        assert_eq!(lines(&state, 80, 40), folded, "{uri}");
+    }
 }

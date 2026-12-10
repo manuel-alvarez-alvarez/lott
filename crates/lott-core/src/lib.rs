@@ -6116,8 +6116,9 @@ impl State {
             return;
         };
         let (next, msg) = match session.transcript.detail {
+            settings::Detail::Quiet => (settings::Detail::Compact, "Compact detail"),
             settings::Detail::Compact => (settings::Detail::Full, "Full detail"),
-            settings::Detail::Full => (settings::Detail::Compact, "Compact detail"),
+            settings::Detail::Full => (settings::Detail::Quiet, "Quiet detail"),
         };
         session.transcript.detail = next;
         session.transcript.item_detail.clear();

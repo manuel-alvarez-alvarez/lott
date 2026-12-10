@@ -32,6 +32,7 @@ fn update(update: SessionUpdate) -> Event {
 
 fn state_with(columns: u16, rows: u16, edit: impl FnOnce(&mut Settings)) -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
     settings.ui.animations = false;
     edit(&mut settings);
     let mut state = State::new(settings, Vec::new());
@@ -355,9 +356,23 @@ fn an_item_opened_in_the_viewer_stays_open_in_the_transcript() {
 #[test]
 fn the_detail_toggle_clears_the_opened_state() {
     let mut state = one_tool_call_opened_in_the_viewer();
-    press(&mut state, "ctrl+o");
-    press(&mut state, "ctrl+o");
-    let rows = screen(&state, 40, 20).join("\n");
+    // Compact, full, quiet and compact again.
+    for _ in 0..3 {
+        press(&mut state, "ctrl+o");
+    }
+    assert_eq!(state.visible().unwrap().detail(), Detail::Compact);
+    let rows = screen(&state, 40, 20);
+    // A compact tool row: the kind icon in column 1, and its last output
+    // lines under a cut row.
+    assert!(
+        rows.iter().any(|row| row.starts_with(" •  Two")),
+        "the tool row of Two: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.trim() == "… +2 lines"),
+        "{rows:?}"
+    );
+    let rows = rows.join("\n");
     assert!(
         !rows.contains("out four") && !rows.contains("out two"),
         "each tool call is compact: {rows}"

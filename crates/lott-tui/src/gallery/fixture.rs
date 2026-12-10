@@ -72,6 +72,8 @@ impl Setup {
             Icons::Unicode | Icons::Ascii => IconSetting::Unicode,
         };
         settings.ui.ascii = self.look.icons == Icons::Ascii;
+        // Each scene has compact detail, except where it sets a different detail.
+        settings.transcript.detail = lott_core::settings::Detail::Compact;
         settings
     }
 

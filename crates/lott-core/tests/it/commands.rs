@@ -167,6 +167,11 @@ fn the_palette_and_the_slash_list_have_each_client_command() {
         .collect();
     assert_eq!(ids, expected);
     assert_eq!(ids.len(), 55);
+    let detail_toggle = action::actions()
+        .iter()
+        .find(|a| a.id == "transcript.detail_toggle")
+        .expect("the detail toggle");
+    assert_eq!(detail_toggle.description, "Change to the next detail level");
     press(&mut state, &["esc"]);
     typed(&mut state, "/");
     let names = slash_names(&state);

@@ -1,5 +1,5 @@
-//! Rendering of tool calls: the Explored row, the tool row, the facts and the
-//! body in compact and in full detail.
+//! Rendering of tool calls: the run row, the Explored row, the tool row, the
+//! facts and the body in quiet, compact and full detail.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,7 +28,10 @@ const RAW_LINES: usize = 100;
 /// `transcript.tool_output_lines` is 0: the default of the setting.
 const OPEN_OUTPUT_LINES: usize = 5;
 
-/// The place of a tool call in an Explored row.
+/// The place of a tool call in an Explored row or in a run row.
+///
+/// `run` tells that the row is a run row of quiet detail. If not, it is an
+/// Explored row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ExploreRole {
     /// The tool call is in no Explored row: it shows its own tool row.
@@ -41,6 +44,7 @@ pub(crate) enum ExploreRole {
         first: usize,
         last: usize,
         open: bool,
+        run: bool,
     },
     /// A later tool call of an Explored row, with the places of the first
     /// and the last tool call of the row.
@@ -48,12 +52,29 @@ pub(crate) enum ExploreRole {
         first: usize,
         last: usize,
         open: bool,
+        run: bool,
     },
+}
+
+impl ExploreRole {
+    /// Whether the tool call is in a run row of quiet detail.
+    pub(crate) fn in_run(self) -> bool {
+        matches!(
+            self,
+            ExploreRole::Lead { run: true, .. } | ExploreRole::Member { run: true, .. }
+        )
+    }
 }
 
 /// Whether a tool call of `kind` shows in an Explored row.
 pub(crate) fn explores(kind: &ToolKind) -> bool {
     matches!(kind, ToolKind::Read | ToolKind::Search | ToolKind::Fetch)
+}
+
+/// Whether a tool call of `kind` is in a row of a group: in a run row of
+/// quiet detail each kind is, and in an Explored row only the kinds that explore.
+pub(crate) fn groups(kind: &ToolKind, run: bool) -> bool {
+    run || explores(kind)
 }
 
 /// The status icon and its colour role. An in-progress icon is a frame of
@@ -304,14 +325,15 @@ pub(crate) fn call_name(call: &ToolCall, session: &Session, display: DisplayOpti
     }
 }
 
-/// The tool calls of the Explored row from the item `first` to the item `last`.
-fn group_calls(session: &Session, first: usize, last: usize) -> Vec<&ToolCall> {
+/// The tool calls of the Explored row or of the run row from the item
+/// `first` to the item `last`.
+fn group_calls(session: &Session, first: usize, last: usize, run: bool) -> Vec<&ToolCall> {
     let items = session.timeline.items();
     items[first.min(items.len())..=last.min(items.len().saturating_sub(1))]
         .iter()
         .filter_map(|item| match item {
             // A hidden `think` tool call between two reads is not in the row.
-            crate::model::Item::ToolCall(call) if explores(&call.kind) => Some(call),
+            crate::model::Item::ToolCall(call) if groups(&call.kind, run) => Some(call),
             _ => None,
         })
         .collect()
@@ -379,6 +401,124 @@ fn explored_words(
     )
 }
 
+/// The words of a run row as spans: the segments that count 1 or more, with
+/// `, ` between them. `N running` has the role `accent`, `N failed` the role
+/// `error`, and each other character the role `tool_text`. Words that do not
+/// fit in `room` columns end with `…`.
+fn run_words(calls: &[&ToolCall], room: usize, options: RenderOptions) -> Vec<TranscriptSpan> {
+    let count = |test: &dyn Fn(&ToolCall) -> bool| calls.iter().filter(|call| test(call)).count();
+    let kind = |kind: ToolKind| count(&|call: &ToolCall| call.kind == kind);
+    let other = count(&|call: &ToolCall| {
+        matches!(
+            call.kind,
+            ToolKind::Other | ToolKind::SwitchMode | ToolKind::Think | ToolKind::Unknown(_)
+        )
+    });
+    let explored: Vec<String> = [
+        (kind(ToolKind::Read), "file", "files"),
+        (kind(ToolKind::Search), "search", "searches"),
+        (kind(ToolKind::Fetch), "page", "pages"),
+    ]
+    .into_iter()
+    .filter(|(count, _, _)| *count > 0)
+    .map(|(count, one, many)| count_words(count, one, many))
+    .collect();
+    let mut segments: Vec<(String, SpanRole)> = [
+        (kind(ToolKind::Edit), "edited", "file", "files"),
+        (kind(ToolKind::Delete), "deleted", "file", "files"),
+        (kind(ToolKind::Move), "moved", "file", "files"),
+        (kind(ToolKind::Execute), "ran", "command", "commands"),
+        (other, "used", "tool", "tools"),
+    ]
+    .into_iter()
+    .filter(|(count, ..)| *count > 0)
+    .map(|(count, verb, one, many)| {
+        (
+            format!("{verb} {}", count_words(count, one, many)),
+            SpanRole::ToolText,
+        )
+    })
+    .collect();
+    if !explored.is_empty() {
+        segments.push((
+            format!("explored {}", explored.join(", ")),
+            SpanRole::ToolText,
+        ));
+    }
+    let running = count(&|call: &ToolCall| call.status.is_open());
+    if running > 0 {
+        segments.push((format!("{running} running"), SpanRole::Accent));
+    }
+    let failed = count(&|call: &ToolCall| call.status == ToolStatus::Failed);
+    if failed > 0 {
+        segments.push((format!("{failed} failed"), SpanRole::Error));
+    }
+    if let Some((first, _)) = segments.first_mut() {
+        let mut chars = first.chars();
+        if let Some(letter) = chars.next() {
+            *first = letter.to_uppercase().chain(chars).collect();
+        }
+    }
+    let mut parts: Vec<(String, SpanRole)> = Vec::new();
+    for (at, segment) in segments.into_iter().enumerate() {
+        if at > 0 {
+            parts.push((", ".to_owned(), SpanRole::ToolText));
+        }
+        parts.push(segment);
+    }
+    cut_spans(parts, room.max(1), options)
+}
+
+/// The spans of `parts`, cut to `room` columns with `…` at the end. The `…`
+/// has the role of the part where the cut is.
+fn cut_spans(
+    parts: Vec<(String, SpanRole)>,
+    room: usize,
+    options: RenderOptions,
+) -> Vec<TranscriptSpan> {
+    let display = options.display();
+    let whole: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+    let cut = truncate_to_width_ellipsis(&whole, room, display);
+    let mut kept = cut.chars().count();
+    let mut tail = String::new();
+    if cut != whole {
+        // The cut text is a start of the text and then the ellipsis.
+        let ellipsis = if display.ascii { "..." } else { "\u{2026}" };
+        let start = cut.strip_suffix(ellipsis).unwrap_or(&cut);
+        kept = start.chars().count();
+        tail = cut[start.len()..].to_owned();
+    }
+    let mut spans = Vec::new();
+    for (text, role) in parts {
+        if kept == 0 {
+            if !tail.is_empty() {
+                spans.push(TranscriptSpan::new(
+                    std::mem::take(&mut tail),
+                    SpanStyle::role(role),
+                ));
+            }
+            break;
+        }
+        let length = text.chars().count();
+        if length <= kept {
+            kept -= length;
+            spans.push(TranscriptSpan::new(text, SpanStyle::role(role)));
+            continue;
+        }
+        let mut part: String = text.chars().take(kept).collect();
+        part.push_str(&std::mem::take(&mut tail));
+        spans.push(TranscriptSpan::new(part, SpanStyle::role(role)));
+        break;
+    }
+    if !tail.is_empty() {
+        let role = spans
+            .last()
+            .map_or(SpanRole::ToolText, |span| span.style.role);
+        spans.push(TranscriptSpan::new(tail, SpanStyle::role(role)));
+    }
+    spans
+}
+
 /// The start of the work of a tool call.
 fn started(call: &ToolCall) -> Option<Instant> {
     call.timing.started.or(call.timing.first)
@@ -438,15 +578,17 @@ pub(crate) fn waits_for_user(session: &Session, id: &ToolCallId) -> bool {
     })
 }
 
-/// The Explored row: the words, and the status and the duration at the right
-/// edge. A row that waits for the user has the bar of attention.
+/// The Explored row or the run row: the words, and the status and the
+/// duration at the right edge. A row that waits for the user has the bar of
+/// attention.
 fn explored_row(
     ctx: ItemContext<'_>,
     first: usize,
     last: usize,
+    run: bool,
     options: RenderOptions,
 ) -> TranscriptRow {
-    let calls = group_calls(ctx.session, first, last);
+    let calls = group_calls(ctx.session, first, last, run);
     let waits = calls
         .iter()
         .any(|call| waits_for_user(ctx.session, &call.id));
@@ -460,8 +602,12 @@ fn explored_row(
         )
     };
     let room = options.width.saturating_sub(fact_room(&fact));
-    let words = explored_words(&calls, ctx.session, room, options);
-    let mut row = TranscriptRow::from_spans(vec![words], RowBg::None, 0);
+    let words = if run {
+        run_words(&calls, room, options)
+    } else {
+        vec![explored_words(&calls, ctx.session, room, options)]
+    };
+    let mut row = TranscriptRow::from_spans(words, RowBg::None, 0);
     row.fact = fact;
     row.explored = true;
     if waits {
@@ -481,21 +627,52 @@ pub(crate) fn render_tool_call(
     if options.width == 0 {
         return Vec::new();
     }
-    if call.kind == ToolKind::Think {
+    if call.kind == ToolKind::Think && !role.in_run() {
         return super::blocks::render_think_call(call, ctx);
     }
     let mut rows = Vec::new();
     let mut body = Vec::new();
     match role {
-        ExploreRole::Lead { first, last, open } | ExploreRole::Member { first, last, open } => {
+        ExploreRole::Lead {
+            first,
+            last,
+            open,
+            run: true,
+        }
+        | ExploreRole::Member {
+            first,
+            last,
+            open,
+            run: true,
+        } => {
             if matches!(role, ExploreRole::Lead { .. }) {
-                rows.push(explored_row(ctx, first, last, options));
+                rows.push(explored_row(ctx, first, last, true, options));
+            }
+            // A folded run row shows no child row and no body. A child row
+            // that the user showed has the full detail of its tool call.
+            if open {
+                if detail == Detail::Full {
+                    rows.extend(shown_child_rows(call, ctx, options));
+                    body = render_body(call, ctx, Detail::Full, false, options);
+                } else {
+                    rows.push(child_row(call, ctx, options));
+                }
+            }
+        }
+        ExploreRole::Lead {
+            first, last, open, ..
+        }
+        | ExploreRole::Member {
+            first, last, open, ..
+        } => {
+            if matches!(role, ExploreRole::Lead { .. }) {
+                rows.push(explored_row(ctx, first, last, false, options));
             }
             if open {
                 // The child rows touch. The failed content of the row follows
                 // its last child row.
                 rows.push(child_row(call, ctx, options));
-                let calls = group_calls(ctx.session, first, last);
+                let calls = group_calls(ctx.session, first, last, false);
                 if calls.last().is_some_and(|newest| newest.id == call.id) {
                     for failed in calls {
                         body.extend(render_body(failed, ctx, Detail::Compact, true, options));
@@ -540,8 +717,19 @@ fn call_fact(call: &ToolCall, ctx: ItemContext<'_>, options: RenderOptions) -> V
     )
 }
 
-/// The child row of a tool call of an opened Explored row: the kind icon, the
-/// title and the facts, and the status and the duration at the right edge.
+/// The icon of the child row of a tool call: the icon of its kind, and the
+/// thought icon for a `think` tool call. It has the role `gutter`.
+fn child_icon(call: &ToolCall, options: RenderOptions) -> TranscriptSpan {
+    let icon = match call.kind {
+        ToolKind::Think => Icon::Thought,
+        _ => Icon::of_kind(&call.kind),
+    };
+    TranscriptSpan::new(icon.glyph(options.icons), SpanStyle::role(SpanRole::Gutter))
+}
+
+/// The child row of a tool call of an opened Explored row or run row: the
+/// kind icon, the title and the facts, and the status and the duration at
+/// the right edge.
 fn child_row(call: &ToolCall, ctx: ItemContext<'_>, options: RenderOptions) -> TranscriptRow {
     let display = options.display();
     let text = SpanStyle::role(SpanRole::ToolText);
@@ -551,16 +739,9 @@ fn child_row(call: &ToolCall, ctx: ItemContext<'_>, options: RenderOptions) -> T
         options,
     );
     let facts = fact_spans(&facts(call, ctx, options), options);
-    let mut spans = vec![
-        TranscriptSpan::new(Icon::of_kind(&call.kind).glyph(options.icons), text),
-        TranscriptSpan::new(" ", text),
-    ];
+    let mut spans = vec![child_icon(call, options), TranscriptSpan::new(" ", text)];
     let taken = spans_width(&spans) + spans_width(&facts) + fact_room(&fact);
-    let title = clean_single_line_with(
-        call.label(),
-        TextPlace::for_tool_call_title(&call.kind),
-        display,
-    );
+    let title = row_title(call, display);
     let title =
         truncate_to_width_ellipsis(&title, options.width.saturating_sub(taken).max(1), display);
     spans.push(TranscriptSpan::new(title, text));
@@ -568,6 +749,49 @@ fn child_row(call: &ToolCall, ctx: ItemContext<'_>, options: RenderOptions) -> T
     let mut row = TranscriptRow::from_spans(spans, RowBg::None, 0);
     row.fact = fact;
     row
+}
+
+/// The rows of a shown child row of a run row: the kind icon, and the full
+/// title, wrapped, with the facts after its last line. The status and the
+/// duration are at the right edge of the first row.
+fn shown_child_rows(
+    call: &ToolCall,
+    ctx: ItemContext<'_>,
+    options: RenderOptions,
+) -> Vec<TranscriptRow> {
+    let display = options.display();
+    let text = SpanStyle::role(SpanRole::ToolText);
+    let fact = status_fact(
+        call.status,
+        call.duration().and_then(format_duration),
+        options,
+    );
+    let title = if call.kind == ToolKind::SwitchMode && call.mode_from.is_some() {
+        row_title(call, display)
+    } else {
+        // A line break of the title shows as a space: the title is one line
+        // that wraps.
+        clean_multiline_with(
+            call.label(),
+            TextPlace::for_tool_call_title(&call.kind),
+            display,
+        )
+        .replace('\n', " ")
+    };
+    let mut spans = vec![TranscriptSpan::new(title, text)];
+    spans.extend(fact_spans(&facts(call, ctx, options), options));
+    let first = [child_icon(call, options), TranscriptSpan::new(" ", text)];
+    let rest = indent_spans(2);
+    let width = options.width.saturating_sub(fact_room(&fact)).max(1);
+    let (mut rows, _) = wrap_words_prefixed(&spans, width, &first, &rest, RowBg::None, 0, true);
+    if let Some(row) = rows.first_mut() {
+        // The icon is not chrome: it has the role of the gutter.
+        if let Some(icon) = row.spans.first_mut() {
+            icon.style.chrome = false;
+        }
+        row.fact = fact;
+    }
+    rows
 }
 
 /// The title of a tool row in one line. A `switch_mode` tool call has the

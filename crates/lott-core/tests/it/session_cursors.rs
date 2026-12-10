@@ -31,7 +31,13 @@ fn update_of(session: &str, update: SessionUpdate) -> Event {
 
 /// A state with the live session `s1` of an agent that can fork.
 fn state_with(fork: bool) -> State {
+    state_in(fork, lott_core::settings::Detail::Compact)
+}
+
+/// A state with the live session `s1` and `detail`.
+fn state_in(fork: bool, detail: lott_core::settings::Detail) -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = detail;
     settings.ui.animations = false;
     let mut state = State::new(settings, Vec::new());
     state.update(Event::Resize {
@@ -449,6 +455,75 @@ fn an_explored_row_has_no_fork_point_and_its_child_row_has_one() {
     assert_eq!(state.footer_message(), Some("No fork point here"));
     // Open the row and move to its first child row.
     press(&mut state, &["enter", "down", "f"]);
+    assert!(state.take_commands().iter().any(|c| matches!(
+        c,
+        ModelCommand::ForkSession {
+            cursor: Some(_),
+            ..
+        }
+    )));
+}
+
+/// A state in quiet detail with the completed tool call `call_1` of kind
+/// `edit` and a forkable cursor at `position` of it.
+fn run_with_cursor(position: AnchorPosition) -> State {
+    use lott_core::model::{ToolCallId, ToolCallUpdate, ToolKind, ToolStatus};
+    let mut state = state_in(true, lott_core::settings::Detail::Quiet);
+    state.update(update_of(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("call_1"),
+            title: Field::Value("Edit a.rs".into()),
+            kind: Field::Value(ToolKind::Edit),
+            status: Field::Value(ToolStatus::Completed),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+    state.update(update_of(
+        "s1",
+        SessionUpdate::Cursor(CursorUpdate {
+            id: "c1".into(),
+            anchor: Some(CursorAnchor {
+                entity: AnchorEntity::ToolCall("call_1".into()),
+                position,
+            }),
+            forkable: Field::Value(true),
+        }),
+    ));
+    state
+}
+
+fn viewer_texts(state: &State) -> Vec<String> {
+    state
+        .viewer_frame(80, 20)
+        .expect("the viewer")
+        .rows
+        .iter()
+        .map(|row| row.row.plain_text())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+// Scenario: session-cursors > Fork fact of a run row > Folded run row with a cursor
+#[test]
+fn a_folded_run_row_shows_no_fork_fact() {
+    let mut state = run_with_cursor(AnchorPosition::After);
+    press(&mut state, &["f3"]);
+    assert_eq!(viewer_texts(&state), ["Edited 1 file"]);
+}
+
+// Scenario: session-cursors > Fork fact of a run row > Child row with a cursor
+#[test]
+fn the_child_row_of_a_tool_call_with_a_cursor_shows_its_fork_fact() {
+    let mut state = run_with_cursor(AnchorPosition::Before);
+    press(&mut state, &["f3", "enter"]);
+    assert_eq!(
+        viewer_texts(&state),
+        ["Edited 1 file", "✎ Edit a.rs", "⑂ fork before"]
+    );
+    // `view.fork_here` on the child row forks at its cursor.
+    state.take_commands();
+    press(&mut state, &["down", "f"]);
     assert!(state.take_commands().iter().any(|c| matches!(
         c,
         ModelCommand::ForkSession {

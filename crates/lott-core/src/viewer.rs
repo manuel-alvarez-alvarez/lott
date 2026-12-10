@@ -139,23 +139,23 @@ impl State {
     /// call that runs and that the agent lets `lott` stop.
     fn cursor_tool_call_stop(&self) -> Option<Option<ModelCommand>> {
         let session = self.on_screen()?;
-        let calls: Vec<&crate::model::ToolCall> = transcript::viewer_calls(session)
-            .into_iter()
-            .filter_map(|index| match &session.timeline.items()[index] {
-                Item::ToolCall(call) => Some(call),
-                _ => None,
-            })
-            .collect();
-        if calls.is_empty() {
+        // An Explored row and a run row stand for their tool calls. On a run
+        // row the open tool calls go first. On an Explored row the tool calls
+        // that are not final go first.
+        let mut ordered: Vec<&crate::model::ToolCall> =
+            transcript::viewer_calls_open_first(session)
+                .into_iter()
+                .filter_map(|index| match &session.timeline.items()[index] {
+                    Item::ToolCall(call) => Some(call),
+                    _ => None,
+                })
+                .collect();
+        if ordered.is_empty() {
             return None;
         }
-        // An Explored row stands for its tool calls. The tool calls that work go first.
-        let mut ordered: Vec<&crate::model::ToolCall> = calls
-            .iter()
-            .copied()
-            .filter(|call| !call.status.is_final())
-            .collect();
-        ordered.extend(calls.iter().copied().filter(|call| call.status.is_final()));
+        if !transcript::viewer_on_run(session) {
+            ordered.sort_by_key(|call| call.status.is_final());
+        }
         let stop = ordered.into_iter().find_map(|call| {
             if call.can_cancel {
                 return Some(ModelCommand::CancelToolCall {
@@ -510,12 +510,23 @@ impl State {
         });
     }
 
+    /// The source text of the item of the cursor. A folded run row has the
+    /// content of each of its tool calls, in order.
     fn cursor_source(&self) -> Option<String> {
         let session = self.on_screen()?;
-        let cursor = transcript::viewer_cursor(session)?;
-        let item = session.timeline.items().get(cursor)?;
         let info = self.child_info();
         let child: ChildInfo<'_> = &info;
+        if transcript::viewer_on_run(session) {
+            let texts: Vec<String> = transcript::viewer_calls(session)
+                .into_iter()
+                .filter_map(|index| session.timeline.items().get(index))
+                .filter_map(|item| source::copy_item(item, session, child))
+                .filter(|text| !text.is_empty())
+                .collect();
+            return Some(texts.join("\n"));
+        }
+        let cursor = transcript::viewer_cursor(session)?;
+        let item = session.timeline.items().get(cursor)?;
         source::copy_item(item, session, child)
     }
 
@@ -531,6 +542,10 @@ impl State {
         let Some(session) = self.on_screen() else {
             return Vec::new();
         };
+        // A folded run row has no media of its own.
+        if transcript::viewer_on_run(session) {
+            return Vec::new();
+        }
         let Some(item) = transcript::viewer_cursor(session)
             .and_then(|index| session.timeline.items().get(index))
         else {

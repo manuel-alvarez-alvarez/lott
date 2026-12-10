@@ -22,7 +22,9 @@ impl Loop {
     fn new(version: Version, init: Value) -> Self {
         let mut machine = Machine::new(version, "fake-agent");
         let start = machine.start();
-        let mut state = State::new(Settings::default(), Vec::new());
+        let mut settings = Settings::default();
+        settings.transcript.detail = lott_core::settings::Detail::Compact;
+        let mut state = State::new(settings, Vec::new());
         state.set_directory(PathBuf::from("/work/app"));
         let mut this = Loop {
             machine,

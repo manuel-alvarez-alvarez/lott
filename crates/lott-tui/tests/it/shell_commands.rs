@@ -316,7 +316,9 @@ fn compact_detail_shows_the_last_lines_and_counts_the_earlier_ones() {
 #[test]
 fn full_detail_shows_all_the_kept_output() {
     let t0 = Instant::now();
-    let mut state = session();
+    let mut settings = Settings::default();
+    settings.transcript.detail = lott_core::settings::Detail::Compact;
+    let mut state = state_with(settings);
     let id = run_command(&mut state, "seq", t0);
     output(&mut state, id, twelve_lines().as_bytes());
     ended(&mut state, id, ShellExit::Code(0), 0.0);

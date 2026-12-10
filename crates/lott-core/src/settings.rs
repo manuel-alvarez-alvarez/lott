@@ -192,9 +192,12 @@ impl Default for Ui {
     }
 }
 
+/// The detail level of a session view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Detail {
+    /// Tool calls that follow each other show as one folded run row.
     #[default]
+    Quiet,
     Compact,
     Full,
 }
@@ -223,7 +226,7 @@ pub struct Transcript {
 impl Default for Transcript {
     fn default() -> Self {
         Transcript {
-            detail: Detail::Compact,
+            detail: Detail::Quiet,
             thoughts: Thoughts::Folded,
             tool_output_lines: 5,
             failed_output_lines: 20,

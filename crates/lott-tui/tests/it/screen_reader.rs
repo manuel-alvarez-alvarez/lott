@@ -1430,6 +1430,38 @@ fn each_tool_call_of_a_run_prints_its_own_line() {
     assert!(lines.iter().all(|line| !line.contains("Explored")));
 }
 
+// Scenario: accessibility > Wording of the screen reader mode > Quiet detail in the screen reader mode
+#[test]
+fn quiet_detail_in_the_screen_reader_mode() {
+    let mut quiet = settings();
+    quiet.transcript.detail = lott_core::settings::Detail::Quiet;
+    let (mut state, mut printer) = start_with(quiet);
+    running(&mut state, "s1");
+    for (id, title) in [("t1", "Edit a.rs"), ("t2", "Edit b.rs")] {
+        tool(
+            &mut state,
+            id,
+            Field::Value(title.into()),
+            ToolCallUpdate {
+                kind: Field::Value(lott_core::model::ToolKind::Edit),
+                status: Field::Value(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            },
+        );
+    }
+    let lines = printed(&mut printer, &state);
+
+    assert!(
+        lines.contains(&"Tool: Edit a.rs — completed".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"Tool: Edit b.rs — completed".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("Edited 2 files")));
+}
+
 // Scenario: transcript > Half rows of a user message > Block in the screen reader mode
 #[test]
 fn the_screen_reader_mode_prints_no_half_row() {

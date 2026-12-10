@@ -2,17 +2,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::model::{
-    Activity, CompactionStatus, ContentBlock, Item, MessageKind, ResourceBody, Session, SessionId,
-};
+use crate::model::{Activity, Item, MessageKind, Session, SessionId};
 use crate::settings::{Detail, Settings, Thoughts};
 
-use super::blocks::{ItemContext, render_item, summary_line_count};
+use super::blocks::{ItemContext, render_item};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
     ExploreRole, Face, LayoutCache, RowAnchor, Stop, TranscriptRow, all_roles,
-    effective_text_width, layout_context, open_group_of, set_stop, viewer_stop, viewer_stops,
+    effective_text_width, item_has_detail, layout_context, open_group_of, role_at, set_stop,
+    viewer_stop, viewer_stops,
 };
 
 /// A place where a line of an item contains the search text.
@@ -53,7 +52,7 @@ pub(crate) struct MediaList {
     pub selected: usize,
 }
 
-type FoundKey = (String, usize, u64, Thoughts, String);
+type FoundKey = (String, usize, u64, Thoughts, Detail, String);
 
 /// The state of the viewer that is not in the transcript view of a session.
 #[derive(Debug, Default)]
@@ -142,11 +141,13 @@ impl ViewerState {
     /// The matches of the search text in the timeline.
     pub(crate) fn matches(&self, session: &Session, text: &str) -> Arc<Vec<Match>> {
         let thoughts = session.transcript.thoughts;
+        let detail = session.transcript.detail;
         let key: FoundKey = (
             session.id.0.clone(),
             session.timeline.items().len(),
             session.timeline.version(),
             thoughts,
+            detail,
             text.to_owned(),
         );
         let mut found = self.found.lock().unwrap();
@@ -158,7 +159,10 @@ impl ViewerState {
         let ignore = ignores_case(text);
         let mut matches = Vec::new();
         for (item, content) in session.timeline.items().iter().enumerate() {
-            for (line, text_line) in search_lines(content, session, thoughts).iter().enumerate() {
+            for (line, text_line) in search_lines(content, session, thoughts, detail)
+                .iter()
+                .enumerate()
+            {
                 for (col, _) in find_all(text_line, text, ignore) {
                     matches.push(Match { item, line, col });
                 }
@@ -476,37 +480,7 @@ pub(crate) fn frame(
     let bottom = top + rows_room;
     let roles = all_roles(items, view);
     out.toggle = cursor.and_then(|stop| {
-        let text_resource = |blocks: &[ContentBlock]| {
-            blocks.iter().any(|block| {
-                matches!(
-                    block,
-                    ContentBlock::Resource {
-                        body: ResourceBody::Text(_),
-                        ..
-                    }
-                )
-            })
-        };
-        let has_detail = match &items[stop.item] {
-            // A `think` tool call shows as a thought.
-            Item::ToolCall(call) if call.kind == crate::model::ToolKind::Think => {
-                view.thoughts != Thoughts::Shown
-            }
-            Item::ToolCall(_) | Item::ShellCommand(_) => true,
-            Item::Message(m) if m.kind == MessageKind::Thought => {
-                view.thoughts != Thoughts::Shown || text_resource(&m.content)
-            }
-            Item::Message(m) => text_resource(&m.content),
-            Item::SessionMessage(m) => text_resource(&m.content),
-            Item::Compaction(c) => {
-                c.status == CompactionStatus::Completed && summary_line_count(&c.summary) > 0
-            }
-            Item::Subagent(child) => session
-                .child_summaries
-                .get(child)
-                .is_some_and(|summary| summary.preview.is_some()),
-            _ => false,
-        };
+        let has_detail = item_has_detail(session, stop.item, roles[stop.item]);
         let open = match roles[stop.item] {
             ExploreRole::Lead { open, .. } if stop.explored => open,
             _ if has_detail => {
@@ -567,7 +541,7 @@ pub(crate) fn frame(
                 let item_matches: Vec<Match> =
                     matches.iter().filter(|m| m.item == idx).copied().collect();
                 row_highlights(
-                    &search_lines(item, session, view.thoughts),
+                    &search_lines(item, session, view.thoughts, view.detail),
                     &rendered
                         .iter()
                         .map(TranscriptRow::plain_text)
@@ -662,7 +636,8 @@ pub(crate) enum Jump {
 }
 
 /// Move the cursor to the nearest place of the kind before or after it. An
-/// Explored row counts as one tool call, and a child row of an opened one too.
+/// Explored row and a run row count as one tool call, and a child row of an
+/// opened one too.
 pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
     let stops = viewer_stops(session);
     let Some(cursor) = viewer_stop(session) else {
@@ -672,10 +647,15 @@ pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
         return;
     };
     let items = session.timeline.items();
+    let view = &session.transcript;
     let wanted = |stop: Stop| match (&items[stop.item], kind) {
         (Item::Message(message), Jump::Prompt) => message.kind == MessageKind::User,
-        // A `think` tool call shows as a thought.
-        (Item::ToolCall(call), Jump::Tool) => call.kind != crate::model::ToolKind::Think,
+        // A `think` tool call shows as a thought, except in a run row.
+        (Item::ToolCall(call), Jump::Tool) => {
+            stop.explored
+                || call.kind != crate::model::ToolKind::Think
+                || role_at(items, stop.item, view).in_run()
+        }
         _ => false,
     };
     let found = if forward {
@@ -702,7 +682,7 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
     let Some(item) = items.get(found.item) else {
         return;
     };
-    let line = search_lines(item, session, thoughts)
+    let line = search_lines(item, session, thoughts, session.transcript.detail)
         .get(found.line)
         .cloned()
         .unwrap_or_default();
@@ -720,7 +700,9 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
         review_key: None,
         spinner: None,
     };
-    let folded = !shows_when_folded(item, session, &line, options, thoughts);
+    // A child row of a run row shows its detail for each match.
+    let in_run = role_at(items, found.item, &session.transcript).in_run();
+    let folded = in_run || !shows_when_folded(item, session, &line, options, thoughts);
     open_group_of(session, found.item);
     let view = &mut session.transcript;
     let current = view
@@ -728,7 +710,7 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
         .get(&found.item)
         .copied()
         .unwrap_or(view.detail);
-    if folded && current == Detail::Compact {
+    if folded && current != Detail::Full {
         view.item_detail.insert(found.item, Detail::Full);
     }
 }
@@ -769,7 +751,7 @@ pub(crate) fn match_row(
         .copied()
         .collect();
     let lights = row_highlights(
-        &search_lines(item, session, view.thoughts),
+        &search_lines(item, session, view.thoughts, view.detail),
         &rows
             .iter()
             .map(TranscriptRow::plain_text)

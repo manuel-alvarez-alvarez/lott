@@ -63,9 +63,17 @@ impl Fixture {
 
     /// Start `lott -- <dir>/bin/fake-agent` in the directory of the fixture,
     /// and wait until the session is ready.
+    /// The configuration file has compact detail: the scenarios name no detail.
     fn lott(&self) -> Terminal {
         let agent = self.path("bin/fake-agent");
-        let args: [&OsStr; 2] = ["--".as_ref(), agent.as_os_str()];
+        let config = self.path("config.toml");
+        std::fs::write(&config, "[transcript]\ndetail = \"compact\"\n").unwrap();
+        let args: [&OsStr; 4] = [
+            "--config".as_ref(),
+            config.as_os_str(),
+            "--".as_ref(),
+            agent.as_os_str(),
+        ];
         let mut command = crate::common::command(env!("CARGO_BIN_EXE_lott"));
         self.version.select(&mut command);
         command.args(args);

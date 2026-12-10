@@ -284,7 +284,7 @@ impl State {
         let items = session.timeline.items();
         let target = match &items[index] {
             Item::Subagent(child) => Some(child.clone()),
-            _ => transcript::viewer_calls(session)
+            _ => transcript::viewer_calls_open_first(session)
                 .into_iter()
                 .find_map(|index| match &items[index] {
                     Item::ToolCall(call) => call.content.iter().find_map(|content| match content {

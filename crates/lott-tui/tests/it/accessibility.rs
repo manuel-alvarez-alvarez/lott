@@ -1293,7 +1293,10 @@ fn child_row_in_ascii() {
 // Scenario: tool-calls > Mode switch tool call > Mode switch in ASCII
 #[test]
 fn mode_switch_in_ascii() {
-    let mut state = conversation(|settings| settings.ui.ascii = true);
+    let mut state = conversation(|settings| {
+        settings.ui.ascii = true;
+        settings.transcript.detail = lott_core::settings::Detail::Compact;
+    });
     let options = |current: &str| {
         let value = |id: &str, name: &str| lott_core::model::SelectValue {
             id: id.into(),

@@ -41,7 +41,9 @@ impl Rig {
     }
 
     fn sized(columns: u16, rows: u16) -> Rig {
-        Rig::with(Settings::default(), columns, rows)
+        let mut settings = Settings::default();
+        settings.transcript.detail = lott_core::settings::Detail::Compact;
+        Rig::with(settings, columns, rows)
     }
 
     fn with(mut settings: Settings, columns: u16, rows: u16) -> Rig {

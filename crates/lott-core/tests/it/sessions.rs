@@ -540,14 +540,14 @@ fn scroll_position_and_detail_stay_across_session_switches() {
     assert!(!state.visible().unwrap().is_following());
     assert_eq!(
         state.visible().unwrap().detail(),
-        lott_core::settings::Detail::Full
+        lott_core::settings::Detail::Compact
     );
 
     run_action(&mut state, "session.next");
     assert_eq!(visible_id(&state), "s2");
     assert_eq!(
         state.visible().unwrap().detail(),
-        lott_core::settings::Detail::Compact
+        lott_core::settings::Detail::Quiet
     );
 
     run_action(&mut state, "session.previous");
@@ -555,7 +555,7 @@ fn scroll_position_and_detail_stay_across_session_switches() {
     assert!(!state.visible().unwrap().is_following());
     assert_eq!(
         state.visible().unwrap().detail(),
-        lott_core::settings::Detail::Full
+        lott_core::settings::Detail::Compact
     );
 }
 

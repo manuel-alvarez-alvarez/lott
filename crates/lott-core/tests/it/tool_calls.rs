@@ -1822,6 +1822,7 @@ fn a_replayed_completed_tool_call_shows_no_duration() {
 /// A state with motion. Its clock starts at `base`.
 fn moving_state(base: Instant) -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
     settings.ui.animations = true;
     let mut state = State::new(settings, Vec::new());
     state.update_at(opened("s1"), base);
@@ -2488,4 +2489,1142 @@ fn an_execute_tool_call_with_a_location_and_no_command_is_named_by_its_title() {
         session.act(lott_core::safety::DisplayOptions::unicode()),
         "Running Terminal"
     );
+}
+
+// ---- Quiet detail: the run row. ----
+
+fn quiet() -> State {
+    state_with(Detail::Quiet, |_| {})
+}
+
+fn quiet_with(edit: impl FnOnce(&mut Settings)) -> State {
+    state_with(Detail::Quiet, edit)
+}
+
+/// Send a tool call of `kind` with the title `<Kind> <id>`.
+fn kind_call(state: &mut State, id: &str, kind: ToolKind, status: ToolStatus) {
+    let title = format!("{kind:?} {id}");
+    send_folded(state, with_kind(id, &title, kind, status));
+}
+
+fn thought(state: &mut State, text: &str) {
+    state.update(update(SessionUpdate::MessageChunk {
+        kind: MessageKind::Thought,
+        id: None,
+        block: ContentBlock::Text(text.into()),
+    }));
+}
+
+/// The rows of the transcript that are not empty, as `raw_lines` gives them.
+fn shown(state: &State, width: u16) -> Vec<String> {
+    raw_lines(state, width)
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// The text of the first run row, with no fact.
+fn run_text(state: &State, width: u16) -> String {
+    state
+        .transcript_frame(width, 200)
+        .rows
+        .into_iter()
+        .find(|row| row.explored)
+        .map(|row| row.plain_text())
+        .expect("a run row")
+}
+
+/// The run rows of the transcript.
+fn run_rows(state: &State) -> Vec<lott_core::transcript::TranscriptRow> {
+    state
+        .transcript_frame(80, 200)
+        .rows
+        .into_iter()
+        .filter(|row| row.explored)
+        .collect()
+}
+
+/// The icon in the gutter of the first run row.
+fn run_icon(state: &State) -> String {
+    run_rows(state)
+        .first()
+        .and_then(|row| row.gutter.as_ref())
+        .map(|gutter| gutter.text.clone())
+        .expect("a run row with an icon")
+}
+
+/// Open the viewer on the last run row and press `Enter`.
+fn open_run_in_viewer(state: &mut State) {
+    press(state, "f3");
+    press(state, "enter");
+}
+
+/// A completed `execute` tool call with a display terminal that wrote `lines`.
+fn command_with_output(state: &mut State, id: &str, status: ToolStatus, lines: &[&str]) {
+    let term = format!("term_{id}");
+    send_folded(
+        state,
+        ToolCallUpdate {
+            kind: Field::Value(ToolKind::Execute),
+            content: Field::Value(vec![ToolContent::Terminal(term.as_str().into())]),
+            ..titled(id, &format!("Run {id}"), status)
+        },
+    );
+    state.update(update(terminal(&term, |t| {
+        t.command = Field::Value(format!("run {id}"));
+        t.exit = exit(Some(0), None);
+    })));
+    let mut text = lines.join("\n");
+    text.push('\n');
+    state.update(update(output(&term, &text)));
+}
+
+// Scenario: tool-calls > Rows of a detail level > Level table
+#[test]
+fn each_detail_level_shows_the_rows_of_the_level_table() {
+    let table = [
+        (Detail::Quiet, vec!["Edited 1 file, explored 1 file  [✓]"]),
+        (
+            Detail::Compact,
+            vec!["Explored 1 file  [✓]", "✎ Edit a.rs  [✓]"],
+        ),
+        (
+            Detail::Full,
+            // Full detail opens the Explored row and shows the raw input of the edit.
+            vec![
+                "Explored 1 file  [✓]",
+                "≡ Read a.rs  [✓]",
+                "✎ Edit a.rs  [✓]",
+                "  Input",
+                "  path: a.rs",
+            ],
+        ),
+    ];
+    for (detail, rows) in table {
+        let mut state = state_with(detail, |_| {});
+        send_folded(
+            &mut state,
+            with_kind("r", "Read a.rs", ToolKind::Read, ToolStatus::Completed),
+        );
+        send_folded(
+            &mut state,
+            ToolCallUpdate {
+                raw_input: Field::Value(r#"{"path":"a.rs"}"#.into()),
+                ..with_kind("e", "Edit a.rs", ToolKind::Edit, ToolStatus::Completed)
+            },
+        );
+        assert_eq!(shown(&state, 80), rows, "{detail:?}");
+    }
+}
+
+// Scenario: tool-calls > Rows of a detail level > Default rows
+#[test]
+fn the_default_settings_show_a_run_row_and_no_tool_row() {
+    let mut state = State::new(Settings::default(), Vec::new());
+    state.update(opened("s1"));
+    send_folded(
+        &mut state,
+        with_kind("e", "Edit a.rs", ToolKind::Edit, ToolStatus::Completed),
+    );
+    assert_eq!(shown(&state, 80), ["Edited 1 file  [✓]"]);
+}
+
+// Scenario: tool-calls > Run row > Tool calls of more kinds
+#[test]
+fn tool_calls_of_more_kinds_make_one_run_row() {
+    let mut state = quiet();
+    kind_call(&mut state, "e", ToolKind::Edit, ToolStatus::Completed);
+    kind_call(&mut state, "x", ToolKind::Execute, ToolStatus::Completed);
+    kind_call(&mut state, "r", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "o", ToolKind::Other, ToolStatus::Completed);
+    assert_eq!(
+        shown(&state, 80),
+        ["Edited 1 file, ran 1 command, used 1 tool, explored 1 file  [✓]"]
+    );
+}
+
+// Scenario: tool-calls > Run row > One tool call alone
+#[test]
+fn one_tool_call_alone_is_a_run_row_between_two_messages() {
+    let mut state = quiet();
+    agent_says(&mut state, "before");
+    kind_call(&mut state, "x", ToolKind::Execute, ToolStatus::Completed);
+    agent_says(&mut state, "after");
+    assert_eq!(shown(&state, 80), ["before", "Ran 1 command  [✓]", "after"]);
+}
+
+// Scenario: tool-calls > Run row > Hidden thought between two tool calls
+#[test]
+fn a_hidden_thought_does_not_end_a_run() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Hidden);
+    kind_call(&mut state, "a", ToolKind::Edit, ToolStatus::Completed);
+    thought(&mut state, "plan");
+    kind_call(&mut state, "b", ToolKind::Edit, ToolStatus::Completed);
+    assert_eq!(shown(&state, 80), ["Edited 2 files  [✓]"]);
+}
+
+// Scenario: tool-calls > Run row > Shown thought between two tool calls
+#[test]
+fn a_shown_thought_ends_a_run() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Folded);
+    kind_call(&mut state, "a", ToolKind::Edit, ToolStatus::Completed);
+    thought(&mut state, "plan");
+    kind_call(&mut state, "b", ToolKind::Edit, ToolStatus::Completed);
+    assert_eq!(
+        shown(&state, 80),
+        ["Edited 1 file  [✓]", "Thought · plan", "Edited 1 file  [✓]"]
+    );
+}
+
+// Scenario: tool-calls > Run row > Message between two tool calls
+#[test]
+fn a_message_ends_a_run() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Read, ToolStatus::Completed);
+    agent_says(&mut state, "between");
+    kind_call(&mut state, "b", ToolKind::Read, ToolStatus::Completed);
+    assert_eq!(
+        shown(&state, 80),
+        ["Explored 1 file  [✓]", "between", "Explored 1 file  [✓]"]
+    );
+}
+
+// Scenario: tool-calls > Run row > Think tool call after an edit
+#[test]
+fn a_think_tool_call_after_an_edit_joins_its_run() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Folded);
+    kind_call(&mut state, "e", ToolKind::Edit, ToolStatus::Completed);
+    send_folded(
+        &mut state,
+        with_kind(
+            "t",
+            "Plan the steps",
+            ToolKind::Think,
+            ToolStatus::Completed,
+        ),
+    );
+    assert_eq!(shown(&state, 80), ["Edited 1 file, used 1 tool  [✓]"]);
+}
+
+// Scenario: tool-calls > Run row > Think tool call with shown thoughts
+#[test]
+fn a_think_tool_call_with_shown_thoughts_is_a_run_row() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Shown);
+    send_folded(
+        &mut state,
+        with_kind(
+            "t",
+            "Plan the steps",
+            ToolKind::Think,
+            ToolStatus::Completed,
+        ),
+    );
+    let rows = shown(&state, 80);
+    assert_eq!(rows, ["Used 1 tool  [✓]"]);
+    assert!(rows.iter().all(|row| !row.contains("Plan the steps")));
+}
+
+// Scenario: tool-calls > Run row > Hidden think tool call between two edits
+#[test]
+fn a_hidden_think_tool_call_between_two_edits_is_in_the_run() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Hidden);
+    kind_call(&mut state, "a", ToolKind::Edit, ToolStatus::Completed);
+    send_folded(
+        &mut state,
+        with_kind(
+            "t",
+            "Plan the steps",
+            ToolKind::Think,
+            ToolStatus::Completed,
+        ),
+    );
+    kind_call(&mut state, "b", ToolKind::Edit, ToolStatus::Completed);
+    assert_eq!(shown(&state, 80), ["Edited 2 files, used 1 tool  [✓]"]);
+    open_run_in_viewer(&mut state);
+    assert_eq!(
+        shown(&state, 80),
+        [
+            "Edited 2 files, used 1 tool  [✓]",
+            "✎ Edit a  [✓]",
+            "∴ Plan the steps  [✓]",
+            "✎ Edit b  [✓]"
+        ]
+    );
+}
+
+// Scenario: tool-calls > Run row > One hidden think tool call
+#[test]
+fn one_hidden_think_tool_call_is_a_run_row() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Hidden);
+    agent_says(&mut state, "before");
+    send_folded(
+        &mut state,
+        with_kind(
+            "t",
+            "Plan the steps",
+            ToolKind::Think,
+            ToolStatus::Completed,
+        ),
+    );
+    agent_says(&mut state, "after");
+    assert_eq!(shown(&state, 80), ["before", "Used 1 tool  [✓]", "after"]);
+}
+
+// Scenario: tool-calls > Run row > Run row icon
+#[test]
+fn a_folded_run_row_has_the_folded_item_icon() {
+    for (ascii, icon) in [(false, "▸"), (true, ">")] {
+        let mut state = quiet_with(|settings| settings.ui.ascii = ascii);
+        kind_call(&mut state, "e", ToolKind::Edit, ToolStatus::Completed);
+        assert_eq!(run_icon(&state), icon);
+        assert_eq!(run_text(&state, 80), "Edited 1 file");
+    }
+}
+
+// Scenario: tool-calls > Words of a run row > Segment table
+#[test]
+fn each_segment_of_the_segment_table_has_its_words() {
+    let table = [
+        (
+            ToolKind::Edit,
+            ToolStatus::Completed,
+            "Edited 1 file",
+            "Edited 2 files",
+        ),
+        (
+            ToolKind::Delete,
+            ToolStatus::Completed,
+            "Deleted 1 file",
+            "Deleted 2 files",
+        ),
+        (
+            ToolKind::Move,
+            ToolStatus::Completed,
+            "Moved 1 file",
+            "Moved 2 files",
+        ),
+        (
+            ToolKind::Execute,
+            ToolStatus::Completed,
+            "Ran 1 command",
+            "Ran 2 commands",
+        ),
+        (
+            ToolKind::Other,
+            ToolStatus::Completed,
+            "Used 1 tool",
+            "Used 2 tools",
+        ),
+        (
+            ToolKind::SwitchMode,
+            ToolStatus::Completed,
+            "Used 1 tool",
+            "Used 2 tools",
+        ),
+        (
+            ToolKind::Think,
+            ToolStatus::Completed,
+            "Used 1 tool",
+            "Used 2 tools",
+        ),
+        (
+            ToolKind::Unknown("_custom".into()),
+            ToolStatus::Completed,
+            "Used 1 tool",
+            "Used 2 tools",
+        ),
+        (
+            ToolKind::Read,
+            ToolStatus::Completed,
+            "Explored 1 file",
+            "Explored 2 files",
+        ),
+        (
+            ToolKind::Other,
+            ToolStatus::InProgress,
+            "Used 1 tool, 1 running",
+            "Used 2 tools, 2 running",
+        ),
+        (
+            ToolKind::Other,
+            ToolStatus::Failed,
+            "Used 1 tool, 1 failed",
+            "Used 2 tools, 2 failed",
+        ),
+    ];
+    for (kind, status, one, two) in table {
+        let mut state = quiet();
+        kind_call(&mut state, "a", kind.clone(), status);
+        assert_eq!(run_text(&state, 80), one, "{kind:?} {status:?}");
+        kind_call(&mut state, "b", kind.clone(), status);
+        assert_eq!(run_text(&state, 80), two, "{kind:?} {status:?}");
+    }
+}
+
+/// The tool calls of the scenario `All segments`.
+fn all_segments(state: &mut State) {
+    for id in ["e1", "e2"] {
+        kind_call(state, id, ToolKind::Edit, ToolStatus::Completed);
+    }
+    kind_call(state, "x1", ToolKind::Execute, ToolStatus::Completed);
+    kind_call(state, "x2", ToolKind::Execute, ToolStatus::Completed);
+    kind_call(state, "x3", ToolKind::Execute, ToolStatus::Failed);
+    for id in ["r1", "r2", "r3"] {
+        kind_call(state, id, ToolKind::Read, ToolStatus::Completed);
+    }
+    kind_call(state, "r4", ToolKind::Read, ToolStatus::InProgress);
+    kind_call(state, "s1", ToolKind::Search, ToolStatus::Completed);
+}
+
+// Scenario: tool-calls > Words of a run row > All segments
+#[test]
+fn a_run_row_shows_each_segment_in_the_order_of_the_table() {
+    let mut state = quiet();
+    all_segments(&mut state);
+    assert_eq!(
+        run_text(&state, 100),
+        "Edited 2 files, ran 3 commands, explored 4 files, 1 search, 1 running, 1 failed"
+    );
+}
+
+// Scenario: tool-calls > Words of a run row > Only reads and searches
+#[test]
+fn a_run_of_reads_and_a_search_has_the_words_of_an_explored_row() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "b", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "c", ToolKind::Search, ToolStatus::Completed);
+    assert_eq!(run_text(&state, 80), "Explored 2 files, 1 search");
+}
+
+// Scenario: tool-calls > Words of a run row > Read in progress
+#[test]
+fn a_read_in_progress_counts_and_its_name_does_not_show() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Read, ToolStatus::Completed);
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            locations: Field::Value(vec![lott_core::model::Location {
+                path: PathBuf::from("/work/src/parser.rs"),
+                line: None,
+            }]),
+            ..with_kind(
+                "b",
+                "Read /work/src/parser.rs",
+                ToolKind::Read,
+                ToolStatus::InProgress,
+            )
+        },
+    );
+    let rows = shown(&state, 80);
+    assert_eq!(run_text(&state, 80), "Explored 2 files, 1 running");
+    assert!(
+        rows.iter().all(|row| !row.contains("parser.rs")),
+        "{rows:?}"
+    );
+}
+
+// Scenario: tool-calls > Words of a run row > Roles of the segments
+#[test]
+fn the_running_count_has_the_role_accent_and_the_failed_count_the_role_error() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Execute, ToolStatus::InProgress);
+    kind_call(&mut state, "b", ToolKind::Execute, ToolStatus::Failed);
+    let row = run_rows(&state).remove(0);
+    assert_eq!(row.plain_text(), "Ran 2 commands, 1 running, 1 failed");
+    let roles: Vec<(&str, SpanRole)> = row
+        .spans
+        .iter()
+        .map(|span| (span.text.as_str(), span.style.role))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("Ran 2 commands", SpanRole::ToolText),
+            (", ", SpanRole::ToolText),
+            ("1 running", SpanRole::Accent),
+            (", ", SpanRole::ToolText),
+            ("1 failed", SpanRole::Error),
+        ]
+    );
+}
+
+// Scenario: tool-calls > Words of a run row > Words at 40 columns
+#[test]
+fn words_that_do_not_fit_end_with_an_ellipsis_before_the_status() {
+    let mut state = quiet();
+    all_segments(&mut state);
+    let row = run_rows_at(&state, 40).remove(0);
+    assert!(row.plain_text().ends_with('…'), "{:?}", row.plain_text());
+    let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(fact, "●");
+}
+
+fn run_rows_at(state: &State, width: u16) -> Vec<lott_core::transcript::TranscriptRow> {
+    state
+        .transcript_frame(width, 10)
+        .rows
+        .into_iter()
+        .filter(|row| row.explored)
+        .collect()
+}
+
+// Scenario: tool-calls > Status of a run row > Running run row
+#[test]
+fn a_running_run_row_shows_the_seconds_since_its_start() {
+    let mut state = quiet();
+    let base = Instant::now();
+    send_folded_at(
+        &mut state,
+        with_kind("x", "Run tests", ToolKind::Execute, ToolStatus::InProgress),
+        base,
+    );
+    state.update_at(Event::Tick, base + Duration::from_secs(3));
+    assert_eq!(shown(&state, 80), ["Ran 1 command, 1 running  [● 3s]"]);
+}
+
+// Scenario: tool-calls > Status of a run row > Completed run row
+#[test]
+fn a_completed_run_row_shows_the_time_from_the_first_start_to_the_last_end() {
+    let mut state = quiet();
+    let base = Instant::now();
+    send_folded_at(
+        &mut state,
+        with_kind("e", "Edit a", ToolKind::Edit, ToolStatus::InProgress),
+        base,
+    );
+    send_folded_at(
+        &mut state,
+        with_kind("x", "Run b", ToolKind::Execute, ToolStatus::InProgress),
+        base + Duration::from_secs(1),
+    );
+    for (id, at) in [("e", 2000), ("x", 4300)] {
+        send_folded_at(
+            &mut state,
+            ToolCallUpdate {
+                status: Field::Value(ToolStatus::Completed),
+                ..tool(id)
+            },
+            base + Duration::from_millis(at),
+        );
+    }
+    assert_eq!(
+        shown(&state, 80),
+        ["Edited 1 file, ran 1 command  [✓ 4.3s]"]
+    );
+}
+
+// Scenario: tool-calls > Status of a run row > Failed tool call and no open one
+#[test]
+fn a_run_row_with_a_failed_tool_call_and_no_open_one_ends_with_the_failed_icon() {
+    let mut state = quiet();
+    kind_call(&mut state, "e", ToolKind::Edit, ToolStatus::Failed);
+    kind_call(&mut state, "r", ToolKind::Read, ToolStatus::Completed);
+    assert!(shown(&state, 80)[0].ends_with("[✗]"));
+}
+
+// Scenario: tool-calls > Status of a run row > Failed and open tool calls
+#[test]
+fn a_run_row_with_failed_and_open_tool_calls_has_the_running_icon_and_the_failed_count() {
+    let mut state = quiet();
+    kind_call(&mut state, "x", ToolKind::Execute, ToolStatus::Failed);
+    kind_call(&mut state, "r", ToolKind::Read, ToolStatus::InProgress);
+    assert_eq!(
+        shown(&state, 80),
+        ["Ran 1 command, explored 1 file, 1 running, 1 failed  [●]"]
+    );
+}
+
+// Scenario: tool-calls > Folded run row > Edit and command
+#[test]
+fn a_folded_run_row_shows_no_diff_and_no_output() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            kind: Field::Value(ToolKind::Edit),
+            content: Field::Value(vec![diff("/work/a.rs", Some("one\n"), "two\n")]),
+            ..titled("e", "Edit a.rs", ToolStatus::Completed)
+        },
+    );
+    let eight: Vec<String> = (1..=8).map(|n| format!("out{n}")).collect();
+    let eight: Vec<&str> = eight.iter().map(String::as_str).collect();
+    command_with_output(&mut state, "x", ToolStatus::Completed, &eight);
+    assert_eq!(shown(&state, 80), ["Edited 1 file, ran 1 command  [✓]"]);
+}
+
+// Scenario: tool-calls > Folded run row > Failed command
+#[test]
+fn a_folded_run_row_shows_no_output_of_a_failed_command() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            kind: Field::Value(ToolKind::Execute),
+            content: Field::Value(vec![text("error: 2 tests failed")]),
+            ..titled("x", "Run tests", ToolStatus::Failed)
+        },
+    );
+    assert_eq!(shown(&state, 80), ["Ran 1 command, 1 failed  [✗]"]);
+}
+
+// Scenario: tool-calls > Opened run row > Open a run row
+#[test]
+fn enter_on_a_run_row_opens_it_with_one_folded_child_row_for_each_tool_call() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        with_kind("e", "Edit src/a.rs", ToolKind::Edit, ToolStatus::Completed),
+    );
+    send_folded(
+        &mut state,
+        with_kind("r", "Read src/b.rs", ToolKind::Read, ToolStatus::Completed),
+    );
+    open_run_in_viewer(&mut state);
+    assert_eq!(run_icon(&state), "▾");
+    let rows = state.transcript_frame(80, 20).rows;
+    let children: Vec<(Option<String>, String)> = rows[1..]
+        .iter()
+        .map(|row| {
+            (
+                row.gutter.as_ref().map(|g| g.text.clone()),
+                row.plain_text(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        children,
+        [
+            (None, "✎ Edit src/a.rs".to_owned()),
+            (None, "≡ Read src/b.rs".to_owned())
+        ]
+    );
+}
+
+// Scenario: tool-calls > Opened run row > Facts of a child row
+#[test]
+fn a_child_row_shows_the_facts_of_its_tool_call_and_no_diff() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            kind: Field::Value(ToolKind::Edit),
+            content: Field::Value(vec![diff("/work/src/lexer.rs", None, "a\nb\nc\n")]),
+            ..titled("w", "Write src/lexer.rs", ToolStatus::Completed)
+        },
+    );
+    open_run_in_viewer(&mut state);
+    assert_eq!(
+        shown(&state, 80),
+        [
+            "Edited 1 file  [✓]",
+            "✎ Write src/lexer.rs · +3 −0 · new file  [✓]"
+        ]
+    );
+}
+
+// Scenario: tool-calls > Opened run row > Mode switch child row
+#[test]
+fn a_mode_switch_child_row_shows_the_two_modes() {
+    let mut state = quiet();
+    let options = |current: &str| {
+        let value = |id: &str, name: &str| lott_core::model::SelectValue {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            group: None,
+        };
+        update(SessionUpdate::ConfigOptions(vec![
+            lott_core::model::ConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                description: None,
+                category: Some("mode".into()),
+                value: lott_core::model::ConfigValue::Select {
+                    current: current.into(),
+                    values: vec![value("plan", "Plan"), value("code", "Code")],
+                },
+            },
+        ]))
+    };
+    state.update(options("plan"));
+    send_folded(
+        &mut state,
+        with_kind("m", "Switch", ToolKind::SwitchMode, ToolStatus::InProgress),
+    );
+    state.update(options("code"));
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            status: Field::Value(ToolStatus::Completed),
+            ..tool("m")
+        },
+    );
+    // The mode note follows the run row: the cursor goes up to the run row.
+    press(&mut state, "f3");
+    press(&mut state, "up");
+    press(&mut state, "enter");
+    assert_eq!(
+        shown(&state, 80),
+        [
+            "Used 1 tool  [✓]",
+            "◐ Plan → Code  [✓]",
+            "Mode: Plan → Code"
+        ]
+    );
+}
+
+// Scenario: tool-calls > Opened run row > Think child row
+#[test]
+fn a_think_child_row_has_the_thought_icon() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        with_kind(
+            "t",
+            "Plan the steps",
+            ToolKind::Think,
+            ToolStatus::Completed,
+        ),
+    );
+    open_run_in_viewer(&mut state);
+    assert_eq!(shown(&state, 80)[1], "∴ Plan the steps  [✓]");
+}
+
+/// The thirty output lines of a command.
+fn thirty() -> Vec<String> {
+    (1..=30).map(|n| format!("line {n}")).collect()
+}
+
+// Scenario: tool-calls > Detail of a child row > Show a child row
+#[test]
+fn enter_on_a_child_row_shows_the_full_detail_of_its_tool_call() {
+    let mut state = quiet();
+    let lines = thirty();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    command_with_output(&mut state, "x", ToolStatus::Completed, &lines);
+    open_run_in_viewer(&mut state);
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    let rows = raw_lines(&state, 80);
+    for line in &lines {
+        // A body starts two columns right of the title: from column 6.
+        assert!(rows.contains(&format!("  {line}")), "{line}: {rows:?}");
+    }
+}
+
+// Scenario: tool-calls > Detail of a child row > Fold a child row
+#[test]
+fn enter_on_a_shown_child_row_folds_it_and_the_run_row_stays_open() {
+    let mut state = quiet();
+    command_with_output(&mut state, "x", ToolStatus::Completed, &["only"]);
+    open_run_in_viewer(&mut state);
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    assert!(raw_lines(&state, 80).contains(&"  only".to_owned()));
+    press(&mut state, "enter");
+    assert_eq!(shown(&state, 80), ["Ran 1 command  [✓]", "▷ Run x  [✓]"]);
+    assert_eq!(run_icon(&state), "▾");
+}
+
+// Scenario: tool-calls > Updates of a run row > Command that completes
+#[test]
+fn a_command_that_completes_changes_the_words_and_the_run_row_stays_folded() {
+    let mut state = quiet();
+    kind_call(&mut state, "x", ToolKind::Execute, ToolStatus::InProgress);
+    assert_eq!(run_text(&state, 80), "Ran 1 command, 1 running");
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            status: Field::Value(ToolStatus::Completed),
+            ..tool("x")
+        },
+    );
+    assert_eq!(shown(&state, 80), ["Ran 1 command  [✓]"]);
+    assert_eq!(run_icon(&state), "▸");
+}
+
+// Scenario: tool-calls > Updates of a run row > New tool call after a run row
+#[test]
+fn a_new_tool_call_after_a_run_row_joins_it() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Edit, ToolStatus::Completed);
+    assert_eq!(shown(&state, 80), ["Edited 1 file  [✓]"]);
+    kind_call(&mut state, "b", ToolKind::Edit, ToolStatus::Completed);
+    assert_eq!(shown(&state, 80), ["Edited 2 files  [✓]"]);
+}
+
+// Scenario: tool-calls > Updates of a run row > New tool call in an opened run row
+#[test]
+fn a_new_tool_call_in_an_opened_run_row_adds_a_folded_child_row() {
+    let mut state = quiet();
+    kind_call(&mut state, "a", ToolKind::Edit, ToolStatus::Completed);
+    open_run_in_viewer(&mut state);
+    press(&mut state, "esc");
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![text("read text")]),
+            ..with_kind("b", "Read b", ToolKind::Read, ToolStatus::Completed)
+        },
+    );
+    assert_eq!(run_icon(&state), "▾");
+    assert_eq!(
+        shown(&state, 80),
+        [
+            "Edited 1 file, explored 1 file  [✓]",
+            "✎ Edit a  [✓]",
+            "≡ Read b  [✓]"
+        ]
+    );
+}
+
+fn user_says(state: &mut State, text: &str) {
+    state.update(update(SessionUpdate::MessageChunk {
+        kind: MessageKind::User,
+        id: None,
+        block: ContentBlock::Text(text.into()),
+    }));
+}
+
+/// The fact of the title rule of the viewer.
+fn viewer_fact(state: &State) -> String {
+    state.viewer_frame(80, 30).expect("the viewer").fact
+}
+
+// Scenario: tool-calls > Run rows in the viewer > Count of the items in quiet detail
+#[test]
+fn the_viewer_counts_a_folded_run_row_as_one_item() {
+    let mut state = quiet();
+    user_says(&mut state, "question");
+    agent_says(&mut state, "first");
+    kind_call(&mut state, "a", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "b", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "c", ToolKind::Edit, ToolStatus::Completed);
+    agent_says(&mut state, "last");
+    press(&mut state, "f3");
+    press(&mut state, "up");
+    assert_eq!(viewer_fact(&state), "item 3 of 4");
+}
+
+// Scenario: tool-calls > Run rows in the viewer > Child row state of a folded run
+#[test]
+fn a_shown_child_row_shows_again_after_its_run_row_folds_and_opens() {
+    let mut state = quiet();
+    command_with_output(&mut state, "x", ToolStatus::Completed, &["only"]);
+    open_run_in_viewer(&mut state);
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    press(&mut state, "up");
+    press(&mut state, "enter");
+    assert_eq!(shown(&state, 80), ["Ran 1 command  [✓]"]);
+    press(&mut state, "enter");
+    assert!(raw_lines(&state, 80).contains(&"  only".to_owned()));
+}
+
+// Scenario: tool-calls > Run rows in the viewer > Search match in a folded run row
+#[test]
+fn a_search_match_in_a_folded_run_row_opens_the_run_row_and_the_child_row() {
+    let mut state = quiet();
+    agent_says(&mut state, "start");
+    command_with_output(
+        &mut state,
+        "x",
+        ToolStatus::Completed,
+        &["bind: port in use"],
+    );
+    agent_says(&mut state, "end");
+    press(&mut state, "f3");
+    press(&mut state, "/");
+    for key in "bind:".chars() {
+        press(&mut state, &key.to_string());
+    }
+    press(&mut state, "enter");
+    let frame = state.viewer_frame(80, 30).expect("the viewer");
+    let run = frame
+        .rows
+        .iter()
+        .find(|row| row.row.explored)
+        .expect("the run row");
+    assert_eq!(run.row.gutter.as_ref().map(|g| g.text.as_str()), Some("▾"));
+    let found = frame
+        .rows
+        .iter()
+        .find(|row| row.row.plain_text().contains("bind: port in use"))
+        .expect("the line of the match");
+    assert!(found.highlights.iter().any(|light| light.current));
+}
+
+// Scenario: tool-calls > Actions on a folded run row > Stop from a folded run row
+#[test]
+fn x_on_a_folded_run_row_stops_its_open_tool_call() {
+    let mut state = quiet();
+    kind_call(&mut state, "r", ToolKind::Read, ToolStatus::Completed);
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            can_cancel: Field::Value(true),
+            ..with_kind("x", "Run", ToolKind::Execute, ToolStatus::InProgress)
+        },
+    );
+    assert_eq!(
+        stop_in_viewer(&mut state),
+        [lott_core::ModelCommand::CancelToolCall {
+            session: "s1".into(),
+            tool_call: "x".into(),
+        }]
+    );
+}
+
+// Scenario: tool-calls > Actions on a folded run row > Copy of a folded run row
+#[test]
+fn y_on_a_folded_run_row_copies_the_content_of_each_tool_call_in_order() {
+    let mut state = quiet();
+    for (id, content) in [("a", "one"), ("b", "two")] {
+        send_folded(
+            &mut state,
+            ToolCallUpdate {
+                content: Field::Value(vec![text(content)]),
+                ..with_kind(id, "Work", ToolKind::Other, ToolStatus::Completed)
+            },
+        );
+    }
+    press(&mut state, "f3");
+    press(&mut state, "y");
+    assert_eq!(state.take_copy().expect("a copy").text, "one\ntwo");
+}
+
+// Scenario: tool-calls > Actions on a folded run row > Media on a folded run row
+#[test]
+fn shift_o_on_a_folded_run_row_shows_no_media_here() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![ToolContent::Content(ContentBlock::Image {
+                mime_type: "image/png".into(),
+                size: 4,
+                data: Some(std::sync::Arc::from(&b"\x89PNG"[..])),
+            })]),
+            ..with_kind("i", "Shot", ToolKind::Other, ToolStatus::Completed)
+        },
+    );
+    press(&mut state, "f3");
+    press(&mut state, "shift+o");
+    assert_eq!(state.footer_message(), Some("No media here"));
+}
+
+// Scenario: tool-calls > Tool row that waits for the user > Waiting run row
+#[test]
+fn a_run_row_with_a_waiting_tool_call_has_the_bar_and_waits_for_you() {
+    let mut state = quiet();
+    kind_call(&mut state, "r", ToolKind::Read, ToolStatus::Completed);
+    kind_call(&mut state, "x", ToolKind::Execute, ToolStatus::Pending);
+    waiting(&mut state, "p1", "x");
+    let row = run_rows(&state).remove(0);
+    assert_eq!(row.bar.as_ref().map(|bar| bar.text.as_str()), Some("▌"));
+    assert_eq!(
+        row.bar.as_ref().map(|bar| bar.style.role),
+        Some(SpanRole::Attention)
+    );
+    let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(fact, "○ waits for you");
+    assert!(
+        row.plain_text().contains("1 running"),
+        "{}",
+        row.plain_text()
+    );
+}
+
+// Scenario: tool-calls > Body of a tool row > Body of a child row
+#[test]
+fn the_body_of_a_shown_child_row_has_one_empty_row_above_and_below() {
+    let mut state = quiet();
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            kind: Field::Value(ToolKind::Edit),
+            content: Field::Value(vec![diff("/work/a.rs", Some("one\n"), "two\n")]),
+            ..titled("e", "Edit a.rs", ToolStatus::Completed)
+        },
+    );
+    agent_says(&mut state, "after");
+    press(&mut state, "f3");
+    press(&mut state, "up");
+    press(&mut state, "enter");
+    press(&mut state, "down");
+    press(&mut state, "enter");
+    let rows = raw_lines(&state, 80);
+    let child = position(&rows, "✎ Edit a.rs · +1 −1  [✓]");
+    let message = position(&rows, "after");
+    assert_eq!(rows[child + 1], "", "{rows:?}");
+    assert_eq!(rows[message - 1], "", "{rows:?}");
+    let body = &rows[child + 2..message - 1];
+    assert!(!body.is_empty(), "{rows:?}");
+    for row in body {
+        assert!(row.starts_with("  ") && !row.trim().is_empty(), "{rows:?}");
+    }
+}
+
+// Requirement tool-calls > Run rows in the viewer: a search match in a hidden
+// `think` tool call of a folded run row opens the run row and the child row.
+#[test]
+fn a_search_match_in_a_hidden_think_call_of_a_run_opens_its_child_row() {
+    let mut state = quiet_with(|settings| settings.transcript.thoughts = Thoughts::Hidden);
+    agent_says(&mut state, "start");
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            content: Field::Value(vec![text("Read the parser first")]),
+            ..with_kind(
+                "t",
+                "Plan the steps",
+                ToolKind::Think,
+                ToolStatus::Completed,
+            )
+        },
+    );
+    agent_says(&mut state, "end");
+    press(&mut state, "f3");
+    press(&mut state, "/");
+    for key in "parser first".chars() {
+        let name = if key == ' ' {
+            "space".to_owned()
+        } else {
+            key.to_string()
+        };
+        press(&mut state, &name);
+    }
+    press(&mut state, "enter");
+    let frame = state.viewer_frame(80, 30).expect("the viewer");
+    let texts: Vec<String> = frame.rows.iter().map(|row| row.row.plain_text()).collect();
+    assert!(texts.contains(&"∴ Plan the steps".to_owned()), "{texts:?}");
+    let found = frame
+        .rows
+        .iter()
+        .find(|row| row.row.plain_text().contains("Read the parser first"))
+        .expect("the line of the match");
+    assert!(found.highlights.iter().any(|light| light.current));
+}
+
+/// Announce the child session `id` of `s1`.
+fn child(state: &mut State, id: &str) {
+    state.update(update(SessionUpdate::Subagent(Box::new(
+        lott_core::model::SubagentUpdate {
+            session: id.into(),
+            title: Field::Value(format!("Child {id}")),
+            ..Default::default()
+        },
+    ))));
+}
+
+// Requirement tool-calls > Actions on a folded run row: `view.open_subagent`
+// acts for the open tool calls first.
+#[test]
+fn o_on_a_folded_run_row_opens_the_child_of_the_open_tool_call() {
+    let mut state = quiet();
+    child(&mut state, "c1");
+    child(&mut state, "c2");
+    for (id, session, status) in [
+        ("done", "c1", ToolStatus::Completed),
+        ("open", "c2", ToolStatus::InProgress),
+    ] {
+        send_folded(
+            &mut state,
+            ToolCallUpdate {
+                content: Field::Value(vec![ToolContent::Session(session.into())]),
+                ..with_kind(id, "Task", ToolKind::Other, status)
+            },
+        );
+    }
+    press(&mut state, "f3");
+    press(&mut state, "o");
+    assert!(state.child_view_open());
+    assert_eq!(state.on_screen().expect("the child view").id.0, "c2");
+}
+
+// Requirement tool-calls > Actions on a folded run row: `view.cancel_item`
+// acts for the open tool calls first. A stopped tool call is not open.
+#[test]
+fn x_on_a_folded_run_row_stops_the_open_tool_call_before_a_stopped_one() {
+    let mut state = quiet();
+    // A replayed open tool call is stopped when the load ends.
+    state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
+    state.update(replayed(SessionUpdate::ToolCall(Box::new(
+        ToolCallUpdate {
+            can_cancel: Field::Value(true),
+            ..with_kind("old", "Work", ToolKind::Other, ToolStatus::InProgress)
+        },
+    ))));
+    state.update(replayed(SessionUpdate::StaleToolCalls));
+    state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
+    send_folded(
+        &mut state,
+        ToolCallUpdate {
+            can_cancel: Field::Value(true),
+            ..with_kind("new", "Work", ToolKind::Other, ToolStatus::InProgress)
+        },
+    );
+    assert_eq!(shown(&state, 80), ["Used 2 tools, 1 running  [●]"]);
+    assert_eq!(
+        stop_in_viewer(&mut state),
+        [lott_core::ModelCommand::CancelToolCall {
+            session: "s1".into(),
+            tool_call: "new".into(),
+        }]
+    );
+}
+
+/// A compact state with a replayed read `r1` that the load end stopped, and
+/// then the open read `r2`, in one Explored row. Each read has the cancel
+/// capability and the child session `c1` or `c2`.
+fn explored_with_a_stopped_read() -> State {
+    let mut state = compact();
+    child(&mut state, "c1");
+    child(&mut state, "c2");
+    let read = |id: &str, session: &str| ToolCallUpdate {
+        can_cancel: Field::Value(true),
+        content: Field::Value(vec![ToolContent::Session(session.into())]),
+        ..with_kind(id, "Read", ToolKind::Read, ToolStatus::InProgress)
+    };
+    state.update(session_event(SessionEvent::LoadStarted { id: "s1".into() }));
+    state.update(replayed(SessionUpdate::ToolCall(Box::new(read(
+        "r1", "c1",
+    )))));
+    state.update(replayed(SessionUpdate::StaleToolCalls));
+    state.update(session_event(SessionEvent::Loaded { id: "s1".into() }));
+    send_folded(&mut state, read("r2", "c2"));
+    assert_eq!(
+        raw_lines(&state, 80)
+            .iter()
+            .filter(|row| row.starts_with("Explor"))
+            .count(),
+        1
+    );
+    state
+}
+
+// Requirement tool-calls > Stop one tool call or terminal: an Explored row keeps
+// its order. The tool calls that are not final go first, in the timeline order.
+#[test]
+fn x_on_a_compact_explored_row_keeps_the_order_of_its_tool_calls() {
+    let mut state = explored_with_a_stopped_read();
+    assert_eq!(
+        stop_in_viewer(&mut state),
+        [lott_core::ModelCommand::CancelToolCall {
+            session: "s1".into(),
+            tool_call: "r1".into(),
+        }]
+    );
+}
+
+// Requirement subagents > Open a child view: `view.open_subagent` on an Explored
+// row takes its tool calls in the order of the timeline.
+#[test]
+fn o_on_a_compact_explored_row_keeps_the_order_of_its_tool_calls() {
+    let mut state = explored_with_a_stopped_read();
+    press(&mut state, "f3");
+    press(&mut state, "o");
+    assert_eq!(state.on_screen().expect("the child view").id.0, "c1");
 }

@@ -261,6 +261,9 @@ struct Fixture {
 }
 
 /// The way to start `lott` in a test.
+/// The configuration of compact detail, for a scenario that names no detail.
+const COMPACT: &str = "[transcript]\ndetail = \"compact\"\n";
+
 struct Start<'a> {
     config: &'a str,
     env: &'a [(&'a str, &'a str)],
@@ -1900,7 +1903,7 @@ fn a_click_with_the_wheel_setting_does_not_open_a_tool_call(version: Version) {
     for mouse in ["on", "wheel"] {
         let fixture = tool_call_with_text(version);
         let mut terminal = fixture.lott(&Start {
-            config: &format!("[ui]\nmouse = \"{mouse}\"\n"),
+            config: &format!("[ui]\nmouse = \"{mouse}\"\n{COMPACT}"),
             ..Start::default()
         });
         wait_for_text(&terminal, "Ready.");
@@ -2013,7 +2016,10 @@ fn the_click_table_has_its_effects(version: Version) {
 
     // A tool call row of the transcript: open the item, and fold it again.
     let fixture = tool_call_with_text(version);
-    let mut terminal = fixture.lott(&Start::default());
+    let mut terminal = fixture.lott(&Start {
+        config: COMPACT,
+        ..Start::default()
+    });
     wait_for_text(&terminal, "Ready.");
     let folded = rows(&terminal);
     let row = row_of(&terminal, "Edit a.txt");
@@ -2084,7 +2090,10 @@ fn the_click_table_has_its_effects(version: Version) {
             .tool_call("s1", "t9", "Late tool", "completed")
             .then(Step::ReadAll { save: None }),
     );
-    let mut terminal = fixture.lott(&Start::default());
+    let mut terminal = fixture.lott(&Start {
+        config: COMPACT,
+        ..Start::default()
+    });
     wait_for_text(&terminal, "line 049");
     terminal.press(&wheel_up(10, 5));
     terminal.wait_until("the transcript scrolled", |t| {

@@ -63,6 +63,7 @@ fn connected() -> Event {
 
 fn base() -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = lott_core::settings::Detail::Compact;
     settings.ui.animations = false;
     let mut state = State::new(settings, Vec::new());
     state.update(Event::Resize {

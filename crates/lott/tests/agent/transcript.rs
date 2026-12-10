@@ -55,8 +55,11 @@ impl Fixture {
         self.dir.path().join(name)
     }
 
+    /// Start `lott` with compact detail: the scenarios name no detail.
     fn lott(&self) -> Terminal {
-        self.lott_with(&[])
+        let config = self.path("config.toml");
+        std::fs::write(&config, "[transcript]\ndetail = \"compact\"\n").unwrap();
+        self.lott_with(&["--config".as_ref(), config.as_os_str()])
     }
 
     /// Start `lott` with a configuration file that sets `exit.print_transcript`.

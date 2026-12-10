@@ -703,7 +703,7 @@ impl Sessions {
                 session,
                 time,
                 update,
-            } => self.update(session, time, update, now),
+            } => self.update(session, time, update, now, transcript_defaults),
         }
     }
 
@@ -850,6 +850,7 @@ impl Sessions {
         time: Option<SystemTime>,
         update: SessionUpdate,
         now: Instant,
+        transcript_defaults: &crate::settings::Transcript,
     ) {
         let is_visible = self.visible_place() == Some(&Place::Ready(id.clone()));
         // An update for a session that `lott` does not know changes nothing.
@@ -877,7 +878,9 @@ impl Sessions {
             session.unread = true;
         }
         match update {
-            SessionUpdate::Subagent(update) => self.subagent(id, *update, time, now),
+            SessionUpdate::Subagent(update) => {
+                self.subagent(id, *update, time, now, transcript_defaults)
+            }
             update => {
                 session.apply(update, time, now);
                 self.refresh_child(&id);
@@ -893,6 +896,7 @@ impl Sessions {
         update: SubagentUpdate,
         time: Option<SystemTime>,
         now: Instant,
+        transcript_defaults: &crate::settings::Transcript,
     ) {
         let child = update.session;
         let child_id = child.clone();
@@ -910,6 +914,8 @@ impl Sessions {
         let replay = time.is_none();
         let session = self.sessions.entry(child.clone()).or_insert_with(|| {
             let mut session = Session::child(child, parent);
+            // A child view is a new session view: it has the detail of the settings.
+            session.transcript.detail = transcript_defaults.detail;
             session.announced_at = (!replay).then_some(now);
             session
         });

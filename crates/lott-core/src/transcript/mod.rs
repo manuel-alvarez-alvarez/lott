@@ -64,8 +64,9 @@ pub struct TranscriptView {
     pub thoughts: Thoughts,
     pub detail: Detail,
     pub item_detail: HashMap<usize, Detail>,
-    /// The Explored rows that the user opened or folded, by the item of their
-    /// first tool call. A row with no entry follows the detail: open in full detail.
+    /// The Explored rows and the run rows that the user opened or folded, by
+    /// the item of their first tool call. A row with no entry follows the
+    /// detail: open in full detail.
     pub(crate) explored_open: HashMap<usize, bool>,
     /// The item of the cursor of the viewer.
     pub(crate) viewer_cursor: usize,
@@ -79,7 +80,7 @@ impl Default for TranscriptView {
     fn default() -> Self {
         TranscriptView {
             thoughts: Thoughts::Folded,
-            detail: Detail::Compact,
+            detail: Detail::default(),
             item_detail: HashMap::new(),
             explored_open: HashMap::new(),
             viewer_cursor: 0,
@@ -140,8 +141,9 @@ struct RowAnchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpacingKind {
     Hidden,
-    /// A tool row or an Explored row. Its first row or its last row can be a
-    /// row of a body: the body has one empty row above it and one below it.
+    /// A tool row, an Explored row or a run row. Its first row or its last
+    /// row can be a row of a body: the body has one empty row above it and
+    /// one below it.
     ToolCall {
         starts_body: bool,
         ends_body: bool,
@@ -152,13 +154,15 @@ enum SpacingKind {
     Other,
 }
 
-fn spacing_kind(item: &Item, rows: &[TranscriptRow]) -> SpacingKind {
+fn spacing_kind(item: &Item, rows: &[TranscriptRow], role: ExploreRole) -> SpacingKind {
     if rows.is_empty() {
         return SpacingKind::Hidden;
     }
     match item {
-        // A `think` tool call shows as a thought.
-        Item::ToolCall(call) if call.kind == ToolKind::Think => SpacingKind::Other,
+        // A `think` tool call shows as a thought, except in a run row.
+        Item::ToolCall(call) if call.kind == ToolKind::Think && !role.in_run() => {
+            SpacingKind::Other
+        }
         Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall {
             starts_body: rows.first().is_some_and(|row| row.body),
             ends_body: rows.last().is_some_and(|row| row.body),
@@ -265,11 +269,13 @@ impl LayoutCache {
                     first,
                     last,
                     open: true,
+                    ..
                 }
                 | ExploreRole::Member {
                     first,
                     last,
                     open: true,
+                    ..
                 } if idx == last => (first..=last)
                     .map(|at| session.timeline.revision_of(at))
                     .max()
@@ -315,7 +321,7 @@ impl LayoutCache {
                     ..*ctx
                 };
                 let rows = render_item(item, item_ctx);
-                let spacing = spacing_kind(item, &rows);
+                let spacing = spacing_kind(item, &rows, role);
                 let row_offsets = rows.iter().map(|r| r.source_offset).collect();
                 let entry = CachedItem {
                     revision: rev,
@@ -690,10 +696,11 @@ fn render_following(
             && newest == Some(idx)
             && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
         let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
+        let role = role_with(items, idx, view, &mut group);
         let item_ctx = ItemContext {
             thoughts: view.thoughts,
             detail: eff_detail,
-            role: role_with(items, idx, view, &mut group),
+            role,
             thought_streams: streaming,
             dimmed: session.is_dimmed(idx),
             ..*ctx
@@ -702,7 +709,7 @@ fn render_following(
         if item_rows.is_empty() {
             continue;
         }
-        let sp = spacing_kind(item, &item_rows);
+        let sp = spacing_kind(item, &item_rows, role);
         let sep_after = needs_separator(sp, next_spacing);
         if sep_after {
             chunks_rev.push((idx, vec![TranscriptRow::empty()]));
@@ -723,7 +730,7 @@ fn render_following(
     let has_rows_above_rendered = if accumulated > viewport {
         true
     } else {
-        (0..earliest_idx).any(|i| item_shows_row(&items[i], view.thoughts))
+        (0..earliest_idx).any(|i| item_shows_row(&items[i], view.thoughts, view.detail))
     };
 
     // Assemble rows in forward order with `(item_idx, is_first_row_of_item)`.
@@ -884,10 +891,7 @@ fn render_scrolled(
 
     // `↓ N new` row on the last transcript row while not loading and `N >= 1`.
     if !session.is_loading() && seen_items < items.len() {
-        let new_count = items[seen_items..]
-            .iter()
-            .filter(|item| item_shows_row(item, view.thoughts))
-            .count();
+        let new_count = new_items(items, seen_items, view);
         if new_count >= 1 {
             let arrow = if options.ascii { "v" } else { "↓" };
             let text = crate::safety::truncate_to_width_ellipsis(
@@ -916,6 +920,25 @@ fn render_scrolled(
     }
 
     TranscriptFrame { rows, text_width }
+}
+
+/// The count of the items from `seen` that show a row. A tool call of a
+/// folded run row shows none: its run row shows for it, and counts once.
+fn new_items(items: &[Item], seen: usize, view: &TranscriptView) -> usize {
+    let mut memo = None;
+    (seen..items.len())
+        .filter(|&idx| item_shows_row(&items[idx], view.thoughts, view.detail))
+        .filter(|&idx| {
+            !matches!(
+                role_with(items, idx, view, &mut memo),
+                ExploreRole::Member {
+                    open: false,
+                    run: true,
+                    ..
+                }
+            )
+        })
+        .count()
 }
 
 /// The sticky row has no half row: the row under it, when it is the half row
@@ -1003,18 +1026,27 @@ fn group_is_open(view: &TranscriptView, first: usize) -> bool {
         .unwrap_or(view.detail == Detail::Full)
 }
 
-/// The first and the last item of the Explored row that holds the tool call `idx`.
+/// Whether the rows of a group of `view` are run rows: the detail is quiet.
+fn runs(view: &TranscriptView) -> bool {
+    view.detail == Detail::Quiet
+}
+
+/// The first and the last item of the Explored row or of the run row that
+/// holds the tool call `idx`.
 ///
 /// An Explored row holds the reads, the searches and the fetches that follow
-/// each other with no item that shows a row between them. An item that shows
-/// no row, such as a hidden thought, does not end it.
+/// each other with no item that shows a row between them. A run row of quiet
+/// detail holds the tool calls of each kind by the same rule. An item that
+/// shows no row, such as a hidden thought, does not end it.
 fn group_around(
     items: &[Item],
     idx: usize,
     view: &TranscriptView,
     memo: &mut Option<(usize, usize)>,
 ) -> Option<(usize, usize)> {
-    let explores = |item: &Item| matches!(item, Item::ToolCall(call) if tool::explores(&call.kind));
+    let run = runs(view);
+    let explores =
+        |item: &Item| matches!(item, Item::ToolCall(call) if tool::groups(&call.kind, run));
     if !items.get(idx).is_some_and(explores) {
         return None;
     }
@@ -1027,7 +1059,7 @@ fn group_around(
     for back in (0..idx).rev() {
         match &items[back] {
             item if explores(item) => first = back,
-            other if item_shows_row(other, view.thoughts) => break,
+            other if item_shows_row(other, view.thoughts, view.detail) => break,
             _ => {}
         }
     }
@@ -1035,7 +1067,7 @@ fn group_around(
     for (next, item) in items.iter().enumerate().skip(idx + 1) {
         match item {
             item if explores(item) => last = next,
-            other if item_shows_row(other, view.thoughts) => break,
+            other if item_shows_row(other, view.thoughts, view.detail) => break,
             _ => {}
         }
     }
@@ -1055,10 +1087,21 @@ fn role_with(
         None => ExploreRole::Outside,
         Some((first, last)) => {
             let open = group_is_open(view, first);
+            let run = runs(view);
             if idx == first {
-                ExploreRole::Lead { first, last, open }
+                ExploreRole::Lead {
+                    first,
+                    last,
+                    open,
+                    run,
+                }
             } else {
-                ExploreRole::Member { first, last, open }
+                ExploreRole::Member {
+                    first,
+                    last,
+                    open,
+                    run,
+                }
             }
         }
     }
@@ -1104,7 +1147,7 @@ pub(crate) fn viewer_stops(session: &Session) -> Vec<Stop> {
     let roles = all_roles(items, view);
     let mut stops = Vec::new();
     for (item, role) in roles.into_iter().enumerate() {
-        if !item_shows_row(&items[item], view.thoughts) {
+        if !item_shows_row(&items[item], view.thoughts, view.detail) {
             continue;
         }
         match role {
@@ -1168,20 +1211,46 @@ pub(crate) fn viewer_cursor(session: &Session) -> Option<usize> {
 }
 
 /// The tool calls that the cursor of the viewer stands for: the tool calls of
-/// an Explored row, and the tool call of a tool row or of a child row.
+/// an Explored row or of a run row, and the tool call of a tool row or of a
+/// child row.
 pub(crate) fn viewer_calls(session: &Session) -> Vec<usize> {
     let Some(stop) = viewer_stop(session) else {
         return Vec::new();
     };
     let items = session.timeline.items();
     match role_at(items, stop.item, &session.transcript) {
-        ExploreRole::Lead { first, last, .. } if stop.explored => (first..=last)
+        ExploreRole::Lead {
+            first, last, run, ..
+        } if stop.explored => (first..=last)
             .filter(
-                |&idx| matches!(&items[idx], Item::ToolCall(call) if tool::explores(&call.kind)),
+                |&idx| matches!(&items[idx], Item::ToolCall(call) if tool::groups(&call.kind, run)),
             )
             .collect(),
         _ => vec![stop.item],
     }
+}
+
+/// The tool calls of [`viewer_calls`]. On a run row the open ones go first,
+/// each part in the order of the timeline. On each other row the order is the
+/// order of the timeline.
+pub(crate) fn viewer_calls_open_first(session: &Session) -> Vec<usize> {
+    if !viewer_on_run(session) {
+        return viewer_calls(session);
+    }
+    let items = session.timeline.items();
+    let is_open =
+        |&idx: &usize| matches!(&items[idx], Item::ToolCall(call) if call.status.is_open());
+    let (mut open, rest): (Vec<usize>, Vec<usize>) =
+        viewer_calls(session).into_iter().partition(is_open);
+    open.extend(rest);
+    open
+}
+
+/// Whether the cursor of the viewer is on a run row of quiet detail.
+pub(crate) fn viewer_on_run(session: &Session) -> bool {
+    viewer_stop(session).is_some_and(|stop| {
+        stop.explored && role_at(session.timeline.items(), stop.item, &session.transcript).in_run()
+    })
 }
 
 /// Put the cursor of the viewer on `stop`.
@@ -1206,8 +1275,9 @@ pub(crate) fn viewer_move(session: &mut Session, movement: CursorMove) {
     set_stop(session, stops[target]);
 }
 
-/// `view.toggle_item`: on an Explored row, open it in place or fold it. On a
-/// tool row or another row, open or fold the detail of that item.
+/// `view.toggle_item`: on an Explored row or a run row, open it in place or
+/// fold it. On a tool row, a child row or another row, open or fold the
+/// detail of that item.
 pub(crate) fn viewer_toggle_item(session: &mut Session) {
     let Some(stop) = viewer_stop(session) else {
         return;
@@ -1216,9 +1286,9 @@ pub(crate) fn viewer_toggle_item(session: &mut Session) {
 }
 
 /// Open or fold the item `cursor`. With `explored`, the item is the first tool
-/// call of an Explored row, and the row opens or folds. A tool call of a
-/// folded Explored row opens it. Another item shows full detail when it
-/// shows folded detail.
+/// call of an Explored row or of a run row, and the row opens or folds. A
+/// tool call of a folded row opens it. Another item shows full detail when
+/// it shows folded detail, and the detail of the view when it shows full detail.
 pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, explored: bool) {
     let view = &session.transcript;
     let items = session.timeline.items();
@@ -1241,14 +1311,15 @@ pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, explored: boo
         .get(&cursor)
         .copied()
         .unwrap_or(view.detail);
-    let next = match current {
-        Detail::Compact => Detail::Full,
-        Detail::Full => Detail::Compact,
+    let next = match (current, view.detail) {
+        (Detail::Full, Detail::Full) => Detail::Compact,
+        (Detail::Full, folded) => folded,
+        _ => Detail::Full,
     };
     view.item_detail.insert(cursor, next);
 }
 
-/// Open the Explored row of the item `idx`, so that its child rows show.
+/// Open the Explored row or the run row of the item `idx`, so that its child rows show.
 pub(crate) fn open_group_of(session: &mut Session, idx: usize) {
     let view = &session.transcript;
     if let Some((first, _)) = group_around(session.timeline.items(), idx, view, &mut None) {
@@ -1256,25 +1327,31 @@ pub(crate) fn open_group_of(session: &mut Session, idx: usize) {
     }
 }
 
-/// `view.toggle_all`: open each Explored row and each tool call when one
-/// shows folded detail. If not, fold each tool call and each Explored row.
+/// `view.toggle_all`: open each Explored row, each run row and each tool call
+/// when one shows folded detail. If not, fold each tool call and each row.
 pub(crate) fn viewer_toggle_all(session: &mut Session) {
+    let run = runs(&session.transcript);
+    let roles = all_roles(session.timeline.items(), &session.transcript);
     let calls: Vec<usize> = session
         .timeline
         .items()
         .iter()
         .enumerate()
-        .filter(|(_, item)| match item {
-            // A shown `think` tool call is a card with no detail to toggle.
+        .filter(|&(idx, item)| match item {
+            // A shown `think` tool call is a card with no detail to toggle. In
+            // a run row it is a child row.
             Item::ToolCall(call) if call.kind == ToolKind::Think => {
-                session.transcript.thoughts != Thoughts::Shown
+                run || session.transcript.thoughts != Thoughts::Shown
             }
             Item::ToolCall(_) => true,
-            _ => false,
+            // In quiet detail, each other item with a detail opens and folds too.
+            other => {
+                run && item_shows_row(other, session.transcript.thoughts, Detail::Quiet)
+                    && item_has_detail(session, idx, roles[idx])
+            }
         })
         .map(|(idx, _)| idx)
         .collect();
-    let roles = all_roles(session.timeline.items(), &session.transcript);
     let view = &mut session.transcript;
     let folded = roles.iter().any(|role| {
         matches!(
@@ -1283,9 +1360,11 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
         )
     }) || calls
         .iter()
-        .any(|idx| view.item_detail.get(idx).copied().unwrap_or(view.detail) == Detail::Compact);
+        .any(|idx| view.item_detail.get(idx).copied().unwrap_or(view.detail) != Detail::Full);
     let next = if folded {
         Detail::Full
+    } else if run {
+        Detail::Quiet
     } else {
         Detail::Compact
     };
@@ -1296,6 +1375,43 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
     }
     for idx in calls {
         view.item_detail.insert(idx, next);
+    }
+}
+
+/// Whether the item `idx` has a detail that `view.toggle_item` opens and folds.
+pub(crate) fn item_has_detail(session: &Session, idx: usize, role: ExploreRole) -> bool {
+    use crate::model::{CompactionStatus, ContentBlock, ResourceBody};
+    let view = &session.transcript;
+    let text_resource = |blocks: &[ContentBlock]| {
+        blocks.iter().any(|block| {
+            matches!(
+                block,
+                ContentBlock::Resource {
+                    body: ResourceBody::Text(_),
+                    ..
+                }
+            )
+        })
+    };
+    match &session.timeline.items()[idx] {
+        // A `think` tool call shows as a thought, except in a run row.
+        Item::ToolCall(call) if call.kind == ToolKind::Think => {
+            role.in_run() || view.thoughts != Thoughts::Shown
+        }
+        Item::ToolCall(_) | Item::ShellCommand(_) => true,
+        Item::Message(m) if m.kind == MessageKind::Thought => {
+            view.thoughts != Thoughts::Shown || text_resource(&m.content)
+        }
+        Item::Message(m) => text_resource(&m.content),
+        Item::SessionMessage(m) => text_resource(&m.content),
+        Item::Compaction(c) => {
+            c.status == CompactionStatus::Completed && blocks::summary_line_count(&c.summary) > 0
+        }
+        Item::Subagent(child) => session
+            .child_summaries
+            .get(child)
+            .is_some_and(|summary| summary.preview.is_some()),
+        _ => false,
     }
 }
 

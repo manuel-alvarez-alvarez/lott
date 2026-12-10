@@ -146,7 +146,7 @@ fn row_text(buffer: &Buffer, y: u16) -> String {
 // Scenario: transcript > Order of items > Late update of an earlier tool call
 #[test]
 fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", tool_call("t1", Some("Run check"), None)));
     state.update(update("s1", agent_chunk(None, "Done")));
@@ -173,7 +173,7 @@ fn late_update_changes_earlier_tool_call_in_place_above_later_message() {
 // Scenario: transcript > Chunks with a message ID > Two messages that interleave
 #[test]
 fn interleaved_message_ids_assemble_in_first_seen_order() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(Some("m1"), "A1")));
     state.update(update("s1", agent_chunk(Some("m2"), "B1")));
@@ -214,13 +214,13 @@ fn thought_and_agent_message_sharing_an_id_render_as_two_items() {
 // Scenario: transcript > Chunks without a message ID > Chunk after an item with an ID
 #[test]
 fn chunks_without_message_id_join_or_split_by_last_item_rules() {
-    let mut joined = State::default();
+    let mut joined = State::new(compact_settings(), Vec::new());
     joined.update(opened("s1"));
     joined.update(update("s1", agent_chunk(None, "Hel")));
     joined.update(update("s1", agent_chunk(None, "lo")));
     assert_eq!(transcript_rows(&joined, 40, 10)[0], " ◇  Hello");
 
-    let mut split_by_tool = State::default();
+    let mut split_by_tool = State::new(compact_settings(), Vec::new());
     split_by_tool.update(opened("s1"));
     split_by_tool.update(update("s1", agent_chunk(None, "A")));
     split_by_tool.update(update(
@@ -239,7 +239,7 @@ fn chunks_without_message_id_join_or_split_by_last_item_rules() {
         ]
     );
 
-    let mut after_id = State::default();
+    let mut after_id = State::new(compact_settings(), Vec::new());
     after_id.update(opened("s1"));
     after_id.update(update("s1", agent_chunk(Some("m1"), "A")));
     after_id.update(update("s1", agent_chunk(None, "B")));
@@ -252,7 +252,7 @@ fn chunks_without_message_id_join_or_split_by_last_item_rules() {
 // Scenario: transcript > Blocks of one message > Text in three chunks
 #[test]
 fn three_text_chunks_join_with_no_separator_on_one_line() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(Some("m1"), "one")));
     state.update(update("s1", agent_chunk(Some("m1"), " two")));
@@ -264,7 +264,7 @@ fn three_text_chunks_join_with_no_separator_on_one_line() {
 // Scenario: transcript > Blocks of one message > Image between two texts
 #[test]
 fn image_block_between_texts_shows_on_its_own_line_between_them() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(Some("m1"), "Before")));
     state.update(update(
@@ -299,7 +299,7 @@ fn image_block_between_texts_shows_on_its_own_line_between_them() {
 // Scenario: transcript > Prompt of the user in the timeline > Agent that sends no echo
 #[test]
 fn user_prompt_shows_before_agent_answer_without_echo() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "fix the test");
     state.update(key("enter"));
@@ -321,7 +321,7 @@ fn user_prompt_shows_before_agent_answer_without_echo() {
 // Scenario: transcript > User chunks at other times > User chunk after the answer started
 #[test]
 fn user_chunks_outside_prompt_echo_form_distinct_messages() {
-    let mut replay = State::default();
+    let mut replay = State::new(compact_settings(), Vec::new());
     replay.update(opened("s1"));
     replay.update(replayed("s1", user_chunk(None, "hello")));
     replay.update(replayed("s1", agent_chunk(None, "hi")));
@@ -339,7 +339,7 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
         ]
     );
 
-    let mut after_answer = State::default();
+    let mut after_answer = State::new(compact_settings(), Vec::new());
     after_answer.update(opened("s1"));
     typed(&mut after_answer, "a");
     after_answer.update(key("enter"));
@@ -362,7 +362,7 @@ fn user_chunks_outside_prompt_echo_form_distinct_messages() {
 // Scenario: transcript > Look of a user message > Markdown marks in a prompt
 #[test]
 fn user_message_shows_literal_markdown_marks_and_user_background() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "use **bold** and # here");
     state.update(key("enter"));
@@ -385,7 +385,7 @@ fn user_message_shows_literal_markdown_marks_and_user_background() {
 // Scenario: transcript > Look of a user message > Prompt with two lines
 #[test]
 fn second_line_of_user_message_starts_in_column_4_with_user_background() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "first");
     state.update(key("ctrl+j"));
@@ -419,7 +419,7 @@ fn second_line_of_user_message_starts_in_column_4_with_user_background() {
 // Scenario: transcript > Attachments in a user message > File and image
 #[test]
 fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -462,7 +462,7 @@ fn user_message_shows_relative_file_chip_and_numbered_image_chip() {
 // Scenario: transcript > Attachments in a user message > File outside the session directory
 #[test]
 fn user_message_shows_absolute_path_for_file_outside_session_directory() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -485,7 +485,7 @@ fn user_message_shows_absolute_path_for_file_outside_session_directory() {
 // Scenario: transcript > Markdown in an agent message > Markdown table
 #[test]
 fn agent_message_renders_every_construct_of_the_markdown_table() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -590,7 +590,7 @@ soft2
     assert!(lines.contains(&"<b>x</b>".to_owned()));
 
     // Also verify ASCII variants (`- a`, `> q`, `-`).
-    let mut ascii_settings = Settings::default();
+    let mut ascii_settings = compact_settings();
     ascii_settings.ui.ascii = true;
     let mut ascii_state = State::new(ascii_settings, Vec::new());
     ascii_state.update(opened("s1"));
@@ -605,7 +605,7 @@ soft2
 // Scenario: transcript > Markdown in an agent message > Construct that is not in the table
 #[test]
 fn unsupported_markdown_constructs_show_as_source_text() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "Water is H~2~O[^1]")));
 
@@ -615,7 +615,7 @@ fn unsupported_markdown_constructs_show_as_source_text() {
 // Scenario: transcript > Markdown of a message that is not complete > Open code fence
 #[test]
 fn open_code_fence_shows_label_and_code_with_no_backticks() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "```rust\nfn main() {")));
 
@@ -637,7 +637,7 @@ fn open_code_fence_shows_label_and_code_with_no_backticks() {
 // Scenario: transcript > Markdown of a message that is not complete > Open bold
 #[test]
 fn open_bold_shows_text_in_bold_with_no_asterisks() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "**impor")));
 
@@ -650,7 +650,7 @@ fn open_bold_shows_text_in_bold_with_no_asterisks() {
 // Scenario: transcript > Markdown of a message that is not complete > Fence that closes later
 #[test]
 fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -668,7 +668,7 @@ fn fence_that_closes_in_later_chunk_renders_following_text_outside_block() {
 // Scenario: transcript > Code blocks > Long line
 #[test]
 fn code_block_wraps_200_character_line_across_3_rows_at_width_80() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     let long_code: String = (0..200)
         .map(|i| char::from(b'a' + (i % 26) as u8))
@@ -692,7 +692,7 @@ fn code_block_wraps_200_character_line_across_3_rows_at_width_80() {
 // Scenario: transcript > Code blocks > Block with no label
 #[test]
 fn code_block_without_language_shows_code_background_and_no_label_row() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.theme = Some("dark".into());
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -711,7 +711,7 @@ fn code_block_without_language_shows_code_background_and_no_label_row() {
 #[test]
 fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     // Known label (`golang`).
-    let mut known = State::default();
+    let mut known = State::new(compact_settings(), Vec::new());
     known.update(opened("s1"));
     known.update(update(
         "s1",
@@ -727,7 +727,7 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     );
 
     // Unknown language (`zzz`).
-    let mut unknown = State::default();
+    let mut unknown = State::new(compact_settings(), Vec::new());
     unknown.update(opened("s1"));
     unknown.update(update("s1", agent_chunk(None, "```zzz\nx := \"a\"\n```")));
     let t_unknown = draw(&unknown, 40, 10);
@@ -738,7 +738,7 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
     assert_eq!(unknown_colours.len(), 1);
 
     // Setting is off.
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.transcript.syntax_highlight = false;
     let mut off = State::new(settings, Vec::new());
     off.update(opened("s1"));
@@ -755,7 +755,7 @@ fn syntax_colour_applies_only_for_known_languages_when_enabled() {
 // Scenario: transcript > Tables > Table that fits
 #[test]
 fn table_that_fits_uses_widest_cell_widths_without_wrapping() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -771,7 +771,7 @@ fn table_that_fits_uses_widest_cell_widths_without_wrapping() {
 // Scenario: transcript > Tables > Wide cell
 #[test]
 fn table_with_wide_cell_keeps_narrow_column_and_wraps_wide_column_within_width() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     let two_hundred = "w".repeat(200);
     state.update(update(
@@ -799,7 +799,7 @@ fn table_with_wide_cell_keeps_narrow_column_and_wraps_wide_column_within_width()
 // Scenario: transcript > Tables as stacked records > Ten columns on a narrow screen
 #[test]
 fn ten_column_table_on_40_col_screen_renders_as_stacked_records() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     let headers = (1..=10)
         .map(|i| format!("C{i}"))
@@ -889,7 +889,7 @@ fn non_text_blocks_render_each_row_of_the_block_table() {
             type_name: "video".into(),
         },
     ];
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     for block in blocks {
         state.update(update(
@@ -921,7 +921,7 @@ fn non_text_blocks_render_each_row_of_the_block_table() {
 // Scenario: transcript > Embedded text resource > Open an embedded text
 #[test]
 fn embedded_text_resource_opens_in_full_detail_with_extension_syntax_colour() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.transcript.detail = Detail::Full;
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -1014,7 +1014,7 @@ fn transcript_rows_at(state: &State, columns: u16, rows: u16, now: Instant) -> V
 // Scenario: transcript > Thought modes > Hidden thought
 #[test]
 fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
-    let mut shown_settings = Settings::default();
+    let mut shown_settings = compact_settings();
     shown_settings.transcript.thoughts = Thoughts::Shown;
     let mut shown = State::new(shown_settings, Vec::new());
     shown.update(opened("s1"));
@@ -1026,7 +1026,7 @@ fn shown_thoughts_render_dim_italic_and_hidden_thoughts_take_no_row() {
     assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
     assert!(buf[(4, 0)].modifier.contains(Modifier::ITALIC));
 
-    let mut hidden_settings = Settings::default();
+    let mut hidden_settings = compact_settings();
     hidden_settings.transcript.thoughts = Thoughts::Hidden;
     let mut hidden = State::new(hidden_settings, Vec::new());
     hidden.update(opened("s1"));
@@ -1074,7 +1074,6 @@ fn thoughts_toggle_updates_visible_session_and_footer_only() {
 
 // Scenario: transcript > Detail of a session view > Full detail shows a folded thought
 // Scenario: transcript > Detail toggle > Toggle to full detail
-// Scenario: transcript > Detail toggle > Other session keeps its detail
 #[test]
 fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
     let mut state = folded_thoughts();
@@ -1108,7 +1107,7 @@ fn detail_toggle_shows_folded_thought_and_keeps_other_session_compact() {
 // Scenario: transcript > Text width > Limit larger than the screen
 #[test]
 fn ui_max_width_clamps_transcript_wrapping_to_smaller_of_screen_and_limit() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.max_width = 80;
     let mut wide = State::new(settings.clone(), Vec::new());
     wide.update(opened("s1"));
@@ -1146,7 +1145,7 @@ fn ui_max_width_clamps_transcript_wrapping_to_smaller_of_screen_and_limit() {
 // Scenario: transcript > Scroll actions > Scroll while a permission dialog is open
 #[test]
 fn follow_scroll_and_new_items_row_work_on_the_screen() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(Event::Resize {
         columns: 60,
         rows: 25,
@@ -1233,7 +1232,7 @@ fn follow_scroll_and_new_items_row_work_on_the_screen() {
 // Scenario: transcript > Resize > Resize while the view follows
 #[test]
 fn resize_preserves_top_character_when_scrolled_and_end_when_following() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(Event::Resize {
         columns: 100,
         rows: 14,
@@ -1286,7 +1285,7 @@ fn resize_preserves_top_character_when_scrolled_and_end_when_following() {
 // Scenario: transcript > Sticky prompt > Prompt in view
 #[test]
 fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
-    let mut short = State::default();
+    let mut short = State::new(compact_settings(), Vec::new());
     short.update(opened("s1"));
     typed(&mut short, "hi");
     short.update(key("enter"));
@@ -1298,7 +1297,7 @@ fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
         "shown once when in view"
     );
 
-    let mut long = State::default();
+    let mut long = State::new(compact_settings(), Vec::new());
     long.update(opened("s1"));
     typed(&mut long, "explain the port race");
     long.update(key("enter"));
@@ -1318,7 +1317,7 @@ fn sticky_prompt_shows_dim_when_scrolled_off_and_not_when_prompt_is_in_view() {
 // Scenario: transcript > Notes > Note kinds
 #[test]
 fn notes_show_kind_marks_dim_information_and_ascii_forms() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     for kind in [NoteKind::Information, NoteKind::Warning, NoteKind::Error] {
         state.update(update(
@@ -1346,7 +1345,7 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
     "#);
     assert!(buf[(4, 0)].modifier.contains(Modifier::DIM));
 
-    let mut ascii_settings = Settings::default();
+    let mut ascii_settings = compact_settings();
     ascii_settings.ui.ascii = true;
     let mut ascii_state = State::new(ascii_settings, Vec::new());
     ascii_state.update(opened("s1"));
@@ -1372,7 +1371,7 @@ fn notes_show_kind_marks_dim_information_and_ascii_forms() {
 // Scenario: transcript > Space between items > Message, two tool calls, message
 #[test]
 fn spacing_leaves_one_empty_row_around_messages_and_two_touching_tool_rows() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "First")));
     // Two tool calls of kind `other` with no content: two tool rows that touch.
@@ -1410,7 +1409,7 @@ fn spacing_leaves_one_empty_row_around_messages_and_two_touching_tool_rows() {
 // Scenario: transcript > Empty session > First item
 #[test]
 fn empty_session_shows_hint_until_first_item_arrives() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
 
     let empty = draw(&state, 40, 11);
@@ -1438,7 +1437,7 @@ fn empty_session_shows_hint_until_first_item_arrives() {
 // Scenario: transcript > Session that loads > End of a load
 #[test]
 fn session_load_shows_end_and_no_new_indicator_on_completion() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(Event::Resize {
         columns: 60,
         rows: 24,
@@ -1490,7 +1489,7 @@ fn one_chunk_in_10000_item_timeline_writes_fewer_than_two_screens_of_bytes() {
         }
     }
 
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(Event::Resize {
         columns: 80,
         rows: 24,
@@ -1533,7 +1532,7 @@ fn one_chunk_in_10000_item_timeline_writes_fewer_than_two_screens_of_bytes() {
 
 #[test]
 fn agent_text_in_transcript_passes_through_content_safety_clean_functions() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1559,7 +1558,7 @@ fn agent_text_in_transcript_passes_through_content_safety_clean_functions() {
 // Scenario: transcript > Notices from the agent > Warning notice
 #[test]
 fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1598,7 +1597,7 @@ fn warning_notice_renders_with_bold_title_description_below_and_no_dialog() {
 // Scenario: transcript > Notices from the agent > Unknown severity and Markdown marks
 #[test]
 fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1619,7 +1618,7 @@ fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
     assert_eq!(buf[(1, 0)].fg, Color::Blue);
     assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
 
-    let mut ascii_settings = Settings::default();
+    let mut ascii_settings = compact_settings();
     ascii_settings.ui.ascii = true;
     let mut ascii_state = State::new(ascii_settings, Vec::new());
     ascii_state.update(opened("s1"));
@@ -1637,7 +1636,7 @@ fn unknown_severity_notice_renders_info_mark_and_plain_text_without_markdown() {
 // Scenario: transcript > Notices from the agent > Error notice during a turn
 #[test]
 fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(running("s1"));
     state.update(update(
@@ -1661,7 +1660,7 @@ fn error_notice_during_running_turn_keeps_running_activity_and_shows_error_mark(
 // Scenario: transcript > Notices are not history > Session opened again
 #[test]
 fn session_reloaded_without_notice_in_replay_clears_notice_from_screen() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1687,7 +1686,7 @@ fn session_reloaded_without_notice_in_replay_clears_notice_from_screen() {
 #[test]
 fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner() {
     let t0 = Instant::now();
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update_at(opened("s1"), t0);
     let statuses = [
         ("c1", CompactionStatus::InProgress, None),
@@ -1750,7 +1749,7 @@ fn compaction_items_render_every_row_of_the_compaction_table_and_animate_spinner
 // Scenario: transcript > Compaction items > Summary in chunks and then replaced
 #[test]
 fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -1806,7 +1805,7 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
     );
 
     // ASCII mode uses `>` and `v` for folded/open summary blocks.
-    let mut ascii_settings = Settings::default();
+    let mut ascii_settings = compact_settings();
     ascii_settings.ui.ascii = true;
     let mut ascii = State::new(ascii_settings, Vec::new());
     ascii.update(opened("s1"));
@@ -1833,7 +1832,7 @@ fn compaction_summary_folds_when_compact_and_renders_markdown_when_open() {
 // Scenario: transcript > Compaction items > Earlier items stay
 #[test]
 fn compaction_keeps_ten_earlier_items_on_screen_and_shows_after_them() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     for i in 1..=10 {
         state.update(update(
@@ -1864,7 +1863,7 @@ fn compaction_keeps_ten_earlier_items_on_screen_and_shows_after_them() {
 
 /// A state with folded thoughts, the setting that these tests check.
 fn folded_thoughts() -> State {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
     State::new(settings, Vec::new())
 }
@@ -1873,7 +1872,7 @@ fn folded_thoughts() -> State {
 
 /// A session with the custom theme `rgb` at the depth `truecolor`.
 fn rgb_with(edit: impl FnOnce(&mut Settings)) -> State {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.theme = Some(rgb_theme::NAME.into());
     settings.ui.colors = lott_core::settings::Colors::TrueColor;
     settings.ui.animations = false;
@@ -1895,7 +1894,7 @@ const JADE: Color = Color::Rgb(0x3f, 0xd6, 0xa0);
 // Scenario: transcript > Look of a user message > Plane as wide as the text
 #[test]
 fn the_plane_of_a_user_message_covers_column_0_to_the_last_column() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "hi");
     state.update(key("enter"));
@@ -1914,7 +1913,7 @@ fn the_plane_of_a_user_message_covers_column_0_to_the_last_column() {
 // Scenario: transcript > Look of a user message > Plane under each row of a wrapped message
 #[test]
 fn the_plane_is_under_each_row_of_a_wrapped_message() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     // At 52 columns the text column has 47 cells, and the prompt wraps to two rows.
     state
@@ -1941,7 +1940,7 @@ fn the_plane_is_under_each_row_of_a_wrapped_message() {
 // Scenario: transcript > Look of a user message > Block at the smallest screen
 #[test]
 fn the_block_fits_the_smallest_screen() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "fix");
     state.update(key("enter"));
@@ -1958,7 +1957,7 @@ fn the_block_fits_the_smallest_screen() {
 // Scenario: transcript > Half rows of a user message > Block at 60 columns
 #[test]
 fn the_block_at_60_columns_matches_the_sketch() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state
         .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
@@ -1988,7 +1987,7 @@ fn the_block_at_60_columns_matches_the_sketch() {
 // Scenario: transcript > Half rows of a user message > Half rows at the smallest screen
 #[test]
 fn the_half_rows_fit_the_smallest_screen() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "fix");
     state.update(key("enter"));
@@ -2005,7 +2004,7 @@ fn the_half_rows_fit_the_smallest_screen() {
 // Scenario: transcript > Space between items > User message between two agent messages
 #[test]
 fn the_half_rows_take_the_place_of_the_empty_rows() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update("s1", agent_chunk(None, "a")));
     state.update(update("s1", user_chunk(None, "b")));
@@ -2027,7 +2026,7 @@ fn the_half_rows_take_the_place_of_the_empty_rows() {
 // Scenario: transcript > Space between items > User message after a body
 #[test]
 fn the_half_row_follows_a_body_with_no_empty_row() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -2077,7 +2076,7 @@ fn the_card_of_a_thought_is_a_plane_as_wide_as_its_widest_row() {
 // Scenario: tool-calls > Row of a tool call > Row with two facts
 #[test]
 fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.animations = false;
     settings.transcript.detail = Detail::Full;
     let mut state = State::new(settings, Vec::new());
@@ -2124,7 +2123,7 @@ fn a_tool_row_ends_with_the_status_icon_and_the_duration_at_the_right_edge() {
 // Scenario: tool-calls > Row of a tool call > Row with no fact
 #[test]
 fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
-    let mut state = State::new(Settings::default(), Vec::new());
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     let base = Instant::now();
     let call = |status| {
@@ -2159,7 +2158,7 @@ fn a_tool_row_with_no_fact_ends_with_only_the_status_icon() {
 // Requirement: transcript > Gutter of each item: the icon form `nerd`.
 #[test]
 fn the_gutter_shows_the_nerd_font_icons_with_ui_icons_nerd() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.icons = lott_core::settings::Icons::Nerd;
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -2176,7 +2175,7 @@ fn the_gutter_shows_the_nerd_font_icons_with_ui_icons_nerd() {
 // Requirement: transcript > Gutter of each item: each glyph has an ASCII form.
 #[test]
 fn the_gutter_shows_only_ascii_with_ui_ascii() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.ascii = true;
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -2291,7 +2290,7 @@ fn each_part_of_the_transcript_takes_its_colour_from_its_role() {
 // Scenario: transcript > Time of a user message > Time on the plane
 #[test]
 fn the_time_is_on_the_plane() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state
         .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
@@ -2313,7 +2312,7 @@ fn the_time_is_on_the_plane() {
 // Scenario: transcript > Attachments in a user message > Attachments on the plane
 #[test]
 fn the_attachments_are_on_the_plane() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state.update(update(
         "s1",
@@ -2354,7 +2353,7 @@ fn the_attachments_are_on_the_plane() {
 // Scenario: transcript > Plane of the sticky prompt > Sticky row on the plane
 #[test]
 fn the_sticky_row_is_on_the_plane_with_no_half_row() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     state
         .set_wall_time(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(14 * 3600 + 2 * 60));
@@ -2379,7 +2378,7 @@ fn the_sticky_row_is_on_the_plane_with_no_half_row() {
 // Scenario: transcript > Plane of the sticky prompt > Sticky row at the smallest screen
 #[test]
 fn the_sticky_row_fits_the_smallest_screen() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     // The prompt of the scenario has 35 characters, which fit the 35 columns of
     // the text column. One more word makes the row end with `…`.
@@ -2579,7 +2578,7 @@ fn the_icons_of_an_explored_row_have_their_nerd_font_unicode_and_ascii_forms() {
     ];
     for (icons, ascii, (run, open, kind, status)) in table {
         let settings = |detail| {
-            let mut settings = Settings::default();
+            let mut settings = compact_settings();
             settings.ui.icons = icons;
             settings.ui.ascii = ascii;
             settings.transcript.detail = detail;
@@ -2616,7 +2615,7 @@ fn the_icons_of_an_explored_row_have_their_nerd_font_unicode_and_ascii_forms() {
 // Requirement: tool-calls > Tool row that waits for the user: the bar `|` in ASCII.
 #[test]
 fn the_bar_of_a_tool_row_that_waits_has_an_ascii_form() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.ascii = true;
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -2657,7 +2656,7 @@ fn text_content(text: &str) -> Field<Vec<lott_core::model::ToolContent>> {
 }
 
 fn settings_of(detail: Detail) -> Settings {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.ui.animations = false;
     settings.ui.icons = lott_core::settings::Icons::Unicode;
     settings.transcript.detail = detail;
@@ -4043,6 +4042,36 @@ fn row_at_the_smallest_screen() {
     assert_eq!(row.get(39), None, "column 39 is empty");
 }
 
+// Scenario: tool-calls > Opened run row > Child row at the smallest screen
+#[test]
+fn child_row_at_the_smallest_screen() {
+    let mut state = rows_state(Detail::Quiet, |_| {});
+    let base = Instant::now();
+    state.update_at(
+        call(
+            "a",
+            "Edit src/lib.rs",
+            ToolKind::Edit,
+            ToolStatus::InProgress,
+            |_| {},
+        ),
+        base,
+    );
+    state.update_at(
+        status_of("a", ToolStatus::Completed),
+        base + Duration::from_millis(1200),
+    );
+    // The viewer opens the run row, and its child row stays in the transcript.
+    for name in ["f3", "enter", "esc"] {
+        state.update(key(name));
+    }
+    let rows = transcript_rows(&state, 40, 10);
+    let row: Vec<char> = rows[1].chars().collect();
+    assert_eq!(row[4], '✎');
+    assert_eq!(row[6..21].iter().collect::<String>(), "Edit src/lib.rs");
+    assert_eq!(row[33..39].iter().collect::<String>(), "✓ 1.2s");
+}
+
 // Scenario: tool-calls > Full detail > Long output in full detail
 #[test]
 fn long_output_in_full_detail() {
@@ -4268,7 +4297,7 @@ fn the_row_under_a_cut_diff_names_the_key_of_the_hint_rule() {
 // Scenario: transcript > Blocks that are not text > Resource link in full detail
 #[test]
 fn a_resource_link_in_full_detail_shows_its_uri_and_its_description() {
-    let mut settings = Settings::default();
+    let mut settings = compact_settings();
     settings.transcript.detail = Detail::Full;
     let mut state = State::new(settings, Vec::new());
     state.update(opened("s1"));
@@ -4302,7 +4331,7 @@ fn a_resource_link_in_full_detail_shows_its_uri_and_its_description() {
 // Scenario: app-shell > Gutter and text column > Plane in the last column
 #[test]
 fn the_plane_and_the_half_row_of_a_user_message_reach_the_last_column() {
-    let mut state = State::default();
+    let mut state = State::new(compact_settings(), Vec::new());
     state.update(opened("s1"));
     typed(&mut state, "hi");
     state.update(key("enter"));
@@ -4312,4 +4341,12 @@ fn the_plane_and_the_half_row_of_a_user_message_reach_the_last_column() {
     assert_eq!(buffer[(79, 1)].symbol(), " ");
     assert_eq!(buffer[(79, 1)].bg, Color::DarkGray);
     assert_eq!(buffer[(79, 0)].symbol(), "▄");
+}
+
+/// The default settings with compact detail: a scenario that names no detail
+/// starts in compact detail.
+fn compact_settings() -> Settings {
+    let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
+    settings
 }

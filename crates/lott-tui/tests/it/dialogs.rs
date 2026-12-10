@@ -74,7 +74,8 @@ fn option(id: &str, name: &str, kind: OptionKind) -> PermissionOption {
     }
 }
 
-fn base_state(settings: Settings, columns: u16, rows: u16, now: Instant) -> State {
+fn base_state(mut settings: Settings, columns: u16, rows: u16, now: Instant) -> State {
+    settings.transcript.detail = lott_core::settings::Detail::Compact;
     let mut state = State::new(settings, Vec::new());
     state.update_at(Event::Resize { columns, rows }, now);
     state.update_at(

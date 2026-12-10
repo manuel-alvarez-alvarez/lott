@@ -183,6 +183,7 @@ use lott_core::model::{
 
 fn state_in(form: &str) -> State {
     let mut settings = Settings::default();
+    settings.transcript.detail = lott_core::settings::Detail::Compact;
     match form {
         "nerd" => settings.ui.icons = Icons::Nerd,
         "unicode" => settings.ui.icons = Icons::Unicode,

@@ -416,10 +416,28 @@ pub(crate) fn code_blocks(text: &str) -> Vec<CodeBlock> {
 
 /// The lines that the search reads for `item`: the lines of full detail, with
 /// no wrap. It reads a folded thought and not a thought in the `hidden` mode.
-pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -> Vec<String> {
-    if thoughts == Thoughts::Hidden && is_thought(item) {
+/// In quiet detail a tool call is a child row of a run row: its lines are the
+/// lines of a shown child row, also for a `think` tool call.
+pub(crate) fn search_lines(
+    item: &Item,
+    session: &Session,
+    thoughts: Thoughts,
+    detail: Detail,
+) -> Vec<String> {
+    let child = detail == Detail::Quiet && matches!(item, Item::ToolCall(_));
+    if thoughts == Thoughts::Hidden && is_thought(item) && !child {
         return Vec::new();
     }
+    let role = if child {
+        ExploreRole::Member {
+            first: 0,
+            last: 0,
+            open: true,
+            run: true,
+        }
+    } else {
+        ExploreRole::Outside
+    };
     let ctx = ItemContext {
         session,
         session_cwd: session.cwd.as_deref(),
@@ -429,7 +447,7 @@ pub(crate) fn search_lines(item: &Item, session: &Session, thoughts: Thoughts) -
         message_label: &|_| "Session message".to_owned(),
         thoughts: Thoughts::Shown,
         detail: Detail::Full,
-        role: ExploreRole::Outside,
+        role,
         band_diff: None,
         now: None,
         thought_streams: false,

@@ -186,7 +186,7 @@ fn an_empty_file_gives_the_default_of_each_row() {
     assert_eq!(s.ui.mouse, Mouse::On);
     assert_eq!(s.ui.hyperlinks, Switch::Auto);
     assert_eq!(s.ui.max_width, 0);
-    assert_eq!(s.transcript.detail, Detail::Compact);
+    assert_eq!(s.transcript.detail, Detail::Quiet);
     assert_eq!(s.transcript.thoughts, Thoughts::Folded);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.transcript.failed_output_lines, 20);
@@ -344,6 +344,19 @@ fn the_output_settings_keep_their_ranges() {
     assert_eq!(s.transcript.failed_output_lines, 20);
     assert_eq!(s.transcript.tool_output_lines, 5);
     assert_eq!(s.shell.output_lines, 5);
+}
+
+// Scenario: configuration > Settings > Settings table
+#[test]
+fn transcript_detail_reads_quiet_compact_and_full() {
+    for (text, detail) in [
+        ("quiet", Detail::Quiet),
+        ("compact", Detail::Compact),
+        ("full", Detail::Full),
+    ] {
+        let home = Home::with_file(&format!("[transcript]\ndetail = \"{text}\"\n"));
+        assert_eq!(home.load().config.settings().transcript.detail, detail);
+    }
 }
 
 // Scenario: configuration > Settings > Value from the file

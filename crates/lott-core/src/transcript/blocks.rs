@@ -84,7 +84,7 @@ pub(crate) struct ItemContext<'a> {
 pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRow> {
     let mut rows = match item {
         Item::Message(msg) => match msg.kind {
-            MessageKind::User => render_user_message(msg, ctx.session_cwd, ctx.options),
+            MessageKind::User => render_user_message(msg, ctx.session_cwd, ctx.detail, ctx.options),
             MessageKind::Agent => render_rich_message(
                 &msg.content,
                 SpanStyle::role(SpanRole::Agent),
@@ -201,13 +201,18 @@ fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
             },
             options,
         )),
-        Item::ToolCall(call) if call.kind == ToolKind::Think => {
+        Item::ToolCall(call) if call.kind == ToolKind::Think && !ctx.role.in_run() => {
             Some(gutter_icon(Icon::Thought, SpanRole::Thought, options))
         }
         Item::ToolCall(call) => match ctx.role {
             ExploreRole::Lead { open: true, .. } => {
                 Some(gutter_icon(Icon::Open, SpanRole::Accent, options))
             }
+            ExploreRole::Lead {
+                open: false,
+                run: true,
+                ..
+            } => Some(gutter_icon(Icon::Folded, SpanRole::Gutter, options)),
             ExploreRole::Lead { open: false, .. } => {
                 Some(gutter_icon(Icon::EXPLORED, SpanRole::Gutter, options))
             }
@@ -261,12 +266,15 @@ fn time_fact(msg: &Message, options: RenderOptions) -> Vec<TranscriptSpan> {
     )]
 }
 
-/// Whether `item` shows at least one row under `thoughts_mode`.
-pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts) -> bool {
+/// Whether `item` shows at least one row under `thoughts_mode` and `detail`.
+/// A tool call of a folded run row counts: its run row shows.
+pub(crate) fn item_shows_row(item: &Item, thoughts_mode: Thoughts, detail: Detail) -> bool {
     match item {
         Item::Message(msg) if msg.kind == MessageKind::Thought => thoughts_mode != Thoughts::Hidden,
-        // A `think` tool call shows as a thought.
-        Item::ToolCall(call) if call.kind == ToolKind::Think => thoughts_mode != Thoughts::Hidden,
+        // A `think` tool call shows as a thought, and in quiet detail in a run row.
+        Item::ToolCall(call) if call.kind == ToolKind::Think => {
+            detail == Detail::Quiet || thoughts_mode != Thoughts::Hidden
+        }
         Item::Message(_)
         | Item::Note(_)
         | Item::Notice(_)
@@ -316,6 +324,7 @@ pub(super) fn group_blocks(blocks: &[ContentBlock]) -> Vec<Segment<'_>> {
 fn render_user_message(
     msg: &Message,
     session_cwd: Option<&Path>,
+    detail: Detail,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     if options.width == 0 {
@@ -344,14 +353,25 @@ fn render_user_message(
                         user_style,
                     )]);
                 }
+                // A file shows as a chip. An embedded file with text opens to
+                // its text in full detail.
                 ContentBlock::ResourceLink { uri, .. } | ContentBlock::Resource { uri, .. }
-                    if is_file_uri(uri) =>
+                    if is_file_uri(uri)
+                        && (detail != Detail::Full
+                            || !matches!(
+                                block,
+                                ContentBlock::Resource {
+                                    body: ResourceBody::Text(_),
+                                    ..
+                                }
+                            )) =>
                 {
                     let chip = format_file_chip(uri, session_cwd, display);
                     logical_lines.push(vec![TranscriptSpan::new(chip, user_style)]);
                 }
                 other => {
-                    for row in render_non_text_block(other, Detail::Compact, options, 0).0 {
+                    // An embedded text resource opens in full detail.
+                    for row in render_non_text_block(other, detail, options, 0).0 {
                         let spans = row
                             .spans
                             .into_iter()
@@ -654,7 +674,7 @@ pub(super) fn render_non_text_block(
                     } else {
                         format!("{line_count} lines")
                     };
-                    if detail == Detail::Compact {
+                    if detail != Detail::Full {
                         let arrow = Icon::Folded.glyph(options.icons);
                         let header = format!("{arrow} {clean_uri} ({lines_word})");
                         wrap_words(
@@ -1155,7 +1175,7 @@ fn render_compaction(
             } else {
                 format!("{line_count} lines")
             };
-            if detail == Detail::Compact {
+            if detail != Detail::Full {
                 let arrow = Icon::Folded.glyph(options.icons);
                 let header = format!("{arrow} Summary ({lines_word})");
                 let (header_rows, _) = wrap_words(

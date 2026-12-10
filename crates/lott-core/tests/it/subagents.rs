@@ -1330,6 +1330,7 @@ fn the_search_of_the_viewer_in_a_child_view_runs_on_the_items_of_the_child() {
 #[test]
 fn the_detail_toggle_in_a_child_view_changes_the_detail_of_the_child_only() {
     let mut settings = Settings::default();
+    settings.transcript.detail = Detail::Compact;
     settings.transcript.thoughts = lott_core::settings::Thoughts::Folded;
     settings.ui.animations = false;
     let mut state = State::new(settings, Vec::new());

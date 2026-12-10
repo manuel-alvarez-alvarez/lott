@@ -316,3 +316,29 @@ fn v_opens_the_export_text_in_the_editor_and_the_changes_do_not_reach_the_timeli
         "the composer is not the target"
     );
 }
+
+// Requirement accessibility > Wording of the screen reader mode: the plain text
+// source has each tool call and no run row, at each detail level.
+#[test]
+fn the_export_text_of_quiet_detail_has_each_tool_call_and_no_run_row() {
+    let mut state = started(|settings| {
+        settings.transcript.detail = lott_core::settings::Detail::Quiet;
+    });
+    for (id, title) in [("t1", "Edit a.rs"), ("t2", "Edit b.rs")] {
+        state.update(update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from(id),
+            title: Field::Value(title.into()),
+            kind: Field::Value(lott_core::model::ToolKind::Edit),
+            status: Field::Value(ToolStatus::Completed),
+            ..ToolCallUpdate::default()
+        }))));
+    }
+
+    let lines = export_lines(&state);
+
+    assert!(position(&lines, "## Tool: Edit a.rs") < position(&lines, "## Tool: Edit b.rs"));
+    assert!(
+        lines.iter().all(|line| !line.contains("Edited")),
+        "{lines:?}"
+    );
+}

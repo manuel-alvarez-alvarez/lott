@@ -349,7 +349,7 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "transcript.detail_toggle",
-        description: "Change between compact and full detail",
+        description: "Change to the next detail level",
         slash: None,
         argument: None,
         command: true,

@@ -265,7 +265,7 @@ pub struct TranscriptRow {
     pub plane_width: usize,
     /// The bar in column 0 of the row, such as the bar of a row that waits for the user.
     pub bar: Option<TranscriptSpan>,
-    /// The row is an Explored row.
+    /// The row is an Explored row or a run row.
     pub explored: bool,
     /// The row is a half row of a user message. It has no span.
     pub half: Option<HalfRow>,

@@ -74,7 +74,11 @@ const SWITCHES: &[(&str, Switch)] = &[
     ("on", Switch::On),
     ("off", Switch::Off),
 ];
-const DETAILS: &[(&str, Detail)] = &[("compact", Detail::Compact), ("full", Detail::Full)];
+const DETAILS: &[(&str, Detail)] = &[
+    ("quiet", Detail::Quiet),
+    ("compact", Detail::Compact),
+    ("full", Detail::Full),
+];
 const THOUGHTS: &[(&str, Thoughts)] = &[
     ("folded", Thoughts::Folded),
     ("shown", Thoughts::Shown),
