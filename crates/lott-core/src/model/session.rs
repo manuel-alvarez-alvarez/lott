@@ -627,12 +627,13 @@ impl Session {
 
     /// Whether a tool call of the timeline is in progress.
     /// Whether a tool call shows an elapsed time that changes each second:
-    /// an open read, search or fetch of an Explored row that is not from a
+    /// an open tool call of a run row of quiet detail that is not from a
     /// replay, or a child that works.
     pub fn has_running_time(&self) -> bool {
+        let quiet = self.transcript.detail == crate::settings::Detail::Quiet;
         let open_call = self.timeline.items().iter().any(|item| {
             matches!(item, Item::ToolCall(call)
-                if crate::transcript::tool::explores(&call.kind)
+                if quiet
                     && call.status.is_open()
                     && !call.timing.replayed)
         });

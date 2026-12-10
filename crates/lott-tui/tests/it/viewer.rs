@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use insta::assert_snapshot;
 use lott_core::model::{
     AnchorEntity, AnchorPosition, CompactionUpdate, ContentBlock, CursorAnchor, CursorUpdate,
     Field, MessageKind, Note, NoteKind, SessionEvent, SessionMessageUpdate, SessionUpdate,
@@ -651,59 +650,6 @@ fn c_on_a_note_shows_no_code_block_here() {
     assert_eq!(state.footer_message(), Some("No code block here"));
 }
 
-// Scenario: tool-calls > Tool rows in the viewer > Open an Explored row
-#[test]
-fn open_an_explored_row() {
-    let mut state = sized(40, 12);
-    tool(
-        &mut state,
-        "a",
-        "Read a",
-        ToolKind::Read,
-        ToolStatus::Completed,
-    );
-    tool(
-        &mut state,
-        "b",
-        "Read b",
-        ToolKind::Read,
-        ToolStatus::Completed,
-    );
-    press(&mut state, "f3");
-    let terminal = draw(&state, 40, 12);
-    assert_snapshot!(terminal.backend(), @r#"
-    "── Transcript ─────────── item 1 of 1 ──"
-    "▌⌕  Explored 2 files                  ✓ "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    "                                        "
-    " Enter open  [ ] tool  a all  Esc close "
-    "────────────────────────────────────────"
-    " »                                    ⏎ "
-    "────────────────────────────────────────"
-    "                                        "
-    "#);
-
-    press(&mut state, "enter");
-    let terminal = draw(&state, 40, 12);
-    assert_snapshot!(terminal.backend(), @r#"
-        "── Transcript ─────────── item 1 of 3 ──"
-        "▌▾  Explored 2 files                  ✓ "
-        "▌   ≡ Read a                          ✓ "
-        "▌   ≡ Read b                          ✓ "
-        "                                        "
-        "                                        "
-        "                                        "
-        " Enter fold  [ ] tool  a all  Esc close "
-        "────────────────────────────────────────"
-        " »                                    ⏎ "
-        "────────────────────────────────────────"
-        "                                        "
-    "#);
-}
-
 // Requirement: transcript > Search matches (the search reads a line before its wrap)
 #[test]
 fn a_match_that_crosses_a_wrapped_row_is_highlighted_in_both_rows() {
@@ -747,10 +693,11 @@ fn c_copies_an_indented_code_block() {
     assert!(copy.label.starts_with("Copied 2 lines"));
 }
 
-// Requirement: tool-calls > Tool rows in the viewer: the child rows of an opened Explored row are items.
+// Requirement: tool-calls > Run rows in the viewer: the child rows of an opened run row are items.
 #[test]
-fn the_selected_explored_row_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
+fn the_selected_run_row_marks_each_of_its_rows_with_the_bar_in_the_role_accent() {
     let mut state = state_with(60, 12, |settings| {
+        settings.transcript.detail = Detail::Quiet;
         settings.ui.theme = Some(rgb_theme::NAME.into());
         settings.ui.colors = lott_core::settings::Colors::TrueColor;
     });
@@ -781,7 +728,7 @@ fn the_selected_explored_row_marks_each_of_its_rows_with_the_bar_in_the_role_acc
             "accent, row {y}"
         );
     }
-    // The cursor moves to the first child row: the Explored row has no bar.
+    // The cursor moves to the first child row: the run row has no bar.
     press(&mut state, "down");
     let terminal = draw(&state, 60, 12);
     let buffer = terminal.backend().buffer();
@@ -915,65 +862,7 @@ fn sketch_run(state: &mut State) {
     );
 }
 
-// Requirement: tool-calls > Opened Explored row: one child row for each tool call, with no body.
-#[test]
-fn the_child_rows_of_an_opened_explored_row_touch() {
-    let mut state = state_with(52, 12, |s| {
-        s.ui.icons = lott_core::settings::Icons::Unicode;
-        s.transcript.detail = Detail::Full;
-    });
-    for id in ["a", "b", "c"] {
-        tool(
-            &mut state,
-            id,
-            &format!("Read {id}"),
-            ToolKind::Read,
-            ToolStatus::Completed,
-        );
-    }
-    press(&mut state, "f3");
-    let rows = screen(&state, 52, 12);
-    assert_eq!(
-        rows[1..5],
-        [
-            " ▾  Explored 3 files                              ✓",
-            "    ≡ Read a                                      ✓",
-            "    ≡ Read b                                      ✓",
-            "▌   ≡ Read c                                      ✓",
-        ]
-    );
-}
-
-// Scenario: tool-calls > Opened Explored row > Child row at the smallest screen
-#[test]
-fn child_row_at_the_smallest_screen() {
-    use std::time::{Duration, Instant};
-    let mut state = state_with(40, 10, |s| {
-        s.ui.icons = lott_core::settings::Icons::Unicode;
-        s.transcript.detail = Detail::Full;
-    });
-    let base = Instant::now();
-    for (status, at) in [(ToolStatus::InProgress, 0), (ToolStatus::Completed, 1200)] {
-        state.update_at(
-            update(SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
-                id: ToolCallId::from("a"),
-                title: Field::Value("Read src/lib.rs".into()),
-                kind: Field::Value(ToolKind::Read),
-                status: Field::Value(status),
-                ..ToolCallUpdate::default()
-            }))),
-            base + Duration::from_millis(at),
-        );
-    }
-    press(&mut state, "f3");
-    let row: Vec<char> = screen(&state, 40, 10)[2].chars().collect();
-    assert_eq!(row[4], '≡');
-    assert_eq!(row[6..21].iter().collect::<String>(), "Read src/lib.rs");
-    assert_eq!(row[33..39].iter().collect::<String>(), "✓ 1.2s");
-    assert_eq!(row.get(39), None, "column 39 is empty");
-}
-
-// Requirement: tool-calls > Tool rows in the viewer: each tool row is one item, with its body.
+// Requirement: tool-calls > Open and fold a tool row: each tool row is one item, with its body.
 #[test]
 fn the_bar_marks_each_row_of_a_selected_tool_row_with_its_body() {
     let mut state = state_with(52, 24, |s| {
@@ -999,40 +888,7 @@ fn the_bar_marks_each_row_of_a_selected_tool_row_with_its_body() {
     }
 }
 
-// Scenario: tool-calls > Opened Explored row > Explored row opened with Enter
-#[test]
-fn explored_row_opened_with_enter() {
-    let mut state = state_with(60, 12, |s| s.ui.icons = lott_core::settings::Icons::Unicode);
-    tool(
-        &mut state,
-        "a",
-        "Read src/parser.rs",
-        ToolKind::Read,
-        ToolStatus::Completed,
-    );
-    tool(
-        &mut state,
-        "b",
-        "Search for parse",
-        ToolKind::Search,
-        ToolStatus::Completed,
-    );
-    press(&mut state, "f3");
-    press(&mut state, "enter");
-    let rows = screen(&state, 60, 12);
-    assert_eq!(rows[1].chars().nth(1), Some('▾'));
-    let from_column_4 = |row: &str| row.chars().skip(4).collect::<String>();
-    assert!(
-        from_column_4(&rows[2]).starts_with("≡ Read src/parser.rs"),
-        "{rows:?}"
-    );
-    assert!(
-        from_column_4(&rows[3]).starts_with("⌕ Search for parse"),
-        "{rows:?}"
-    );
-}
-
-// Scenario: tool-calls > Tool rows in the viewer > Count of the items
+// Scenario: tool-calls > Open and fold a tool row > Count of the items
 #[test]
 fn count_of_the_items() {
     let mut state = sized(60, 20);
@@ -1063,7 +919,7 @@ fn count_of_the_items() {
     press(&mut state, "f3");
     press(&mut state, "up");
     assert!(
-        title(&state, 60, 20).ends_with(" item 4 of 5 ──"),
+        title(&state, 60, 20).ends_with(" item 5 of 6 ──"),
         "{}",
         status(&state, 60, 20)
     );

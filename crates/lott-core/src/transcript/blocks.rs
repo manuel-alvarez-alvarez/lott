@@ -24,7 +24,7 @@ use super::style::{
     WordBg,
 };
 use super::syntax::{Language, highlight_code};
-use super::tool::{ExploreRole, render_tool_call};
+use super::tool::{RunRole, render_tool_call};
 use super::wrap::{wrap_code_line, wrap_words, wrap_words_prefixed};
 use crate::safety::{StyledSpan, TerminalStyle};
 
@@ -47,7 +47,7 @@ pub fn format_binary_size(bytes: u64) -> String {
 /// Per-item rendering inputs: the frame, the view of the item and its place in a group.
 #[derive(Clone, Copy)]
 pub(crate) struct ItemContext<'a> {
-    /// The session of the item: the timeline of an Explored row, and its requests.
+    /// The session of the item: the timeline of a run row, and its requests.
     pub session: &'a Session,
     pub session_cwd: Option<&'a Path>,
     pub terminals: &'a HashMap<TerminalId, Terminal>,
@@ -61,7 +61,7 @@ pub(crate) struct ItemContext<'a> {
     pub thoughts: Thoughts,
     pub detail: Detail,
     /// The place of a tool call in its run.
-    pub role: ExploreRole,
+    pub role: RunRole,
     /// The tool call whose diff the band shows. Its rows show no diff line.
     pub band_diff: Option<&'a ToolCallId>,
     /// The time of the frame. A row that works shows the time since its start.
@@ -130,7 +130,7 @@ pub(crate) fn render_item(item: &Item, ctx: ItemContext<'_>) -> Vec<TranscriptRo
     }
     if let Some(position) = ctx.fork
         && !rows.is_empty()
-        && !matches!(ctx.role, ExploreRole::Lead { open: false, .. })
+        && !matches!(ctx.role, RunRole::Lead { open: false, .. })
     {
         let at = rows
             .iter()
@@ -203,19 +203,14 @@ fn item_gutter(item: &Item, ctx: ItemContext<'_>) -> Option<TranscriptSpan> {
             Some(gutter_icon(Icon::Thought, SpanRole::Thought, options))
         }
         Item::ToolCall(call) => match ctx.role {
-            ExploreRole::Lead { open: true, .. } => {
+            RunRole::Lead { open: true, .. } => {
                 Some(gutter_icon(Icon::Open, SpanRole::Accent, options))
             }
-            ExploreRole::Lead {
-                open: false,
-                run: true,
-                ..
-            } => Some(gutter_icon(Icon::Folded, SpanRole::Gutter, options)),
-            ExploreRole::Lead { open: false, .. } => {
-                Some(gutter_icon(Icon::EXPLORED, SpanRole::Gutter, options))
+            RunRole::Lead { open: false, .. } => {
+                Some(gutter_icon(Icon::Folded, SpanRole::Gutter, options))
             }
-            ExploreRole::Member { .. } => None,
-            ExploreRole::Outside => Some(gutter_icon(
+            RunRole::Member { .. } => None,
+            RunRole::Outside => Some(gutter_icon(
                 Icon::of_kind(&call.kind),
                 SpanRole::Gutter,
                 options,

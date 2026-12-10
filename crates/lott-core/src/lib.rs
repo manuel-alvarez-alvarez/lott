@@ -6172,7 +6172,7 @@ impl State {
         };
         session.transcript.detail = next;
         session.transcript.item_detail.clear();
-        session.transcript.explored_open.clear();
+        session.transcript.run_open.clear();
         self.reanchor_on_screen();
         self.show_message(msg.to_owned());
     }

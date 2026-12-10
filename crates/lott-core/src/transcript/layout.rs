@@ -18,7 +18,7 @@ use crate::settings::{Detail, Settings, Thoughts};
 
 use super::blocks::{ItemContext, child_elapsed, render_item, think_elapsed};
 use super::style::{RenderOptions, TranscriptRow};
-use super::tool::{ExploreRole, group_calls, open_seconds};
+use super::tool::{RunRole, group_calls, open_seconds};
 use super::{Face, TIME_COLUMNS, TranscriptView, all_roles, effective_text_width};
 
 thread_local! {
@@ -100,7 +100,7 @@ impl Scene<'_> {
             message_label: self.message_label,
             thoughts: session.transcript.thoughts,
             detail: session.transcript.detail,
-            role: ExploreRole::Outside,
+            role: RunRole::Outside,
             band_diff: self.face.band_diff,
             now: self.face.now,
             thought_streams: false,
@@ -122,11 +122,9 @@ pub(crate) struct RowAnchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SpacingKind {
     Hidden,
-    /// A tool row, an Explored row or a run row. Its first row or its last
-    /// row can be a row of a body: the body has one empty row above it and
-    /// one below it.
+    /// A tool row or a run row. Its last row can be a row of a body: the
+    /// body has one empty row below it.
     ToolCall {
-        starts_body: bool,
         ends_body: bool,
     },
     Note,
@@ -135,7 +133,7 @@ pub(super) enum SpacingKind {
     Other,
 }
 
-pub(super) fn spacing_kind(item: &Item, rows: &[TranscriptRow], role: ExploreRole) -> SpacingKind {
+pub(super) fn spacing_kind(item: &Item, rows: &[TranscriptRow], role: RunRole) -> SpacingKind {
     if rows.is_empty() {
         return SpacingKind::Hidden;
     }
@@ -145,7 +143,6 @@ pub(super) fn spacing_kind(item: &Item, rows: &[TranscriptRow], role: ExploreRol
             SpacingKind::Other
         }
         Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall {
-            starts_body: rows.first().is_some_and(|row| row.body),
             ends_body: rows.last().is_some_and(|row| row.body),
         },
         Item::Note(_) => SpacingKind::Note,
@@ -163,9 +160,7 @@ pub(super) fn needs_separator(prev: SpacingKind, curr: SpacingKind) -> bool {
         return false;
     }
     match (prev, curr) {
-        (SpacingKind::ToolCall { ends_body, .. }, SpacingKind::ToolCall { starts_body, .. }) => {
-            ends_body || starts_body
-        }
+        (SpacingKind::ToolCall { ends_body }, SpacingKind::ToolCall { .. }) => ends_body,
         (SpacingKind::Note, SpacingKind::Note) => false,
         _ => true,
     }
@@ -213,7 +208,7 @@ struct RowKey {
     /// The revision of the item. A row of a group has the newest revision of
     /// the group.
     revision: u64,
-    role: ExploreRole,
+    role: RunRole,
     override_detail: Option<Detail>,
     /// The item is a thought that still streams.
     streaming: bool,
@@ -261,7 +256,7 @@ struct Stamp {
     version: u64,
     streaming: Option<usize>,
     item_detail: HashMap<usize, Detail>,
-    explored_open: HashMap<usize, bool>,
+    run_open: HashMap<usize, bool>,
     dimmed: Vec<Range<usize>>,
     waiting: Vec<Waiting>,
     band_diff: Option<ToolCallId>,
@@ -280,7 +275,7 @@ impl Stamp {
             version: session.timeline.version(),
             streaming,
             item_detail: view.item_detail.clone(),
-            explored_open: view.explored_open.clone(),
+            run_open: view.run_open.clone(),
             dimmed: session.dimmed_ranges().to_vec(),
             waiting: waiting(session)
                 .map(|(call, command)| (call.clone(), command.cloned()))
@@ -305,17 +300,11 @@ fn streaming_item(session: &Session) -> Option<usize> {
     (thought && session.activity() == Activity::Running).then_some(newest)
 }
 
-/// The items whose tool calls show in the rows of the item `idx`: its group
-/// for the first row of the group, and for the last row of an opened one.
-fn group_range(role: ExploreRole, idx: usize) -> Option<RangeInclusive<usize>> {
+/// The items whose tool calls show in the rows of an item: its run for the
+/// first tool call of a run row.
+fn group_range(role: RunRole) -> Option<RangeInclusive<usize>> {
     match role {
-        ExploreRole::Lead { first, last, .. } => Some(first..=last),
-        ExploreRole::Member {
-            first,
-            last,
-            open: true,
-            ..
-        } if idx == last => Some(first..=last),
+        RunRole::Lead { first, last, .. } => Some(first..=last),
         _ => None,
     }
 }
@@ -372,7 +361,7 @@ impl<'a> Pass<'a> {
     /// The values that the rows of `item` take from the time. They are the
     /// values that [`render_item`] reads, so that a scroll and a frame at one
     /// time share the rows.
-    fn clock(&self, item: &Item, role: ExploreRole, streaming: bool) -> Option<Clock> {
+    fn clock(&self, item: &Item, role: RunRole, streaming: bool) -> Option<Clock> {
         let now = self.ctx.now;
         match item {
             Item::ToolCall(call) => self.tool_clock(call, role),
@@ -400,13 +389,11 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn tool_clock(&self, call: &ToolCall, role: ExploreRole) -> Option<Clock> {
+    fn tool_clock(&self, call: &ToolCall, role: RunRole) -> Option<Clock> {
         let calls = match role {
-            ExploreRole::Lead {
-                first, last, run, ..
-            } => group_calls(self.session, first, last, run),
+            RunRole::Lead { first, last, .. } => group_calls(self.session, first, last),
             // A member of a folded group shows no status.
-            ExploreRole::Member { open: false, .. } => return None,
+            RunRole::Member { open: false, .. } => return None,
             _ => vec![call],
         };
         if !calls.iter().any(|call| call.status.is_open()) {
@@ -423,16 +410,16 @@ impl<'a> Pass<'a> {
         Some(Clock {
             spinner: self.ctx.options.spinner.filter(|_| moves),
             // The row of one tool call shows no elapsed time while it works.
-            seconds: matches!(role, ExploreRole::Lead { .. })
+            seconds: matches!(role, RunRole::Lead { .. })
                 .then(|| open_seconds(&calls, self.ctx.now))
                 .flatten(),
         })
     }
 
-    fn key(&self, idx: usize, role: ExploreRole) -> RowKey {
+    fn key(&self, idx: usize, role: RunRole) -> RowKey {
         let session = self.session;
         let item = &session.timeline.items()[idx];
-        let group = group_range(role, idx);
+        let group = group_range(role);
         let revision = group
             .clone()
             .and_then(|group| group.map(|at| session.timeline.revision_of(at)).max())
@@ -656,7 +643,7 @@ impl LayoutCache {
         &mut self,
         pass: &Pass<'_>,
         idx: usize,
-        role: ExploreRole,
+        role: RunRole,
     ) -> Arc<Vec<TranscriptRow>> {
         let key = pass.key(idx, role);
         self.build(pass, idx, key, true)
@@ -710,7 +697,7 @@ impl LayoutCache {
         self.has_sep_before[idx]
     }
 
-    pub(super) fn role(&self, idx: usize) -> ExploreRole {
+    pub(super) fn role(&self, idx: usize) -> RunRole {
         self.items[idx].key.role
     }
 

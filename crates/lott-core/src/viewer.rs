@@ -139,22 +139,16 @@ impl State {
     /// call that runs and that the agent lets `lott` stop.
     fn cursor_tool_call_stop(&self) -> Option<Option<ModelCommand>> {
         let session = self.on_screen()?;
-        // An Explored row and a run row stand for their tool calls. On a run
-        // row the open tool calls go first. On an Explored row the tool calls
-        // that are not final go first.
-        let mut ordered: Vec<&crate::model::ToolCall> =
-            transcript::viewer_calls_open_first(session)
-                .into_iter()
-                .filter_map(|index| match &session.timeline.items()[index] {
-                    Item::ToolCall(call) => Some(call),
-                    _ => None,
-                })
-                .collect();
+        // A run row stands for its tool calls, and the open ones go first.
+        let ordered: Vec<&crate::model::ToolCall> = transcript::viewer_calls_open_first(session)
+            .into_iter()
+            .filter_map(|index| match &session.timeline.items()[index] {
+                Item::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
         if ordered.is_empty() {
             return None;
-        }
-        if !transcript::viewer_on_run(session) {
-            ordered.sort_by_key(|call| call.status.is_final());
         }
         let stop = ordered.into_iter().find_map(|call| {
             if call.can_cancel {
@@ -401,7 +395,7 @@ impl State {
             session,
             transcript::Stop {
                 item: found.item,
-                explored: false,
+                run: false,
             },
         );
         self.reanchor_on_screen();

@@ -17,7 +17,7 @@ use super::blocks::{
 use super::diff::display_path;
 use super::markdown::code_blocks_of;
 use super::style::RenderOptions;
-use super::tool::{ExploreRole, output_lines};
+use super::tool::{RunRole, output_lines};
 
 /// The width that a line of source gets: the lines do not wrap.
 const SOURCE_WIDTH: usize = 4096;
@@ -429,14 +429,9 @@ pub(crate) fn search_lines(
         return Vec::new();
     }
     let role = if child {
-        ExploreRole::Member {
-            first: 0,
-            last: 0,
-            open: true,
-            run: true,
-        }
+        RunRole::Member { open: true }
     } else {
-        ExploreRole::Outside
+        RunRole::Outside
     };
     let ctx = ItemContext {
         session,

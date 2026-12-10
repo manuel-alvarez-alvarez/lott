@@ -102,8 +102,8 @@ const TRANSCRIPT_IDS: [&str; 40] = [
     "transcript-table",
     "transcript-table-stacked",
     "transcript-thoughts",
-    "transcript-explored",
-    "transcript-exploring",
+    "transcript-tool-reads",
+    "transcript-tool-opened",
     "transcript-tool-rows",
     "transcript-tool-running",
     "transcript-tool-failed",
@@ -825,6 +825,50 @@ fn each_transcript_scene_draws() {
         let frame = rows(&gallery::draw(&scene, &base)).join("\n");
 
         assert!(frame.contains(scene.text), "{id}:\n{frame}");
+    }
+}
+
+// Scenario: gallery > Scenes of the group transcript > Scene table of the group transcript
+#[test]
+fn the_tool_scenes_show_each_read_on_its_own_row_and_an_opened_read() {
+    let reads = frame_of("transcript-tool-reads");
+    assert!(reads.contains("≡  Read src/lexer.rs"), "{reads}");
+    assert!(reads.contains("⌕  Search parse_expr"), "{reads}");
+    assert!(reads.contains("⇣  Fetch https://docs.rs/nom"), "{reads}");
+    assert!(reads.contains("≡  Read src/parser.rs"), "{reads}");
+    let opened = frame_of("transcript-tool-opened");
+    assert!(opened.contains("▷  cargo build"), "{opened}");
+    assert!(opened.contains("≡  Read src/parser.rs"), "{opened}");
+    assert!(opened.contains("fn parse_expr"), "{opened}");
+    assert!(opened.contains("Input"), "{opened}");
+    assert!(opened.contains("path: src/parser.rs"), "{opened}");
+    let story = frame_of("transcript-tool-rows");
+    assert!(story.contains("≡  Read src/parser.rs"), "{story}");
+    assert!(story.contains("≡  Read tests/parser.rs"), "{story}");
+    assert!(story.contains("⌕  Search parse_expr"), "{story}");
+    assert!(story.contains("✎  Edit src/parser.rs · +2 −1"), "{story}");
+    assert!(story.contains("test parses_a_number ... ok"), "{story}");
+    let kinds = frame_of("transcript-tool-kinds");
+    assert!(!kinds.contains("Fetch"), "{kinds}");
+    let diff = frame_of("transcript-tool-edit-diff");
+    assert!(diff.contains("read_value(14)"), "the whole diff: {diff}");
+}
+
+// Scenario: gallery > Scenes of the group transcript > Scenes that the change removed
+#[test]
+fn scenes_that_the_change_removed() {
+    let ids: Vec<String> = gallery::scenes()
+        .into_iter()
+        .map(|scene| scene.id)
+        .collect();
+    assert!(!ids.iter().any(|id| id == "transcript-explored"), "{ids:?}");
+    assert!(
+        !ids.iter().any(|id| id == "transcript-exploring"),
+        "{ids:?}"
+    );
+    for id in ids.iter().filter(|id| id.starts_with("transcript-")) {
+        let frame = frame_of(id);
+        assert!(!frame.contains("F4 review"), "{id}:\n{frame}");
     }
 }
 

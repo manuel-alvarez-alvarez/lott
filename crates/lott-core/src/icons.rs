@@ -99,10 +99,7 @@ impl Icon {
         }
     }
 
-    /// The icon of an Explored row: the icon of the kind `search`.
-    pub const EXPLORED: Icon = Icon::ToolSearch;
-
-    /// The icon of a status of a tool call or of an Explored row.
+    /// The icon of a status of a tool call or of a run row.
     pub const fn of_status(status: ToolStatus) -> Icon {
         match status {
             ToolStatus::Pending => Icon::Pending,

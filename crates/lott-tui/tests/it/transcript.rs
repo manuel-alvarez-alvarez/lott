@@ -2449,10 +2449,10 @@ fn column_of(buffer: &Buffer, y: u16, symbol: &str) -> u16 {
         .unwrap_or_else(|| panic!("no {symbol:?} in {:?}", row_text(buffer, y)))
 }
 
-// Requirement: tool-calls > Explored row: the Explored icon in column 1, the words from column 4.
-// Requirement: themes > Colour roles: the style of an Explored row comes from a role.
+// Requirement: tool-calls > Row of a tool call: the kind icon in column 1, the title from column 4.
+// Requirement: themes > Colour roles: the style of a tool row comes from a role.
 #[test]
-fn a_folded_explored_row_takes_its_styles_from_the_roles_gutter_tool_text_and_success() {
+fn a_read_row_takes_its_styles_from_the_roles_gutter_tool_text_and_success() {
     let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
@@ -2469,18 +2469,19 @@ fn a_folded_explored_row_takes_its_styles_from_the_roles_gutter_tool_text_and_su
     let terminal = draw(&state, 80, 12);
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 0)].symbol(), " ", "no bar: no request waits");
-    assert_eq!(buffer[(1, 0)].symbol(), "⌕");
+    assert_eq!(buffer[(1, 0)].symbol(), "≡");
     assert_eq!(buffer[(1, 0)].fg, DIM, "gutter");
-    assert!(row_text(buffer, 0).starts_with(" ⌕  Explored 2 files"));
+    assert!(row_text(buffer, 0).starts_with(" ≡  Read a"));
+    assert!(row_text(buffer, 1).starts_with(" ≡  Read b"));
     assert_eq!(buffer[(4, 0)].fg, DIM, "tool_text");
     let at = column_of(buffer, 0, "✓");
     assert_eq!(buffer[(at, 0)].fg, SUCCESS, "success");
     assert_eq!(buffer[(at + 1, 0)].symbol(), " ", "column 79 stays empty");
 }
 
-// Scenario: tool-calls > Status of an Explored row > Status table
+// Requirement: tool-calls > Row of a tool call: the status icon at the right edge.
 #[test]
-fn a_failed_explored_row_has_the_failed_icon_with_the_role_error() {
+fn a_failed_read_row_has_the_failed_icon_with_the_role_error() {
     let mut state = rgb_with(|_| {});
     state.update(call_of(
         "a",
@@ -2492,24 +2493,6 @@ fn a_failed_explored_row_has_the_failed_icon_with_the_role_error() {
     let buffer = terminal.backend().buffer();
     let at = column_of(buffer, 0, "✗");
     assert_eq!(buffer[(at, 0)].fg, ERROR);
-}
-
-// Requirement: tool-calls > Words of an Explored row: `Exploring` in the role `text` while a tool call is open.
-#[test]
-fn an_explored_row_that_works_has_its_words_in_the_role_text_and_the_accent_mark() {
-    let mut state = rgb_with(|_| {});
-    state.update(call_of(
-        "a",
-        "Read a",
-        lott_core::model::ToolKind::Read,
-        ToolStatus::InProgress,
-    ));
-    let terminal = draw(&state, 80, 12);
-    let buffer = terminal.backend().buffer();
-    assert!(row_text(buffer, 0).starts_with(" ⌕  Exploring Read a"));
-    assert_eq!(buffer[(4, 0)].fg, TEXT, "the open words have the role text");
-    let at = column_of(buffer, 0, "●");
-    assert_eq!(buffer[(at, 0)].fg, JADE, "accent");
 }
 
 // Scenario: tool-calls > Tool row that waits for the user > Waiting tool row
@@ -2534,49 +2517,19 @@ fn a_tool_row_that_waits_has_the_bar_and_the_words_in_the_role_attention() {
     assert_eq!(buffer[(at + 3, 0)].fg, AMBER, "the words `waits for you`");
 }
 
-// Requirement: tool-calls > Opened Explored row: the open item icon in column 1, and the child rows.
+// Requirement: icons > Icon set: the icons of a read row in each form.
 #[test]
-fn an_opened_explored_row_has_the_open_icon_in_the_accent_and_the_child_row_has_no_hairline() {
-    let mut state = rgb_with(|settings| settings.transcript.detail = Detail::Full);
-    state.update(call_of(
-        "a",
-        "Read a",
-        lott_core::model::ToolKind::Read,
-        ToolStatus::Completed,
-    ));
-    let terminal = draw(&state, 80, 12);
-    let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(1, 0)].symbol(), "▾");
-    assert_eq!(buffer[(1, 0)].fg, JADE, "accent");
-    assert_eq!(buffer[(4, 1)].symbol(), "≡", "the kind icon in column 4");
-    assert_eq!(buffer[(6, 1)].symbol(), "R", "the title from column 6");
-    assert!(
-        (0..80).all(|x| buffer[(x, 1)].symbol() != "│"),
-        "no hairline"
-    );
-}
-
-// Requirement: icons > Icon set: the icons of an Explored row in each form.
-#[test]
-fn the_icons_of_an_explored_row_have_their_nerd_font_unicode_and_ascii_forms() {
+fn the_icons_of_a_read_row_have_their_nerd_font_unicode_and_ascii_forms() {
     let table = [
         (
             lott_core::settings::Icons::Nerd,
             false,
-            ("\u{F0349}", "\u{F0140}", "\u{F09EE}", "\u{F05E1}"),
+            ("\u{F09EE}", "\u{F05E1}"),
         ),
-        (
-            lott_core::settings::Icons::Unicode,
-            false,
-            ("⌕", "▾", "≡", "✓"),
-        ),
-        (
-            lott_core::settings::Icons::Unicode,
-            true,
-            ("s", "v", "r", "+"),
-        ),
+        (lott_core::settings::Icons::Unicode, false, ("≡", "✓")),
+        (lott_core::settings::Icons::Unicode, true, ("r", "+")),
     ];
-    for (icons, ascii, (run, open, kind, status)) in table {
+    for (icons, ascii, (kind, status)) in table {
         let settings = |detail| {
             let mut settings = compact_settings();
             settings.ui.icons = icons;
@@ -2592,23 +2545,16 @@ fn the_icons_of_an_explored_row_have_their_nerd_font_unicode_and_ascii_forms() {
                 ToolStatus::Completed,
             )
         };
-        // Folded.
-        let mut state = State::new(settings(Detail::Compact), Vec::new());
-        state.update(opened("s1"));
-        state.update(call());
-        let terminal = draw(&state, 80, 12);
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(1, 0)].symbol(), run, "the Explored icon");
-        let at = column_of(buffer, 0, status);
-        assert!(at > 20, "the status icon {status:?} is at the right edge");
-        // Opened.
-        let mut state = State::new(settings(Detail::Full), Vec::new());
-        state.update(opened("s1"));
-        state.update(call());
-        let terminal = draw(&state, 80, 12);
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(1, 0)].symbol(), open, "the open item icon");
-        assert_eq!(buffer[(4, 1)].symbol(), kind, "the kind icon");
+        for detail in [Detail::Compact, Detail::Full] {
+            let mut state = State::new(settings(detail), Vec::new());
+            state.update(opened("s1"));
+            state.update(call());
+            let terminal = draw(&state, 80, 12);
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(1, 0)].symbol(), kind, "the kind icon");
+            let at = column_of(buffer, 0, status);
+            assert!(at > 20, "the status icon {status:?} is at the right edge");
+        }
     }
 }
 
@@ -3008,114 +2954,50 @@ fn mode_options(current: &str) -> Event {
     )
 }
 
-// Scenario: tool-calls > Explored row > Reads and a search
+// Scenario: tool-calls > Row of a tool call > Reads and a search
 #[test]
 fn reads_and_a_search() {
     let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(completed_read("b"));
+    state.update(completed_read("a.rs"));
+    state.update(completed_read("b.rs"));
     state.update(call(
         "c",
-        "Search",
+        "Search port",
         ToolKind::Search,
         ToolStatus::Completed,
         |_| {},
     ));
     let rows = shown(&state, 80);
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows[0].starts_with(" ≡  Read a.rs  "), "{rows:?}");
+    assert!(rows[1].starts_with(" ≡  Read b.rs  "), "{rows:?}");
+    assert!(rows[2].starts_with(" ⌕  Search port  "), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.contains("Explored")), "{rows:?}");
+}
+
+// Scenario: tool-calls > Row of a tool call > Read in progress
+#[test]
+fn read_in_progress() {
+    let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(call(
+        "a",
+        "Read src/parser.rs",
+        ToolKind::Read,
+        ToolStatus::InProgress,
+        |_| {},
+    ));
+    let rows = shown(&state, 80);
     assert_eq!(
         row_and_fact(&rows[0]),
-        ("Explored 2 files, 1 search".into(), "✓".into())
-    );
-}
-
-// Scenario: tool-calls > Explored row > One read alone
-#[test]
-fn one_read_alone() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(update("s1", agent_chunk(Some("m1"), "before")));
-    state.update(call(
-        "t1",
-        "Read a.txt",
-        ToolKind::Read,
-        ToolStatus::Completed,
-        |_| {},
-    ));
-    state.update(update("s1", agent_chunk(Some("m2"), "after")));
-    let rows = shown(&state, 80);
-    assert!(
-        rows.iter()
-            .any(|row| row.starts_with(" ⌕  Explored 1 file  ")),
-        "{rows:?}"
+        ("Read src/parser.rs".into(), "●".into())
     );
     assert!(
-        !rows.iter().any(|row| row.contains("Read a.txt")),
+        !rows.iter().any(|row| row.contains("Exploring")),
         "{rows:?}"
     );
 }
 
-// Scenario: tool-calls > Explored row > Hidden thought between two reads
-#[test]
-fn hidden_thought_between_two_reads() {
-    let mut state = rows_state(Detail::Compact, |s| {
-        s.transcript.thoughts = Thoughts::Hidden
-    });
-    state.update(completed_read("a"));
-    state.update(update("s1", thought_chunk(None, "hmm")));
-    state.update(completed_read("b"));
-    let rows = shown(&state, 80);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(row_and_fact(&rows[0]).0, "Explored 2 files");
-}
-
-// Scenario: tool-calls > Explored row > Shown thought between two reads
-#[test]
-fn shown_thought_between_two_reads() {
-    let mut state = rows_state(Detail::Compact, |s| s.transcript.thoughts = Thoughts::Shown);
-    state.update(completed_read("a"));
-    state.update(update("s1", thought_chunk(None, "hmm")));
-    state.update(completed_read("b"));
-    let rows = texts(&state);
-    let words: Vec<String> = rows
-        .iter()
-        .map(|row| row_and_fact(&format!(" {row}")).0)
-        .collect();
-    assert_eq!(
-        words,
-        ["Explored 1 file", "hmm", "Explored 1 file"],
-        "{rows:?}"
-    );
-}
-
-// Scenario: tool-calls > Explored row > Edit between two reads
-#[test]
-fn edit_between_two_reads() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(call(
-        "e",
-        "Edit a.rs",
-        ToolKind::Edit,
-        ToolStatus::Completed,
-        |_| {},
-    ));
-    state.update(completed_read("b"));
-    let rows = shown(&state, 80);
-    let words: Vec<String> = rows.iter().map(|row| row_and_fact(row).0).collect();
-    assert_eq!(words, ["Explored 1 file", "Edit a.rs", "Explored 1 file"]);
-    assert!(rows[1].starts_with(" ✎  "), "{rows:?}");
-}
-
-// Scenario: tool-calls > Explored row > Explored icon
-#[test]
-fn explored_icon() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    let rows = shown(&state, 80);
-    assert!(rows[0].starts_with(" ⌕  Explored 1 file"), "{rows:?}");
-}
-
-// Scenario: tool-calls > Words of an Explored row > Count table
+// Scenario: tool-calls > Words of a run row > Count table
 #[test]
 fn count_table() {
     let read = |id: &str| (id.to_owned(), ToolKind::Read);
@@ -3135,63 +3017,17 @@ fn count_table() {
         (vec![fetch("a"), fetch("b"), fetch("c")], "Explored 3 pages"),
     ];
     for (calls, words) in table {
-        let mut state = rows_state(Detail::Compact, |_| {});
+        let mut state = rows_state(Detail::Quiet, |_| {});
         for (id, kind) in calls {
             state.update(call(&id, "Work", kind, ToolStatus::Completed, |_| {}));
         }
-        assert_eq!(row_and_fact(&shown(&state, 80)[0]).0, words);
+        let rows = shown(&state, 80);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(row_and_fact(&rows[0]).0, words);
     }
 }
 
-// Scenario: tool-calls > Words of an Explored row > Open read
-#[test]
-fn open_read() {
-    let mut state = rgb_with(|_| {});
-    state.update(completed_read("a"));
-    state.update(call(
-        "b",
-        "Read",
-        ToolKind::Read,
-        ToolStatus::InProgress,
-        |call| {
-            call.locations = Field::Value(vec![Location {
-                path: "/work/src/parser.rs".into(),
-                line: None,
-            }]);
-        },
-    ));
-    let terminal = draw(&state, 80, 12);
-    let buffer = terminal.backend().buffer();
-    assert!(
-        row_text(buffer, 0).starts_with(" ⌕  Exploring parser.rs  "),
-        "{:?}",
-        row_text(buffer, 0)
-    );
-    for x in 4..23 {
-        assert_eq!(buffer[(x, 0)].fg, TEXT, "the role text, column {x}");
-    }
-}
-
-// Scenario: tool-calls > Words of an Explored row > Words at 40 columns
-#[test]
-fn words_at_40_columns() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    let name = "n".repeat(60);
-    state.update(call(
-        "a",
-        &name,
-        ToolKind::Read,
-        ToolStatus::InProgress,
-        |_| {},
-    ));
-    let row = &shown(&state, 40)[0];
-    let (words, fact) = row_and_fact(row);
-    assert!(words.starts_with("Exploring nnn"), "{row:?}");
-    assert!(words.ends_with('…'), "{row:?}");
-    assert_eq!(fact, "●");
-}
-
-// Scenario: tool-calls > Status of an Explored row > Status table
+// Scenario: tool-calls > Status of a run row > Status table
 #[test]
 fn status_table() {
     let table = [
@@ -3204,7 +3040,7 @@ fn status_table() {
         (vec![ToolStatus::Completed, ToolStatus::Completed], "✓"),
     ];
     for (statuses, mark) in table {
-        let mut state = rows_state(Detail::Compact, |_| {});
+        let mut state = rows_state(Detail::Quiet, |_| {});
         for (n, status) in statuses.into_iter().enumerate() {
             state.update(call(
                 &format!("t{n}"),
@@ -3217,7 +3053,7 @@ fn status_table() {
         assert_eq!(row_and_fact(&shown(&state, 80)[0]).1, mark);
     }
     // A request that waits comes first, with the role attention.
-    let mut state = rgb_with(|_| {});
+    let mut state = rgb_with(|s| s.transcript.detail = Detail::Quiet);
     state.update(call(
         "t0",
         "Read",
@@ -3240,170 +3076,57 @@ fn status_table() {
     assert_eq!(buffer[(at, 0)].fg, AMBER, "attention");
 }
 
-// Scenario: tool-calls > Status of an Explored row > Explored row in progress
-#[test]
-fn explored_row_in_progress() {
-    let mut state = rows_state(Detail::Compact, |s| s.ui.animations = false);
-    let base = Instant::now();
-    state.update_at(
-        call(
-            "a",
-            "Read a",
-            ToolKind::Read,
-            ToolStatus::InProgress,
-            |_| {},
-        ),
-        base,
-    );
-    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
-    terminal
-        .draw(|frame| lott_tui::view_at(&state, frame, base + Duration::from_secs(3)))
-        .expect("the screen draws");
-    let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.trim_end().ends_with("● 3s"), "{row:?}");
-}
-
-// Scenario: tool-calls > Status of an Explored row > Completed Explored row
-#[test]
-fn completed_explored_row() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    let base = Instant::now();
-    state.update_at(
-        call(
-            "a",
-            "Read a",
-            ToolKind::Read,
-            ToolStatus::InProgress,
-            |_| {},
-        ),
-        base,
-    );
-    state.update_at(
-        call(
-            "b",
-            "Read b",
-            ToolKind::Read,
-            ToolStatus::InProgress,
-            |_| {},
-        ),
-        base + Duration::from_secs(1),
-    );
-    state.update_at(
-        status_of("a", ToolStatus::Completed),
-        base + Duration::from_secs(2),
-    );
-    state.update_at(
-        status_of("b", ToolStatus::Completed),
-        base + Duration::from_millis(4300),
-    );
-    assert!(
-        shown(&state, 80)[0].ends_with("✓ 4.3s"),
-        "{:?}",
-        shown(&state, 80)
-    );
-}
-
-// Scenario: tool-calls > Status of an Explored row > Failed read in an Explored row
-#[test]
-fn failed_read_in_an_explored_row() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(completed_read("b"));
-    state.update(call(
-        "c",
-        "Read c",
-        ToolKind::Read,
-        ToolStatus::Failed,
-        |call| {
-            call.content = text_content("No such file");
-        },
-    ));
-    state.update(completed_read("d"));
-    state.update(completed_read("e"));
-    let rows = shown(&state, 80);
-    assert_eq!(
-        row_and_fact(&rows[0]),
-        ("Explored 5 files".into(), "✗".into())
-    );
-    assert_eq!(rows[1], "");
-    assert_eq!(rows[2], "      No such file");
-    assert_eq!(rows.len(), 3, "{rows:?}");
-}
-
-// Scenario: tool-calls > Output of an Explored row > Completed read with text
-#[test]
-fn completed_read_with_text() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(call(
-        "a",
-        "Fetch",
-        ToolKind::Fetch,
-        ToolStatus::Completed,
-        |call| {
-            call.content = text_content("page body");
-        },
-    ));
-    let rows = shown(&state, 80);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(row_and_fact(&rows[0]).0, "Explored 1 page");
-}
-
-// Scenario: tool-calls > Output of an Explored row > Read in full detail
+// Scenario: tool-calls > Full detail > Read in full detail
 #[test]
 fn read_in_full_detail() {
     let mut state = rows_state(Detail::Full, |_| {});
     state.update(call(
         "a",
-        "Read a.rs",
+        "Read src/main.rs",
         ToolKind::Read,
         ToolStatus::Completed,
         |call| {
             call.content = text_content("fn main() {}");
-        },
-    ));
-    let rows = shown(&state, 80);
-    assert!(
-        !rows.iter().any(|row| row.contains("fn main() {}")),
-        "{rows:?}"
-    );
-}
-
-// Scenario: tool-calls > Updates of an Explored row > Read that completes
-#[test]
-fn read_that_completes() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(completed_read("b"));
-    state.update(call(
-        "c",
-        "Read",
-        ToolKind::Read,
-        ToolStatus::InProgress,
-        |call| {
             call.locations = Field::Value(vec![Location {
-                path: "/work/c.rs".into(),
+                path: "/work/src/main.rs".into(),
                 line: None,
             }]);
         },
     ));
-    assert_eq!(row_and_fact(&shown(&state, 80)[0]).0, "Exploring c.rs");
-    state.update(status_of("c", ToolStatus::Completed));
-    let rows = shown(&state, 80);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(row_and_fact(&rows[0]).0, "Explored 3 files");
+    let rows = texts(&state);
+    assert!(rows[0].starts_with("≡  Read src/main.rs"), "{rows:?}");
+    let code = rows.iter().position(|row| row == "fn main() {}");
+    let place = rows.iter().position(|row| row == "src/main.rs");
+    assert!(
+        matches!((code, place), (Some(code), Some(place)) if code < place),
+        "the content, then the location: {rows:?}"
+    );
 }
 
-// Scenario: tool-calls > Updates of an Explored row > New read after an Explored row
+// Scenario: tool-calls > Full detail > Search in full detail
 #[test]
-fn new_read_after_an_explored_row() {
-    let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(completed_read("b"));
-    assert_eq!(row_and_fact(&shown(&state, 80)[0]).0, "Explored 2 files");
-    state.update(completed_read("c"));
-    let rows = shown(&state, 80);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(row_and_fact(&rows[0]).0, "Explored 3 files");
+fn search_in_full_detail() {
+    let mut state = rows_state(Detail::Full, |_| {});
+    state.update(call(
+        "a",
+        "Search port",
+        ToolKind::Search,
+        ToolStatus::Completed,
+        |call| {
+            call.content = text_content("src/a.rs:3: let port = 80;");
+            call.raw_input = Field::Value(r#"{"pattern":"port"}"#.into());
+        },
+    ));
+    let rows = texts(&state);
+    let at = |text: &str| {
+        rows.iter()
+            .position(|row| row == text)
+            .unwrap_or_else(|| panic!("{text:?} shows: {rows:?}"))
+    };
+    let content = at("src/a.rs:3: let port = 80;");
+    let input = at("Input");
+    let pattern = at("pattern: port");
+    assert!(content < input && input < pattern, "{rows:?}");
 }
 
 // Scenario: tool-calls > Tool row that waits for the user > Waiting tool row
@@ -3428,19 +3151,23 @@ fn waiting_tool_row() {
 #[test]
 fn waiting_read() {
     let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
+    state.update(completed_read("a.rs"));
     state.update(call(
         "b",
-        "Read b",
+        "Read b.rs",
         ToolKind::Read,
         ToolStatus::Pending,
         |_| {},
     ));
     state.update(waits_for("r1", "b"));
     let terminal = draw(&state, 80, 24);
-    let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.starts_with("▌⌕  "), "{row:?}");
-    assert!(row.trim_end().ends_with("○ waits for you"), "{row:?}");
+    let buffer = terminal.backend().buffer();
+    let first = row_text(buffer, 0);
+    let second = row_text(buffer, 1);
+    assert!(second.starts_with("▌≡  Read b.rs"), "{second:?}");
+    assert!(second.trim_end().ends_with("○ waits for you"), "{second:?}");
+    assert!(first.starts_with(" ≡  Read a.rs"), "{first:?}");
+    assert!(first.trim_end().ends_with('✓'), "{first:?}");
 }
 
 // Scenario: tool-calls > Name of a tool call > Edit with a location and no diff
@@ -3471,6 +3198,7 @@ fn edit_with_a_location_and_no_diff() {
 #[test]
 fn read_with_no_location() {
     let mut state = rows_state(Detail::Compact, |_| {});
+    state.update(running("s1"));
     state.update(call(
         "a",
         "Read the docs",
@@ -3478,8 +3206,9 @@ fn read_with_no_location() {
         ToolStatus::InProgress,
         |_| {},
     ));
+    let session = state.visible().expect("the session");
     assert_eq!(
-        row_and_fact(&shown(&state, 80)[0]).0,
+        session.act(lott_core::safety::DisplayOptions::unicode()),
         "Exploring Read the docs"
     );
 }
@@ -3536,9 +3265,8 @@ fn rows_with_two_bodies() {
     assert_eq!(
         shown(&state, 52),
         [
-            " ▾  Explored 2 files                              ✓",
-            "    ≡ Read src/lib.rs                             ✓",
-            "    ≡ Read src/main.rs                            ✓",
+            " ≡  Read src/lib.rs                               ✓",
+            " ≡  Read src/main.rs                              ✓",
             " ✎  Edit src/main.rs · +1 −1                 ✓ 1.9s",
             "",
             "      1 1   let a = 1;",
@@ -3575,7 +3303,7 @@ fn rows_that_touch() {
     ));
     let rows = shown(&state, 80);
     let words: Vec<String> = rows.iter().map(|row| row_and_fact(row).0).collect();
-    assert_eq!(words, ["Explored 1 file", "Work", "Run"]);
+    assert_eq!(words, ["Read a", "Work", "Run"]);
 }
 
 // Scenario: tool-calls > Body in compact detail > Compact edit
@@ -3948,14 +3676,10 @@ fn permission_table() {
 #[test]
 fn fact_of_a_read() {
     let mut state = rows_state(Detail::Compact, |_| {});
-    state.update(completed_read("a"));
-    state.update(answered("a", selected(OptionKind::AllowOnce, "Yes")));
-    state.update(key("f3"));
-    state.update(key("enter"));
-    state.update(key("esc"));
+    state.update(completed_read("a.rs"));
+    state.update(answered("a.rs", selected(OptionKind::AllowOnce, "Yes")));
     let rows = shown(&state, 80);
-    assert_eq!(row_and_fact(&rows[0]).0, "Explored 1 file");
-    assert_eq!(row_and_fact(&rows[1]).0, "≡ Read a · allowed once");
+    assert_eq!(row_and_fact(&rows[0]).0, "Read a.rs · allowed once");
 }
 
 /// A completed edit with the title `title` and a diff of a new file.
@@ -4167,13 +3891,10 @@ fn path_inside_a_longer_word() {
     assert_eq!(body_of(&state)[0], "a.rs");
 }
 
-// Requirement: tool-calls > Explored row: an item that shows no row does not separate two reads.
 // Scenario: tool-calls > Kinds > Think tool call with hidden thoughts
 #[test]
-fn a_hidden_think_call_between_two_reads_is_not_in_the_explored_row() {
-    let mut state = rows_state(Detail::Compact, |s| {
-        s.transcript.thoughts = Thoughts::Hidden
-    });
+fn a_hidden_think_call_between_two_reads_shows_no_row() {
+    let mut state = rows_state(Detail::Full, |s| s.transcript.thoughts = Thoughts::Hidden);
     state.update(completed_read("a"));
     state.update(call(
         "k",
@@ -4189,46 +3910,15 @@ fn a_hidden_think_call_between_two_reads_is_not_in_the_explored_row() {
         ToolStatus::Completed,
         |_| {},
     ));
-    assert_eq!(
-        shown(&state, 80),
-        [format!(" ⌕  Explored 2 files{}✓", " ".repeat(58))]
-    );
+    let words = |state: &State| -> Vec<String> {
+        shown(state, 80)
+            .iter()
+            .map(|row| row_and_fact(row).0)
+            .collect()
+    };
+    assert_eq!(words(&state), ["Read a", "Read b"]);
     state.update(status_of("k", ToolStatus::InProgress));
-    let rows = shown(&state, 80);
-    assert_eq!(
-        row_and_fact(&rows[0]),
-        ("Explored 2 files".into(), "✓".into())
-    );
-}
-
-// Requirement: tool-calls > Opened Explored row: one child row for each tool call, and no body on a child row.
-// Requirement: tool-calls > Output of an Explored row: the content of a failed tool call shows as a body.
-#[test]
-fn the_child_rows_of_an_opened_explored_row_touch_and_the_failed_body_follows_them() {
-    let mut state = rows_state(Detail::Full, |s| s.transcript.failed_output_lines = 3);
-    state.update(completed_read("a"));
-    state.update(call(
-        "b",
-        "Read b",
-        ToolKind::Read,
-        ToolStatus::Failed,
-        |call| {
-            call.content = text_content(&numbered("e", 1..=5).join("\n"));
-        },
-    ));
-    state.update(completed_read("c"));
-    let rows: Vec<String> = shown(&state, 80)
-        .iter()
-        .map(|row| row_and_fact(row).0)
-        .collect();
-    assert_eq!(
-        rows[..4],
-        ["Explored 3 files", "≡ Read a", "≡ Read b", "≡ Read c"]
-    );
-    assert_eq!(
-        shown(&state, 80)[4..],
-        ["", "      … +2 lines", "      e3", "      e4", "      e5"]
-    );
+    assert_eq!(words(&state), ["Read a", "Read b"]);
 }
 
 // Requirement: tool-calls > Mode switch tool call: the new mode is that of the first mode update.

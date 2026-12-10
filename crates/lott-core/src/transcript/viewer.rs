@@ -10,8 +10,8 @@ use super::layout::{LayoutCache, Pass, RowAnchor, Scene};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
-    ExploreRole, Stop, TranscriptRow, item_has_detail, open_group_of, role_at, set_stop,
-    viewer_stop, viewer_stops,
+    RunRole, Stop, TranscriptRow, item_has_detail, open_group_of, role_at, set_stop, viewer_stop,
+    viewer_stops,
 };
 
 /// A place where a line of an item contains the search text.
@@ -424,7 +424,7 @@ pub(crate) fn frame(
         let role = cache.role(stop.item);
         let has_detail = item_has_detail(session, stop.item, role);
         let open = match role {
-            ExploreRole::Lead { open, .. } if stop.explored => open,
+            RunRole::Lead { open, .. } if stop.run => open,
             _ if has_detail => {
                 view.item_detail
                     .get(&stop.item)
@@ -438,9 +438,9 @@ pub(crate) fn frame(
     });
     let marked_group =
         cursor
-            .filter(|stop| stop.explored)
+            .filter(|stop| stop.run)
             .and_then(|stop| match cache.role(stop.item) {
-                ExploreRole::Lead { first, last, .. } => Some((first, last)),
+                RunRole::Lead { first, last, .. } => Some((first, last)),
                 _ => None,
             });
     let first_item = cache.first_item_at(top);
@@ -460,7 +460,7 @@ pub(crate) fn frame(
         if sep && start > top && out.rows.len() < rows_room {
             out.rows.push(ViewerRow {
                 row: TranscriptRow::empty(),
-                // An empty row inside the selected Explored row keeps the bar.
+                // An empty row inside the selected run row keeps the bar.
                 marked: marked_group.is_some_and(|(first, last)| idx > first && idx <= last),
                 highlights: Vec::new(),
             });
@@ -510,13 +510,13 @@ pub(crate) fn frame(
 }
 
 /// Whether the row `r` of the item `idx` has the mark of the cursor. The cursor
-/// on an Explored row marks each of its rows, `group` being its first and its
-/// last item. The cursor on a child row marks the rows of that tool call, and
-/// not the Explored row above them.
+/// on a run row marks each of its rows, `group` being its first and its last
+/// item. The cursor on a child row marks the rows of that tool call, and not
+/// the run row above them.
 fn is_marked(
     cursor: Option<Stop>,
     group: Option<(usize, usize)>,
-    role: ExploreRole,
+    role: RunRole,
     idx: usize,
     r: usize,
 ) -> bool {
@@ -526,7 +526,7 @@ fn is_marked(
     if let Some((first, last)) = group {
         return (first..=last).contains(&idx);
     }
-    cursor.item == idx && !(r == 0 && matches!(role, ExploreRole::Lead { open: true, .. }))
+    cursor.item == idx && !(r == 0 && matches!(role, RunRole::Lead { open: true, .. }))
 }
 
 /// Whether the line of a match shows in the rows of the compact detail of `item`.
@@ -546,7 +546,7 @@ pub(crate) fn shows_when_folded(
         message_label: &|_| "Session message".to_owned(),
         thoughts: ctx_thoughts,
         detail: Detail::Compact,
-        role: ExploreRole::Outside,
+        role: RunRole::Outside,
         band_diff: None,
         now: None,
         thought_streams: false,
@@ -570,9 +570,8 @@ pub(crate) enum Jump {
     Tool,
 }
 
-/// Move the cursor to the nearest place of the kind before or after it. An
-/// Explored row and a run row count as one tool call, and a child row of an
-/// opened one too.
+/// Move the cursor to the nearest place of the kind before or after it. A run
+/// row counts as one tool call, and a child row of an opened one too.
 pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
     let stops = viewer_stops(session);
     let Some(cursor) = viewer_stop(session) else {
@@ -587,7 +586,7 @@ pub(crate) fn jump(session: &mut Session, kind: Jump, forward: bool) {
         (Item::Message(message), Jump::Prompt) => message.kind == MessageKind::User,
         // A `think` tool call shows as a thought, except in a run row.
         (Item::ToolCall(call), Jump::Tool) => {
-            stop.explored
+            stop.run
                 || call.kind != crate::model::ToolKind::Think
                 || role_at(items, stop.item, view).in_run()
         }

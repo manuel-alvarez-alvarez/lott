@@ -421,11 +421,11 @@ fn a_failed_fork_writes_an_error_note_in_the_source() {
 }
 
 // Requirement "Fork at a cursor": the fork uses the cursor that the fact shows.
-// An Explored row shows no fact, so `f` on it sends nothing.
+// A run row shows no fact, so `f` on it sends nothing.
 #[test]
-fn an_explored_row_has_no_fork_point_and_its_child_row_has_one() {
+fn a_run_row_has_no_fork_point_and_its_child_row_has_one() {
     use lott_core::model::{ToolCallId, ToolCallUpdate, ToolKind, ToolStatus};
-    let mut state = session();
+    let mut state = state_in(true, lott_core::settings::Detail::Quiet);
     for id in ["r1", "r2"] {
         state.update(update_of(
             "s1",
@@ -449,7 +449,7 @@ fn an_explored_row_has_no_fork_point_and_its_child_row_has_one() {
             forkable: Field::Value(true),
         }),
     ));
-    // The viewer opens on the Explored row.
+    // The viewer opens on the run row.
     press(&mut state, &["f3", "f"]);
     assert!(state.take_commands().is_empty());
     assert_eq!(state.footer_message(), Some("No fork point here"));

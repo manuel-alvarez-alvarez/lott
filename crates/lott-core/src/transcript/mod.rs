@@ -35,7 +35,7 @@ pub use wrap::{TEXT_COLUMN, effective_text_width};
 use blocks::{item_shows_row, render_sticky_prompt};
 use layout::{LayoutCache, Pass, RowAnchor, SpacingKind, needs_separator, spacing_kind};
 use style::RenderOptions;
-use tool::ExploreRole;
+use tool::RunRole;
 
 /// The fewest screen columns at which a user message shows its time.
 pub const TIME_COLUMNS: u16 = 60;
@@ -67,14 +67,13 @@ pub struct TranscriptView {
     pub thoughts: Thoughts,
     pub detail: Detail,
     pub item_detail: HashMap<usize, Detail>,
-    /// The Explored rows and the run rows that the user opened or folded, by
-    /// the item of their first tool call. A row with no entry follows the
-    /// detail: open in full detail.
-    pub(crate) explored_open: HashMap<usize, bool>,
+    /// The run rows that the user opened or folded, by the item of their
+    /// first tool call. A row with no entry is folded.
+    pub(crate) run_open: HashMap<usize, bool>,
     /// The item of the cursor of the viewer.
     pub(crate) viewer_cursor: usize,
-    /// The cursor stands on the Explored row that starts at its item.
-    pub(crate) viewer_on_explored: bool,
+    /// The cursor stands on the run row that starts at its item.
+    pub(crate) viewer_on_run_row: bool,
     scroll: ScrollState,
     cache: Mutex<LayoutCache>,
 }
@@ -85,9 +84,9 @@ impl Default for TranscriptView {
             thoughts: Thoughts::Folded,
             detail: Detail::default(),
             item_detail: HashMap::new(),
-            explored_open: HashMap::new(),
+            run_open: HashMap::new(),
             viewer_cursor: 0,
-            viewer_on_explored: false,
+            viewer_on_run_row: false,
             scroll: ScrollState::Follow,
             cache: Mutex::new(LayoutCache::default()),
         }
@@ -100,9 +99,9 @@ impl Clone for TranscriptView {
             thoughts: self.thoughts,
             detail: self.detail,
             item_detail: self.item_detail.clone(),
-            explored_open: self.explored_open.clone(),
+            run_open: self.run_open.clone(),
             viewer_cursor: self.viewer_cursor,
-            viewer_on_explored: self.viewer_on_explored,
+            viewer_on_run_row: self.viewer_on_run_row,
             scroll: self.scroll.clone(),
             cache: Mutex::new(LayoutCache::default()),
         }
@@ -114,9 +113,9 @@ impl PartialEq for TranscriptView {
         self.thoughts == other.thoughts
             && self.detail == other.detail
             && self.item_detail == other.item_detail
-            && self.explored_open == other.explored_open
+            && self.run_open == other.run_open
             && self.viewer_cursor == other.viewer_cursor
-            && self.viewer_on_explored == other.viewer_on_explored
+            && self.viewer_on_run_row == other.viewer_on_run_row
             && self.scroll == other.scroll
     }
 }
@@ -562,11 +561,7 @@ fn new_items(items: &[Item], seen: usize, view: &TranscriptView) -> usize {
         .filter(|&idx| {
             !matches!(
                 role_with(items, idx, view, &mut memo),
-                ExploreRole::Member {
-                    open: false,
-                    run: true,
-                    ..
-                }
+                RunRole::Member { open: false, .. }
             )
         })
         .count()
@@ -624,37 +619,31 @@ pub fn last_agent_line(session: &Session) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether the Explored row that starts at the item `first` shows its child
-/// rows. With no choice of the user, it is open in full detail.
+/// Whether the run row that starts at the item `first` shows its child rows.
+/// With no choice of the user, it is folded.
 fn group_is_open(view: &TranscriptView, first: usize) -> bool {
-    view.explored_open
-        .get(&first)
-        .copied()
-        .unwrap_or(view.detail == Detail::Full)
+    view.run_open.get(&first).copied().unwrap_or(false)
 }
 
-/// Whether the rows of a group of `view` are run rows: the detail is quiet.
+/// Whether the tool calls of `view` show in run rows: the detail is quiet.
 fn runs(view: &TranscriptView) -> bool {
     view.detail == Detail::Quiet
 }
 
-/// The first and the last item of the Explored row or of the run row that
-/// holds the tool call `idx`.
+/// The first and the last item of the run row that holds the tool call `idx`.
 ///
-/// An Explored row holds the reads, the searches and the fetches that follow
-/// each other with no item that shows a row between them. A run row of quiet
-/// detail holds the tool calls of each kind by the same rule. An item that
-/// shows no row, such as a hidden thought, does not end it.
+/// In quiet detail, a run row holds the tool calls that follow each other
+/// with no item that shows a row between them. An item that shows no row,
+/// such as a hidden thought, does not end it. In compact and full detail,
+/// each tool call has its own tool row, so no run row holds it.
 fn group_around(
     items: &[Item],
     idx: usize,
     view: &TranscriptView,
     memo: &mut Option<(usize, usize)>,
 ) -> Option<(usize, usize)> {
-    let run = runs(view);
-    let explores =
-        |item: &Item| matches!(item, Item::ToolCall(call) if tool::groups(&call.kind, run));
-    if !items.get(idx).is_some_and(explores) {
+    let in_run = |item: &Item| matches!(item, Item::ToolCall(_));
+    if !runs(view) || !items.get(idx).is_some_and(in_run) {
         return None;
     }
     if let Some((first, last)) = *memo
@@ -665,7 +654,7 @@ fn group_around(
     let mut first = idx;
     for back in (0..idx).rev() {
         match &items[back] {
-            item if explores(item) => first = back,
+            item if in_run(item) => first = back,
             other if item_shows_row(other, view.thoughts, view.detail) => break,
             _ => {}
         }
@@ -673,7 +662,7 @@ fn group_around(
     let mut last = idx;
     for (next, item) in items.iter().enumerate().skip(idx + 1) {
         match item {
-            item if explores(item) => last = next,
+            item if in_run(item) => last = next,
             other if item_shows_row(other, view.thoughts, view.detail) => break,
             _ => {}
         }
@@ -682,45 +671,34 @@ fn group_around(
     Some((first, last))
 }
 
-/// The place of the item `idx` in its Explored row, with `memo` to find the
+/// The place of the item `idx` in its run row, with `memo` to find the
 /// row of a neighbour fast.
 fn role_with(
     items: &[Item],
     idx: usize,
     view: &TranscriptView,
     memo: &mut Option<(usize, usize)>,
-) -> ExploreRole {
+) -> RunRole {
     match group_around(items, idx, view, memo) {
-        None => ExploreRole::Outside,
+        None => RunRole::Outside,
         Some((first, last)) => {
             let open = group_is_open(view, first);
-            let run = runs(view);
             if idx == first {
-                ExploreRole::Lead {
-                    first,
-                    last,
-                    open,
-                    run,
-                }
+                RunRole::Lead { first, last, open }
             } else {
-                ExploreRole::Member {
-                    first,
-                    last,
-                    open,
-                    run,
-                }
+                RunRole::Member { open }
             }
         }
     }
 }
 
-/// The place of the item `idx` in its Explored row.
-fn role_at(items: &[Item], idx: usize, view: &TranscriptView) -> ExploreRole {
+/// The place of the item `idx` in its run row.
+fn role_at(items: &[Item], idx: usize, view: &TranscriptView) -> RunRole {
     role_with(items, idx, view, &mut None)
 }
 
-/// The place of each item in its Explored row.
-fn all_roles(items: &[Item], view: &TranscriptView) -> Vec<ExploreRole> {
+/// The place of each item in its run row.
+fn all_roles(items: &[Item], view: &TranscriptView) -> Vec<RunRole> {
     let mut memo = None;
     (0..items.len())
         .map(|idx| role_with(items, idx, view, &mut memo))
@@ -736,17 +714,17 @@ pub(crate) enum CursorMove {
     Bottom,
 }
 
-/// A place of the cursor of the viewer: an item, or the Explored row that
-/// starts at the item.
+/// A place of the cursor of the viewer: an item, or the run row that starts
+/// at the item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stop {
     pub item: usize,
-    pub explored: bool,
+    pub run: bool,
 }
 
 /// The places that the cursor of the viewer can stand on, in order: the items
-/// with a row, and the Explored rows. The child rows of an opened Explored
-/// row are places too. A folded one has none, because its row stands for its
+/// with a row, and the run rows. The child rows of an opened run row are
+/// places too. A folded one has none, because its row stands for its
 /// tool calls.
 pub(crate) fn viewer_stops(session: &Session) -> Vec<Stop> {
     let view = &session.transcript;
@@ -758,37 +736,25 @@ pub(crate) fn viewer_stops(session: &Session) -> Vec<Stop> {
             continue;
         }
         match role {
-            ExploreRole::Outside => stops.push(Stop {
-                item,
-                explored: false,
-            }),
-            ExploreRole::Lead { open, .. } => {
-                stops.push(Stop {
-                    item,
-                    explored: true,
-                });
+            RunRole::Outside => stops.push(Stop { item, run: false }),
+            RunRole::Lead { open, .. } => {
+                stops.push(Stop { item, run: true });
                 if open {
-                    stops.push(Stop {
-                        item,
-                        explored: false,
-                    });
+                    stops.push(Stop { item, run: false });
                 }
             }
-            ExploreRole::Member { open: true, .. } => stops.push(Stop {
-                item,
-                explored: false,
-            }),
-            ExploreRole::Member { open: false, .. } => {}
+            RunRole::Member { open: true, .. } => stops.push(Stop { item, run: false }),
+            RunRole::Member { open: false, .. } => {}
         }
     }
     stops
 }
 
 /// The place of the cursor of the viewer. It is always a place that exists.
-/// The item under the viewer cursor and its fork point. An Explored row has
-/// none: it shows no fork fact.
+/// The item under the viewer cursor and its fork point. A run row has none:
+/// it shows no fork fact.
 pub(crate) fn viewer_fork_point(session: &Session) -> Option<(usize, crate::model::ForkPoint)> {
-    let stop = viewer_stop(session).filter(|stop| !stop.explored)?;
+    let stop = viewer_stop(session).filter(|stop| !stop.run)?;
     session
         .fork_point(stop.item)
         .map(|point| (stop.item, point))
@@ -798,7 +764,7 @@ pub(crate) fn viewer_stop(session: &Session) -> Option<Stop> {
     let stops = viewer_stops(session);
     let at = Stop {
         item: session.transcript.viewer_cursor,
-        explored: session.transcript.viewer_on_explored,
+        run: session.transcript.viewer_on_run_row,
     };
     if stops.contains(&at) {
         return Some(at);
@@ -812,13 +778,13 @@ pub(crate) fn viewer_stop(session: &Session) -> Option<Stop> {
 }
 
 /// The item of the cursor of the viewer. It is always an item that shows a row.
-/// On an Explored row it is its first tool call.
+/// On a run row it is its first tool call.
 pub(crate) fn viewer_cursor(session: &Session) -> Option<usize> {
     viewer_stop(session).map(|stop| stop.item)
 }
 
 /// The tool calls that the cursor of the viewer stands for: the tool calls of
-/// an Explored row or of a run row, and the tool call of a tool row or of a
+/// a run row, and the tool call of a tool row or of a
 /// child row.
 pub(crate) fn viewer_calls(session: &Session) -> Vec<usize> {
     let Some(stop) = viewer_stop(session) else {
@@ -826,12 +792,8 @@ pub(crate) fn viewer_calls(session: &Session) -> Vec<usize> {
     };
     let items = session.timeline.items();
     match role_at(items, stop.item, &session.transcript) {
-        ExploreRole::Lead {
-            first, last, run, ..
-        } if stop.explored => (first..=last)
-            .filter(
-                |&idx| matches!(&items[idx], Item::ToolCall(call) if tool::groups(&call.kind, run)),
-            )
+        RunRole::Lead { first, last, .. } if stop.run => (first..=last)
+            .filter(|&idx| matches!(&items[idx], Item::ToolCall(_)))
             .collect(),
         _ => vec![stop.item],
     }
@@ -856,14 +818,14 @@ pub(crate) fn viewer_calls_open_first(session: &Session) -> Vec<usize> {
 /// Whether the cursor of the viewer is on a run row of quiet detail.
 pub(crate) fn viewer_on_run(session: &Session) -> bool {
     viewer_stop(session).is_some_and(|stop| {
-        stop.explored && role_at(session.timeline.items(), stop.item, &session.transcript).in_run()
+        stop.run && role_at(session.timeline.items(), stop.item, &session.transcript).in_run()
     })
 }
 
 /// Put the cursor of the viewer on `stop`.
 pub(crate) fn set_stop(session: &mut Session, stop: Stop) {
     session.transcript.viewer_cursor = stop.item;
-    session.transcript.viewer_on_explored = stop.explored;
+    session.transcript.viewer_on_run_row = stop.run;
 }
 
 /// Move the cursor of the viewer.
@@ -882,31 +844,31 @@ pub(crate) fn viewer_move(session: &mut Session, movement: CursorMove) {
     set_stop(session, stops[target]);
 }
 
-/// `view.toggle_item`: on an Explored row or a run row, open it in place or
+/// `view.toggle_item`: on a run row, open it in place or
 /// fold it. On a tool row, a child row or another row, open or fold the
 /// detail of that item.
 pub(crate) fn viewer_toggle_item(session: &mut Session) {
     let Some(stop) = viewer_stop(session) else {
         return;
     };
-    toggle_item_at(session, stop.item, stop.explored);
+    toggle_item_at(session, stop.item, stop.run);
 }
 
-/// Open or fold the item `cursor`. With `explored`, the item is the first tool
-/// call of an Explored row or of a run row, and the row opens or folds. A
+/// Open or fold the item `cursor`. With `run`, the item is the first tool
+/// call of a run row, and the row opens or folds. A
 /// tool call of a folded row opens it. Another item shows full detail when
 /// it shows folded detail, and the detail of the view when it shows full detail.
-pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, explored: bool) {
+pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, run: bool) {
     let view = &session.transcript;
     let items = session.timeline.items();
     match role_at(items, cursor, view) {
-        ExploreRole::Lead { first, open, .. } if explored || !open => {
-            session.transcript.explored_open.insert(first, !open);
+        RunRole::Lead { first, open, .. } if run || !open => {
+            session.transcript.run_open.insert(first, !open);
             return;
         }
-        ExploreRole::Member { open: false, .. } => {
+        RunRole::Member { open: false, .. } => {
             if let Some((first, _)) = group_around(items, cursor, view, &mut None) {
-                session.transcript.explored_open.insert(first, true);
+                session.transcript.run_open.insert(first, true);
             }
             return;
         }
@@ -926,15 +888,15 @@ pub(crate) fn toggle_item_at(session: &mut Session, cursor: usize, explored: boo
     view.item_detail.insert(cursor, next);
 }
 
-/// Open the Explored row or the run row of the item `idx`, so that its child rows show.
+/// Open the run row of the item `idx`, so that its child rows show.
 pub(crate) fn open_group_of(session: &mut Session, idx: usize) {
     let view = &session.transcript;
     if let Some((first, _)) = group_around(session.timeline.items(), idx, view, &mut None) {
-        session.transcript.explored_open.insert(first, true);
+        session.transcript.run_open.insert(first, true);
     }
 }
 
-/// `view.toggle_all`: open each Explored row, each run row and each tool call
+/// `view.toggle_all`: open each run row and each tool call
 /// when one shows folded detail. If not, fold each tool call and each row.
 pub(crate) fn viewer_toggle_all(session: &mut Session) {
     let run = runs(&session.transcript);
@@ -963,7 +925,7 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
     let folded = roles.iter().any(|role| {
         matches!(
             role,
-            ExploreRole::Lead { open: false, .. } | ExploreRole::Member { open: false, .. }
+            RunRole::Lead { open: false, .. } | RunRole::Member { open: false, .. }
         )
     }) || calls
         .iter()
@@ -976,8 +938,8 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
         Detail::Compact
     };
     for role in roles {
-        if let ExploreRole::Lead { first, .. } = role {
-            view.explored_open.insert(first, folded);
+        if let RunRole::Lead { first, .. } = role {
+            view.run_open.insert(first, folded);
         }
     }
     for idx in calls {
@@ -986,7 +948,7 @@ pub(crate) fn viewer_toggle_all(session: &mut Session) {
 }
 
 /// Whether the item `idx` has a detail that `view.toggle_item` opens and folds.
-pub(crate) fn item_has_detail(session: &Session, idx: usize, role: ExploreRole) -> bool {
+pub(crate) fn item_has_detail(session: &Session, idx: usize, role: RunRole) -> bool {
     use crate::model::{CompactionStatus, ContentBlock, ResourceBody};
     let view = &session.transcript;
     let text_resource = |blocks: &[ContentBlock]| {

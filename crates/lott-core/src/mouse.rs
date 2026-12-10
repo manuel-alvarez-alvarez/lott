@@ -202,7 +202,7 @@ impl State {
                 let Some(index) = row.item else {
                     return;
                 };
-                self.toggle_clicked_item(index, row.explored);
+                self.toggle_clicked_item(index, row.run);
             }
             _ => {}
         }
@@ -210,7 +210,7 @@ impl State {
 
     /// Open the tool call or the thought at `index` of the timeline, or fold
     /// it when it is open. A different item does nothing.
-    fn toggle_clicked_item(&mut self, index: usize, explored: bool) {
+    fn toggle_clicked_item(&mut self, index: usize, run: bool) {
         let Some(session) = self.on_screen_mut() else {
             return;
         };
@@ -220,7 +220,7 @@ impl State {
             _ => false,
         };
         if foldable {
-            transcript::toggle_item_at(session, index, explored);
+            transcript::toggle_item_at(session, index, run);
             self.reanchor_on_screen();
         }
     }

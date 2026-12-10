@@ -1,4 +1,4 @@
-//! Rendering of tool calls: the run row, the Explored row, the tool row, the
+//! Rendering of tool calls: the run row, the tool row, the
 //! facts and the body in quiet, compact and full detail.
 
 use std::path::Path;
@@ -28,53 +28,30 @@ const RAW_LINES: usize = 100;
 /// `transcript.tool_output_lines` is 0: the default of the setting.
 const OPEN_OUTPUT_LINES: usize = 5;
 
-/// The place of a tool call in an Explored row or in a run row.
-///
-/// `run` tells that the row is a run row of quiet detail. If not, it is an
-/// Explored row.
+/// The place of a tool call in a run row of quiet detail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ExploreRole {
-    /// The tool call is in no Explored row: it shows its own tool row.
+pub(crate) enum RunRole {
+    /// The tool call is in no run row: it shows its own tool row.
     #[default]
     Outside,
-    /// The first tool call of an Explored row. It shows the Explored row.
-    /// `first` is its own place in the timeline, and `last` is the place of
-    /// the last tool call of the row.
+    /// The first tool call of a run row. It shows the run row. `first` is its
+    /// own place in the timeline, and `last` is the place of the last tool
+    /// call of the row.
     Lead {
         first: usize,
         last: usize,
         open: bool,
-        run: bool,
     },
-    /// A later tool call of an Explored row, with the places of the first
-    /// and the last tool call of the row.
-    Member {
-        first: usize,
-        last: usize,
-        open: bool,
-        run: bool,
-    },
+    /// A later tool call of a run row. `open` tells that the run row shows
+    /// its child rows.
+    Member { open: bool },
 }
 
-impl ExploreRole {
+impl RunRole {
     /// Whether the tool call is in a run row of quiet detail.
     pub(crate) fn in_run(self) -> bool {
-        matches!(
-            self,
-            ExploreRole::Lead { run: true, .. } | ExploreRole::Member { run: true, .. }
-        )
+        !matches!(self, RunRole::Outside)
     }
-}
-
-/// Whether a tool call of `kind` shows in an Explored row.
-pub(crate) fn explores(kind: &ToolKind) -> bool {
-    matches!(kind, ToolKind::Read | ToolKind::Search | ToolKind::Fetch)
-}
-
-/// Whether a tool call of `kind` is in a row of a group: in a run row of
-/// quiet detail each kind is, and in an Explored row only the kinds that explore.
-pub(crate) fn groups(kind: &ToolKind, run: bool) -> bool {
-    run || explores(kind)
 }
 
 /// The status icon and its colour role. An in-progress icon is a frame of
@@ -325,20 +302,13 @@ pub(crate) fn call_name(call: &ToolCall, session: &Session, display: DisplayOpti
     }
 }
 
-/// The tool calls of the Explored row or of the run row from the item
-/// `first` to the item `last`.
-pub(super) fn group_calls(
-    session: &Session,
-    first: usize,
-    last: usize,
-    run: bool,
-) -> Vec<&ToolCall> {
+/// The tool calls of the run row from the item `first` to the item `last`.
+pub(super) fn group_calls(session: &Session, first: usize, last: usize) -> Vec<&ToolCall> {
     let items = session.timeline.items();
     items[first.min(items.len())..=last.min(items.len().saturating_sub(1))]
         .iter()
         .filter_map(|item| match item {
-            // A hidden `think` tool call between two reads is not in the row.
-            crate::model::Item::ToolCall(call) if groups(&call.kind, run) => Some(call),
+            crate::model::Item::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect()
@@ -367,43 +337,6 @@ fn count_words(count: usize, one: &str, many: &str) -> String {
         1 => format!("1 {one}"),
         count => format!("{count} {many}"),
     }
-}
-
-/// The words of an Explored row, cut to `room` columns: `Explored` and the
-/// counts, or `Exploring` and the name of the newest open tool call.
-fn explored_words(
-    calls: &[&ToolCall],
-    session: &Session,
-    room: usize,
-    options: RenderOptions,
-) -> TranscriptSpan {
-    let display = options.display();
-    let (text, role) = match calls.iter().rev().find(|call| call.status.is_open()) {
-        Some(open) => (
-            format!("Exploring {}", call_name(open, session, display)),
-            SpanRole::Text,
-        ),
-        None => {
-            let count = |kind: ToolKind| calls.iter().filter(|call| call.kind == kind).count();
-            let counts: Vec<String> = [
-                (count(ToolKind::Read), "file", "files"),
-                (count(ToolKind::Search), "search", "searches"),
-                (count(ToolKind::Fetch), "page", "pages"),
-            ]
-            .into_iter()
-            .filter(|(count, _, _)| *count > 0)
-            .map(|(count, one, many)| count_words(count, one, many))
-            .collect();
-            (
-                format!("Explored {}", counts.join(", ")),
-                SpanRole::ToolText,
-            )
-        }
-    };
-    TranscriptSpan::new(
-        truncate_to_width_ellipsis(&text, room.max(1), display),
-        SpanStyle::role(role),
-    )
 }
 
 /// The words of a run row as spans: the segments that count 1 or more, with
@@ -529,7 +462,7 @@ fn started(call: &ToolCall) -> Option<Instant> {
     call.timing.started.or(call.timing.first)
 }
 
-/// The duration of the tool calls of an Explored row. It is the time from
+/// The duration of the tool calls of a run row. It is the time from
 /// the first start to the last final status, less the time that the user
 /// took to answer. While a tool call works it is the time since the first
 /// start, in whole seconds.
@@ -565,7 +498,7 @@ pub(super) fn open_seconds(calls: &[&ToolCall], now: Option<Instant>) -> Option<
     Some(elapsed.saturating_sub(waited).as_secs())
 }
 
-/// The status of an Explored row: the first row of the status table that applies.
+/// The status of a run row: the first row of the status table that applies.
 fn group_status(calls: &[&ToolCall]) -> ToolStatus {
     let has = |status: ToolStatus| calls.iter().any(|call| call.status == status);
     [
@@ -588,17 +521,15 @@ pub(crate) fn waits_for_user(session: &Session, id: &ToolCallId) -> bool {
     })
 }
 
-/// The Explored row or the run row: the words, and the status and the
-/// duration at the right edge. A row that waits for the user has the bar of
-/// attention.
-fn explored_row(
+/// The run row: the words, and the status and the duration at the right
+/// edge. A row that waits for the user has the bar of attention.
+fn run_row(
     ctx: ItemContext<'_>,
     first: usize,
     last: usize,
-    run: bool,
     options: RenderOptions,
 ) -> TranscriptRow {
-    let calls = group_calls(ctx.session, first, last, run);
+    let calls = group_calls(ctx.session, first, last);
     let waits = calls
         .iter()
         .any(|call| waits_for_user(ctx.session, &call.id));
@@ -612,14 +543,10 @@ fn explored_row(
         )
     };
     let room = options.width.saturating_sub(fact_room(&fact));
-    let words = if run {
-        run_words(&calls, room, options)
-    } else {
-        vec![explored_words(&calls, ctx.session, room, options)]
-    };
+    let words = run_words(&calls, room, options);
     let mut row = TranscriptRow::from_spans(words, RowBg::None, 0);
     row.fact = fact;
-    row.explored = true;
+    row.run = true;
     if waits {
         row.bar = Some(attention_bar(options));
     }
@@ -631,7 +558,7 @@ pub(crate) fn render_tool_call(
     call: &ToolCall,
     ctx: ItemContext<'_>,
     detail: Detail,
-    role: ExploreRole,
+    role: RunRole,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     if options.width == 0 {
@@ -643,71 +570,36 @@ pub(crate) fn render_tool_call(
     let mut rows = Vec::new();
     let mut body = Vec::new();
     match role {
-        ExploreRole::Lead {
-            first,
-            last,
-            open,
-            run: true,
-        }
-        | ExploreRole::Member {
-            first,
-            last,
-            open,
-            run: true,
-        } => {
-            if matches!(role, ExploreRole::Lead { .. }) {
-                rows.push(explored_row(ctx, first, last, true, options));
+        RunRole::Lead { open, .. } | RunRole::Member { open } => {
+            if let RunRole::Lead { first, last, .. } = role {
+                rows.push(run_row(ctx, first, last, options));
             }
             // A folded run row shows no child row and no body. A child row
             // that the user showed has the full detail of its tool call.
             if open {
                 if detail == Detail::Full {
                     rows.extend(shown_child_rows(call, ctx, options));
-                    body = render_body(call, ctx, Detail::Full, false, options);
+                    body = render_body(call, ctx, Detail::Full, options);
                 } else {
                     rows.push(child_row(call, ctx, options));
                 }
             }
         }
-        ExploreRole::Lead {
-            first, last, open, ..
-        }
-        | ExploreRole::Member {
-            first, last, open, ..
-        } => {
-            if matches!(role, ExploreRole::Lead { .. }) {
-                rows.push(explored_row(ctx, first, last, false, options));
-            }
-            if open {
-                // The child rows touch. The failed content of the row follows
-                // its last child row.
-                rows.push(child_row(call, ctx, options));
-                let calls = group_calls(ctx.session, first, last, false);
-                if calls.last().is_some_and(|newest| newest.id == call.id) {
-                    for failed in calls {
-                        body.extend(render_body(failed, ctx, Detail::Compact, true, options));
-                    }
-                }
-            } else {
-                body = render_body(call, ctx, Detail::Compact, true, options);
-            }
-        }
-        ExploreRole::Outside => {
+        RunRole::Outside => {
             let facts = facts(call, ctx, options);
             if detail == Detail::Full {
                 rows.extend(full_row(call, ctx, &facts, options));
             } else {
                 rows.push(compact_row(call, ctx, &facts, options));
             }
-            body = render_body(call, ctx, detail, false, options);
+            body = render_body(call, ctx, detail, options);
         }
     }
     for row in &mut body {
         row.body = true;
     }
-    // One empty row is above a body. A body with no row before it in this item
-    // gets it from the space between the items.
-    if !rows.is_empty() && !body.is_empty() {
+    // One empty row is above a body.
+    if !body.is_empty() {
         rows.push(TranscriptRow::empty());
     }
     rows.extend(body);
@@ -737,7 +629,7 @@ fn child_icon(call: &ToolCall, options: RenderOptions) -> TranscriptSpan {
     TranscriptSpan::new(icon.glyph(options.icons), SpanStyle::role(SpanRole::Gutter))
 }
 
-/// The child row of a tool call of an opened Explored row or run row: the
+/// The child row of a tool call of an opened run row: the
 /// kind icon, the title and the facts, and the status and the duration at
 /// the right edge.
 fn child_row(call: &ToolCall, ctx: ItemContext<'_>, options: RenderOptions) -> TranscriptRow {
@@ -906,19 +798,14 @@ fn full_row(
 /// The rows of the body of a tool call, from column 6.
 ///
 /// A tool row shows its output, its diffs and its `session` line, and full
-/// detail adds the rest. A tool call of an Explored row shows only the
-/// content of a failure.
+/// detail adds the rest.
 fn render_body(
     call: &ToolCall,
     ctx: ItemContext<'_>,
     detail: Detail,
-    in_group: bool,
     options: RenderOptions,
 ) -> Vec<TranscriptRow> {
     let failed = call.status == ToolStatus::Failed;
-    if in_group && !failed {
-        return Vec::new();
-    }
     let inner = RenderOptions {
         width: options.width.saturating_sub(2).max(1),
         ..options
@@ -950,7 +837,7 @@ fn render_body(
     };
     let shows_output = limit != Some(0);
     // The band shows the diff of its tool call, and the transcript shows it once.
-    let show_diff = !in_group && ctx.band_diff != Some(&call.id);
+    let show_diff = ctx.band_diff != Some(&call.id);
     let mut out = Vec::new();
     for item in &call.content {
         match item {
@@ -972,7 +859,6 @@ fn render_body(
                 true,
                 inner,
             )),
-            ToolContent::Session(_) if in_group => {}
             ToolContent::Session(id) => {
                 let arrow = if options.ascii { "->" } else { "→" };
                 let title = (ctx.child_title)(id)
@@ -1011,7 +897,7 @@ fn render_body(
             | ToolContent::Unsupported { .. } => {}
         }
     }
-    if full && !in_group {
+    if full {
         out.extend(full_extras(call, ctx, inner));
     }
     let lead = indent_spans(2);

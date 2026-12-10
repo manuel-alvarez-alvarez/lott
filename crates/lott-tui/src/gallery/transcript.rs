@@ -37,12 +37,8 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("transcript-table", "Test", table),
         Scene::new("transcript-table-stacked", "Test", table_stacked),
         Scene::new("transcript-thoughts", "Thought", thoughts),
-        Scene::new(
-            "transcript-explored",
-            "Explored 2 files, 1 search",
-            explored,
-        ),
-        Scene::new("transcript-exploring", "Exploring parser.rs", exploring),
+        Scene::new("transcript-tool-reads", "parser.rs", tool_reads),
+        Scene::new("transcript-tool-opened", "fn parse_expr", tool_opened),
         Scene::new("transcript-tool-rows", "cargo test", tool_rows),
         Scene::new("transcript-tool-running", "cargo test", tool_running),
         Scene::new("transcript-tool-failed", "exit 101", tool_failed),
@@ -50,7 +46,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("transcript-tool-waits", "waits for you", tool_waits),
         Scene::new("transcript-tool-kinds", "Move", tool_kinds),
         Scene::new("transcript-tool-think", "plan", tool_think),
-        Scene::new("transcript-tool-edit-diff", "F4 review", tool_edit_diff),
+        Scene::new("transcript-tool-edit-diff", "src/parser.rs", tool_edit_diff),
         Scene::new("transcript-tool-new-file", "new file", tool_new_file),
         Scene::new(
             "transcript-tool-diff-cases",
@@ -471,61 +467,9 @@ fn thoughts(setup: &Setup) -> State {
 
 // ---- Tool rows ----
 
-fn explored(setup: &Setup) -> State {
-    let mut state = session_with(setup, |_| {});
-    read(
-        setup,
-        &mut state,
-        "a",
-        "src/parser.rs",
-        ToolStatus::Completed,
-    );
-    read(
-        setup,
-        &mut state,
-        "b",
-        "src/lexer.rs",
-        ToolStatus::Completed,
-    );
-    call(
-        setup,
-        &mut state,
-        "c",
-        "Search parse_expr",
-        ToolKind::Search,
-        ToolStatus::Completed,
-        |_| {},
-    );
-    agent(setup, &mut state, "The group rule is the only caller.");
-    call(
-        setup,
-        &mut state,
-        "d",
-        "Read src/ast.rs",
-        ToolKind::Read,
-        ToolStatus::Completed,
-        |call| {
-            call.locations = location("src/ast.rs");
-        },
-    );
-    call(
-        setup,
-        &mut state,
-        "e",
-        "Search Expr",
-        ToolKind::Search,
-        ToolStatus::Completed,
-        |_| {},
-    );
-    // Open the first row in the viewer: its child rows show in the main view.
-    press(setup, &mut state, "f3");
-    press(setup, &mut state, "g");
-    press(setup, &mut state, "enter");
-    press(setup, &mut state, "q");
-    state
-}
-
-fn exploring(setup: &Setup) -> State {
+/// A completed read, search and fetch, each on its own tool row, and a read
+/// in progress.
+fn tool_reads(setup: &Setup) -> State {
     let mut state = setup.session();
     running(setup, &mut state);
     read(
@@ -535,13 +479,66 @@ fn exploring(setup: &Setup) -> State {
         "src/lexer.rs",
         ToolStatus::Completed,
     );
-    read(
+    call(
         setup,
         &mut state,
         "b",
+        "Search parse_expr",
+        ToolKind::Search,
+        ToolStatus::Completed,
+        |_| {},
+    );
+    call(
+        setup,
+        &mut state,
+        "c",
+        "Fetch https://docs.rs/nom",
+        ToolKind::Fetch,
+        ToolStatus::Completed,
+        |_| {},
+    );
+    read(
+        setup,
+        &mut state,
+        "d",
         "src/parser.rs",
         ToolStatus::InProgress,
     );
+    state
+}
+
+/// A folded command row, and a read row that the viewer opened: its text
+/// content, its location and its raw input show.
+fn tool_opened(setup: &Setup) -> State {
+    let mut state = session_with(setup, |_| {});
+    call(
+        setup,
+        &mut state,
+        "x1",
+        "cargo build",
+        ToolKind::Execute,
+        ToolStatus::Completed,
+        |_| {},
+    );
+    call(
+        setup,
+        &mut state,
+        "r1",
+        "Read src/parser.rs",
+        ToolKind::Read,
+        ToolStatus::Completed,
+        |call| {
+            call.locations = location("src/parser.rs");
+            call.content = Field::Value(vec![ToolContent::Content(text(
+                "fn parse_expr(input: &str) -> Expr {\n    let mut left = atom(input);\n    left\n}",
+            ))]);
+            call.raw_input = Field::Value(r#"{"path":"src/parser.rs"}"#.into());
+        },
+    );
+    // The viewer opens on the read: `Enter` opens it in the main view.
+    press(setup, &mut state, "f3");
+    press(setup, &mut state, "enter");
+    press(setup, &mut state, "q");
     state
 }
 
@@ -642,9 +639,47 @@ fn parser_diff() -> Diff {
     }
 }
 
+/// The tool rows of a turn: a tool row for each read, the edit with its
+/// counts, and the test run that runs with its last output rows.
 pub(super) fn tool_rows(setup: &Setup) -> State {
     let mut state = session_with(setup, |_| {});
-    story(setup, &mut state);
+    prompt(setup, &mut state, "fix the failing parser test");
+    running(setup, &mut state);
+    story_reads(setup, &mut state);
+    call(
+        setup,
+        &mut state,
+        "e1",
+        "Edit src/parser.rs",
+        ToolKind::Edit,
+        ToolStatus::Completed,
+        |call| {
+            call.locations = location("src/parser.rs");
+            call.content = Field::Value(vec![ToolContent::Diff(parser_diff())]);
+        },
+    );
+    call(
+        setup,
+        &mut state,
+        "x1",
+        "cargo test",
+        ToolKind::Execute,
+        ToolStatus::InProgress,
+        |call| {
+            call.content = Field::Value(vec![ToolContent::Terminal("term1".into())]);
+        },
+    );
+    terminal(
+        setup,
+        &mut state,
+        "term1",
+        &[
+            "running 12 tests".into(),
+            "test parses_a_group ... ok".into(),
+            "test parses_a_number ... ok".into(),
+        ],
+        None,
+    );
     state
 }
 
@@ -751,9 +786,8 @@ fn tool_kinds(setup: &Setup) -> State {
     for (id, title, kind) in [
         ("k1", "Delete old.rs", ToolKind::Delete),
         ("k2", "Move lexer.rs", ToolKind::Move),
-        ("k3", "Fetch the docs", ToolKind::Fetch),
-        ("k4", "Other work", ToolKind::Other),
-        ("k5", "Unknown work", ToolKind::Unknown("teleport".into())),
+        ("k3", "Other work", ToolKind::Other),
+        ("k4", "Unknown work", ToolKind::Unknown("teleport".into())),
     ] {
         call(
             setup,
@@ -820,8 +854,7 @@ fn tool_think(setup: &Setup) -> State {
 }
 
 fn tool_edit_diff(setup: &Setup) -> State {
-    // The diff of the row is cut at 12 rows.
-    let mut state = session_with(setup, |settings| settings.transcript.diff_lines = 12);
+    let mut state = session_with(setup, |settings| settings.transcript.detail = Detail::Full);
     let old: String = (1..=14)
         .map(|n| format!("    let value_{n} = read_value({n});\n"))
         .collect();

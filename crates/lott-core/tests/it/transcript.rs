@@ -1006,11 +1006,8 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
     assert_eq!(icon("warning"), Some(("!".into(), SpanRole::Warning)));
     assert_eq!(icon("error"), Some(("✗".into(), SpanRole::Error)));
     assert_eq!(icon("careful"), Some(("!".into(), SpanRole::Warning)));
-    assert_eq!(
-        icon("Explored 2 files"),
-        Some(("⌕".into(), SpanRole::Gutter)),
-        "the folded Explored row"
-    );
+    assert_eq!(icon("Read a"), Some(("≡".into(), SpanRole::Gutter)));
+    assert_eq!(icon("Read b"), Some(("≡".into(), SpanRole::Gutter)));
     assert_eq!(icon("Edit e"), Some(("✎".into(), SpanRole::Gutter)));
     assert_eq!(
         icon("Switch"),
@@ -1025,10 +1022,12 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
 // Scenario: transcript > Gutter of each item > Gutter table
 #[test]
 fn the_first_row_of_an_opened_run_has_the_open_item_icon_with_the_role_accent() {
-    let mut state =
-        state_with(|settings| settings.transcript.detail = lott_core::settings::Detail::Full);
+    let mut state = quiet_state();
     state.update(update("s1", read("a")));
     state.update(update("s1", read("b")));
+    state.update(key("f3"));
+    state.update(key("enter"));
+    state.update(key("esc"));
     let shown = rows(&state, 80, 10);
     assert_eq!(
         gutter(row_of(&shown, "Explored 2 files")),
@@ -1202,7 +1201,7 @@ fn the_icons_of_the_gutter_have_an_ascii_form() {
     assert_eq!(icon("information").as_deref(), Some("-"));
     assert_eq!(icon("warning").as_deref(), Some("!"));
     assert_eq!(icon("error").as_deref(), Some("x"));
-    assert_eq!(icon("Explored 2 files").as_deref(), Some("s"));
+    assert_eq!(icon("Read a").as_deref(), Some("r"));
     assert_eq!(icon("Edit e").as_deref(), Some("e"));
     // No glyph of the transcript is outside ASCII.
     for row in &shown {
@@ -1631,7 +1630,7 @@ fn work(id: &str, text: &str) -> SessionUpdate {
 fn run_icons(state: &State) -> Vec<String> {
     rows(state, 80, 40)
         .into_iter()
-        .filter(|row| row.explored)
+        .filter(|row| row.run)
         .filter_map(|row| row.gutter.map(|gutter| gutter.text))
         .collect()
 }
@@ -1822,7 +1821,7 @@ fn a_click_on_a_run_row_opens_it_and_a_second_click_folds_it() {
     let click = |state: &mut State| {
         let at = rows(state, 80, 20)
             .iter()
-            .position(|row| row.explored)
+            .position(|row| row.run)
             .expect("the run row");
         state.update(Event::Click(lott_core::mouse::Click::TranscriptRow {
             row: u16::try_from(at).unwrap(),
@@ -2220,10 +2219,7 @@ fn a_scrolled_view_shows_the_new_detail_and_the_new_status_of_a_run_row() {
     state.update(key("pageup"));
     let run_row = |state: &State| {
         let rows = state.transcript_frame(80, 20).rows;
-        let row = rows
-            .into_iter()
-            .find(|row| row.explored)
-            .expect("a run row");
+        let row = rows.into_iter().find(|row| row.run).expect("a run row");
         row.fact
             .iter()
             .map(|span| span.text.clone())
@@ -2481,7 +2477,7 @@ fn a_frame_with_a_later_time_shows_the_later_elapsed_time_of_a_scrolled_view() {
     state.update_at(key("pageup"), start);
     let fact = |after: u64| {
         let frame = state.transcript_frame_at(80, 20, start + Duration::from_secs(after));
-        let row = frame.rows.into_iter().find(|row| row.explored);
+        let row = frame.rows.into_iter().find(|row| row.run);
         let fact = row.expect("a run row").fact;
         fact.iter()
             .map(|span| span.text.clone())

@@ -12,10 +12,10 @@ A test that cites a removed requirement goes away, or cites the scenario that th
 
 Group 1 keeps the compact body and the open and fold of today. Group 2 changes them.
 
-- [ ] 1.1 Give each tool call of every kind its own tool row in compact and full detail. Remove the `Explored` row, its words, its status, its child rows and its updates.
-- [ ] 1.2 Show the full body of a read, a search and a fetch in full detail.
-- [ ] 1.3 Move the counts and the status table of the `Explored` row into the run row, with no change of its look.
-- [ ] 1.4 Remove the `Explored` row from the gutter, the jumps, the hints, the space rule, the icon meaning, the role `tool_text` and the screen reader wording.
+- [x] 1.1 Give each tool call of every kind its own tool row in compact and full detail. Remove the `Explored` row, its words, its status, its child rows and its updates.
+- [x] 1.2 Show the full body of a read, a search and a fetch in full detail.
+- [x] 1.3 Move the counts and the status table of the `Explored` row into the run row, with no change of its look.
+- [x] 1.4 Remove the `Explored` row from the gutter, the jumps, the hints, the space rule, the icon meaning, the role `tool_text` and the screen reader wording.
 
 Requirements:
 

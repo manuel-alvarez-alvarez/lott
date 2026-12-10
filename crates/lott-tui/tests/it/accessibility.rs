@@ -1255,9 +1255,9 @@ fn the_half_rows_are_empty_rows_in_ascii() {
     }
 }
 
-// Scenario: tool-calls > Opened Explored row > Child row in ASCII
+// Requirement: tool-calls > Row of a tool call: the kind icon of a read in ASCII.
 #[test]
-fn child_row_in_ascii() {
+fn read_row_in_ascii() {
     let mut settings = Settings::default();
     settings.ui.ascii = true;
     settings.ui.animations = false;
@@ -1281,8 +1281,8 @@ fn child_row_in_ascii() {
     })));
     let buffer = frame_at(&state, Instant::now());
     let y = row_of(&buffer, "Read a.txt");
-    assert_eq!(buffer[(4, y)].symbol(), "r");
-    let title: String = (6..16).map(|x| buffer[(x, y)].symbol()).collect();
+    assert_eq!(buffer[(1, y)].symbol(), "r");
+    let title: String = (4..14).map(|x| buffer[(x, y)].symbol()).collect();
     assert_eq!(title, "Read a.txt");
     assert!(
         (0..buffer.area.width).all(|x| buffer[(x, y)].symbol() != "|"),

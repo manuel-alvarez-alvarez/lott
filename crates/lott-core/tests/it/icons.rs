@@ -231,13 +231,13 @@ fn gutter_of(state: &State, text: &str) -> String {
 // Scenario: icons > Icon set > Icons of the new rows
 #[test]
 fn icons_of_the_new_rows() {
-    for (form, explored, switch, subagent) in [
+    for (form, search, switch, subagent) in [
         ("nerd", "\u{F0349}", "\u{F1396}", "\u{F14DD}"),
         ("unicode", "⌕", "◐", "◈"),
         ("ascii", "s", "%", "&"),
     ] {
         let mut state = state_in(form);
-        state.update(update(call("t1", "Read a.rs", ToolKind::Read)));
+        state.update(update(call("t1", "Search port", ToolKind::Search)));
         state.update(update(call("t2", "Switch to plan", ToolKind::SwitchMode)));
         state.update(update(SessionUpdate::Subagent(Box::new(SubagentUpdate {
             session: "c1".into(),
@@ -249,7 +249,7 @@ fn icons_of_the_new_rows() {
             ..SubagentUpdate::default()
         }))));
 
-        assert_eq!(gutter_of(&state, "Explored"), explored, "{form}");
+        assert_eq!(gutter_of(&state, "Search port"), search, "{form}");
         assert_eq!(gutter_of(&state, "Switch to plan"), switch, "{form}");
         assert_eq!(gutter_of(&state, "Scout"), subagent, "{form}");
     }
