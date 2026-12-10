@@ -1,6 +1,6 @@
 # 0017: Quiet detail with run rows
 
-- Status: accepted
+- Status: accepted. [0018](0018-own-tool-rows-and-a-short-compact-body.md) replaces the description of `compact` in the row `Detail`.
 - Date: 2026-12-09
 - Replaces: the row `Detail` of [0014](0014-shape-of-the-tui-with-tool-rows.md)
 

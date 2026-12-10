@@ -28,10 +28,11 @@
 | [0011-shape-of-the-tui-with-duet.md](decisions/0011-shape-of-the-tui-with-duet.md) | Records the shape of the terminal UI with the structure of Duet: icon gutter, run rows, request bands and sheets. Record 0014 replaces it. |
 | [0012-terminal-default-theme-and-live-background.md](decisions/0012-terminal-default-theme-and-live-background.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and a live light and dark change. Record 0013 replaces it. |
 | [0013-remove-the-duet-theme.md](decisions/0013-remove-the-duet-theme.md) | Records the scope of the first terminal UI, with the theme `terminal` as the default and no theme `duet`. |
-| [0014-shape-of-the-tui-with-tool-rows.md](decisions/0014-shape-of-the-tui-with-tool-rows.md) | Records the shape of the terminal UI with tool rows: one `Explored` row for reads, searches and fetches, and one tool row for each other tool call. Record 0017 replaces its row `Detail`. |
+| [0014-shape-of-the-tui-with-tool-rows.md](decisions/0014-shape-of-the-tui-with-tool-rows.md) | Records the shape of the terminal UI with tool rows: one `Explored` row for reads, searches and fetches, and one tool row for each other tool call. Record 0017 replaces its row `Detail`. Record 0018 replaces its `Explored` row and its compact body. |
 | [0015-fast-test-loop.md](decisions/0015-fast-test-loop.md) | Records why a task runs a part of the tests while it develops, the checks once for each tree, and the tests in nextest. |
 | [0016-gallery.md](decisions/0016-gallery.md) | Records why each screen state is one scene file in a gallery, and how an approach of the look supplies the scenes. |
-| [0017-quiet-detail-with-run-rows.md](decisions/0017-quiet-detail-with-run-rows.md) | Records why quiet detail is the default: one folded run row for the tool calls that follow each other. It replaces the row `Detail` of record 0014. |
+| [0017-quiet-detail-with-run-rows.md](decisions/0017-quiet-detail-with-run-rows.md) | Records why quiet detail is the default: one folded run row for the tool calls that follow each other. It replaces the row `Detail` of record 0014. Record 0018 replaces its description of `compact`. |
+| [0018-own-tool-rows-and-a-short-compact-body.md](decisions/0018-own-tool-rows-and-a-short-compact-body.md) | Records why each tool call has its own row in compact and full detail, and why the compact body shows only running and failed output. It replaces the `Explored` row and the compact body of records 0014 and 0017. |
 
 ## Research
 
