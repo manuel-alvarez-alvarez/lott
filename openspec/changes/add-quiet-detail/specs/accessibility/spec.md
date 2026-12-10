@@ -1,0 +1,63 @@
+## MODIFIED Requirements
+
+### Requirement: Colour is never the only signal
+Each state that a colour shows SHALL also have a mark, a word or a text style.
+Each state of the signal table SHALL have the signal of its row. This SHALL apply at each value of `ui.colors` and in each theme.
+
+#### Scenario: Signal table
+- **WHEN** `ui.colors` is `none` and the screen shows a state of this table
+- **THEN** the screen shows the signal of the row
+
+| State | Signal without colour |
+| --- | --- |
+| The status of a tool call, of an Explored row or of a run row | The status icon of the `icons` capability |
+| A row of a tool call that waits for the user | `waits for you` and the bar in column 0 |
+| The running and the failed tool calls of a run row | The words `running` and `failed` |
+| A request of the agent | The bar of the band and the icon of the request |
+| The mark of a session | The session mark of the `sessions` table: `!`, `●`, `?`, `✗`, `•` or `○` |
+| The state of a child session | The mark of the child state table of `subagents` |
+| The status of a plan entry | The entry mark of the `plans` entry table: `□`, `▸`, `✓` or `⊘`, and the line through a cancelled entry |
+| An added line of a diff | `+` in the sign column of the line |
+| A removed line of a diff | `-` in the sign column of the line |
+| The kind of a note | The mark of the kind in column 1: `·` information, `!` warning, `✗` error |
+| The severity of a notice | The mark of the note kind of that severity in column 1 |
+| The selected option of a permission band | The style reverse |
+| The selected row of a list | `▌` in column 0 |
+| The field of a form that has the focus | `❯` before the label |
+| The button of a form that has the focus | The styles bold and underline |
+| A required field of a form | ` *` after the label |
+| A field of a form with a fault | The fault text under the field |
+| A context use at the warning level | `!` after the number of the context item of the footer |
+| A mode that is not the default mode | The name of the mode in the footer |
+| The composer has the keys | The terminal cursor in the composer row |
+| A link | The style underline |
+| A search match | The style reverse |
+
+#### Scenario: Failed tool call without colour
+- **WHEN** `ui.colors` is `none`, one tool call completed and one tool call failed
+- **THEN** the two tool rows have different status icons
+
+#### Scenario: Selected row without colour
+- **WHEN** `ui.colors` is `none` and a list is open with the second row selected
+- **THEN** the second row has `▌` in column 0
+- **AND** no other row has `▌` in column 0
+
+### Requirement: Wording of the screen reader mode
+The screen reader mode SHALL keep its own texts: its labels, its status lines, its menus and its prompts.
+It MUST NOT print a text that only the look of the full screen UI has: the welcome text and the hint row of the first screen, the words of an Explored row or of a run row, the lead line of a band, a hint of the footer and the text of the composer row.
+It SHALL print each tool call as its own line, and no Explored row and no run row, at each detail level.
+
+#### Scenario: Start in the screen reader mode
+- **WHEN** the user runs `lott --screen-reader -- fake-agent` and the agent `Fake Agent` answers `initialize`
+- **THEN** the terminal shows a line with `Connected` and `Fake Agent`
+- **AND** the terminal shows no line with `Write a request.`
+
+#### Scenario: Run in the screen reader mode
+- **WHEN** the agent sends two completed tool calls `Read a.rs` and `Read b.rs` in the screen reader mode
+- **THEN** the terminal shows `Tool: Read a.rs — completed` and `Tool: Read b.rs — completed`
+- **AND** the terminal shows no line with `Explored`
+
+#### Scenario: Quiet detail in the screen reader mode
+- **WHEN** `transcript.detail` is `quiet` and the agent sends two completed edits `Edit a.rs` and `Edit b.rs` in the screen reader mode
+- **THEN** the terminal shows `Tool: Edit a.rs — completed` and `Tool: Edit b.rs — completed`
+- **AND** the terminal shows no line with `Edited 2 files`

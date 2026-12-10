@@ -1,6 +1,6 @@
 # 0014: The shape of the terminal UI, with tool rows
 
-- Status: accepted
+- Status: accepted. [0017](0017-quiet-detail-with-run-rows.md) replaces the row `Detail`.
 - Date: 2026-12-08
 - Replaces: [0011](0011-shape-of-the-tui-with-duet.md)
 
