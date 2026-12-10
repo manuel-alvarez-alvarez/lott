@@ -37,6 +37,42 @@ pub fn trials() -> Vec<Trial> {
     // Each test starts the fake agent. It runs in ACP v1 and in ACP v2.
     let tests: &[VersionTest] = &[
         (
+            "wheel_steps_in_one_write_give_few_frames",
+            wheel_steps_in_one_write_give_few_frames,
+        ),
+        (
+            "a_click_after_a_wheel_step_hits_the_scrolled_row",
+            a_click_after_a_wheel_step_hits_the_scrolled_row,
+        ),
+        (
+            "a_key_after_wheel_steps_in_one_write_reaches_the_draft",
+            a_key_after_wheel_steps_in_one_write_reaches_the_draft,
+        ),
+        (
+            "steps_past_the_top_are_not_kept",
+            steps_past_the_top_are_not_kept,
+        ),
+        (
+            "a_change_of_direction_in_one_write_adds_each_step",
+            a_change_of_direction_in_one_write_adds_each_step,
+        ),
+        (
+            "steps_past_the_end_follow_the_end",
+            steps_past_the_end_follow_the_end,
+        ),
+        (
+            "one_step_after_a_quiet_time_draws",
+            one_step_after_a_quiet_time_draws,
+        ),
+        (
+            "steps_with_short_times_give_one_frame_for_each_16_ms",
+            steps_with_short_times_give_one_frame_for_each_16_ms,
+        ),
+        (
+            "steps_with_no_pause_still_give_frames",
+            steps_with_no_pause_still_give_frames,
+        ),
+        (
             "the_end_of_a_turn_sends_one_notification",
             the_end_of_a_turn_sends_one_notification,
         ),
@@ -2457,4 +2493,189 @@ fn a_diff_copies_without_line_numbers(version: Version) {
             text.lines().count() == 3 && !text.chars().any(|c| c.is_ascii_digit())
         })
     });
+}
+
+const WHEEL_UP: &[u8] = b"\x1b[<64;10;5M";
+const WHEEL_DOWN: &[u8] = b"\x1b[<65;10;5M";
+const BEGIN_FRAME: &str = "\x1b[?2026h";
+const END_FRAME: &str = "\x1b[?2026l";
+const SYNC_ANSWER: &[u8] = b"\x1b[?2026;2$y\x1b[?62;c";
+
+/// Number every row so a test can see the exact scroll distance.
+fn numbered_rows(count: usize) -> String {
+    let lines: Vec<_> = (0..count).map(|row| format!("row {row:03}")).collect();
+    lines.join("  \n")
+}
+
+fn numbered_timeline(version: Version, count: usize) -> Fixture {
+    agent_said(version, &numbered_rows(count))
+}
+
+fn scroll_terminal(fixture: &Fixture, last: &str) -> Terminal {
+    let terminal = fixture.lott(&Start {
+        answers: SYNC_ANSWER,
+        ..Start::default()
+    });
+    terminal.wait_until("the timeline frame is complete", |t| {
+        let output = t.output();
+        output.rfind(END_FRAME) > output.rfind(BEGIN_FRAME) && t.screen().contents().contains(last)
+    });
+    terminal
+}
+
+fn top_scroll_row(terminal: &Terminal) -> Option<String> {
+    rows(terminal)
+        .into_iter()
+        .find_map(|row| row.find("row ").map(|index| row[index..].to_owned()))
+}
+
+fn wait_for_scroll_row(terminal: &Terminal, mark: usize, row: &str) {
+    terminal.wait_until(row, |t| {
+        t.output_since(mark).ends_with(END_FRAME) && top_scroll_row(t).as_deref() == Some(row)
+    });
+}
+
+// Scenario: terminal-integration > Burst of events > Wheel steps in one write
+fn wheel_steps_in_one_write_give_few_frames(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    terminal.press(&WHEEL_UP.repeat(40));
+    wait_for_scroll_row(&terminal, mark, "row 354");
+    let output = terminal.output_since(mark);
+    assert!(output.matches(BEGIN_FRAME).count() <= 4, "{output:?}");
+}
+
+// Scenario: terminal-integration > Burst of events > Click after a wheel step in one write
+fn a_click_after_a_wheel_step_hits_the_scrolled_row(version: Version) {
+    let fixture = Fixture::with(
+        version,
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .then(Step::Write {
+                line: agent_message_chunk("s1", &["first"; 10].join("  \n")),
+            })
+            .tool_call("s1", "t1", "Edit a.txt", "completed")
+            .then(Step::Write {
+                line: agent_message_chunk("s1", &["filler"; 18].join("  \n")),
+            })
+            .then(Step::ReadAll { save: None }),
+    );
+    let mut terminal = scroll_terminal(&fixture, "filler");
+    let folded = row_of(&terminal, "Used 1 tool");
+    let mut burst = WHEEL_UP.to_vec();
+    burst.extend(report(0, false, 4, folded + 3));
+    burst.extend(report(0, true, 4, folded + 3));
+    terminal.press(&burst);
+    wait_for_text(&terminal, "Edit a.txt");
+}
+
+// Scenario: terminal-integration > Burst of events > Key after wheel steps in one write
+fn a_key_after_wheel_steps_in_one_write_reaches_the_draft(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    let mut burst = WHEEL_UP.repeat(5);
+    burst.push(b'x');
+    terminal.press(&burst);
+    wait_for_scroll_row(&terminal, mark, "row 459");
+    terminal.wait_until("the draft shows x", |t| composer_text(t) == "x");
+}
+
+// Scenario: terminal-integration > Wheel steps in a burst > Steps past the top
+fn steps_past_the_top_are_not_kept(version: Version) {
+    let fixture = numbered_timeline(version, 60);
+    let mut terminal = scroll_terminal(&fixture, "row 059");
+    let mark = terminal.mark();
+    terminal.resize(100, 24);
+    wait_for_scroll_row(&terminal, mark, "row 040");
+    let mark = terminal.mark();
+    terminal.press(&[WHEEL_UP.repeat(100), WHEEL_DOWN.to_vec()].concat());
+    wait_for_scroll_row(&terminal, mark, "row 003");
+}
+
+// Scenario: terminal-integration > Wheel steps in a burst > Change of direction
+fn a_change_of_direction_in_one_write_adds_each_step(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    terminal.press(&[WHEEL_UP.repeat(10), WHEEL_DOWN.repeat(4)].concat());
+    wait_for_scroll_row(&terminal, mark, "row 456");
+}
+
+// Scenario: terminal-integration > Wheel steps in a burst > Steps past the end
+fn steps_past_the_end_follow_the_end(version: Version) {
+    let fixture = Fixture::new(version);
+    fixture.script(
+        Script::new()
+            .handshake(agent())
+            .new_session("s1", None)
+            .then(Step::Write {
+                line: agent_message_chunk("s1", &numbered_rows(500)),
+            })
+            .wait_for(&fixture.go())
+            .then(Step::Write {
+                line: agent_message_chunk("s1", "  \nnew last row"),
+            })
+            .then(Step::ReadAll { save: None }),
+    );
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    terminal.press(&WHEEL_UP.repeat(2));
+    wait_for_scroll_row(&terminal, mark, "row 468");
+    let mark = terminal.mark();
+    terminal.press(&WHEEL_DOWN.repeat(10));
+    wait_for_scroll_row(&terminal, mark, "row 474");
+    fixture.touch_go();
+    wait_for_text(&terminal, "new last row");
+}
+
+// Scenario: terminal-integration > Frame pacing > One step after a quiet time
+fn one_step_after_a_quiet_time_draws(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    // The scenario requires a quiet interval before the input.
+    let quiet = terminal.mark();
+    assert!(!terminal.wait_at_most(Duration::from_secs(1), |t| {
+        t.output_since(quiet).contains(BEGIN_FRAME)
+    }));
+    let mark = terminal.mark();
+    terminal.press(WHEEL_UP);
+    wait_for_scroll_row(&terminal, mark, "row 471");
+}
+
+// Scenario: terminal-integration > Frame pacing > Steps with short times between them
+fn steps_with_short_times_give_one_frame_for_each_16_ms(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    let start = Instant::now();
+    for step in 0..100 {
+        // Set the input rate specified by the scenario.
+        let at = start + Duration::from_millis(2 * step);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        terminal.press(WHEEL_UP);
+    }
+    wait_for_scroll_row(&terminal, mark, "row 174");
+    let limit = start.elapsed().as_millis() / 16 + 1;
+    let frames = terminal.output_since(mark).matches(BEGIN_FRAME).count();
+    assert!(frames as u128 <= limit, "{frames} frames, limit {limit}");
+}
+
+// Scenario: terminal-integration > Frame pacing > Steps with no pause
+fn steps_with_no_pause_still_give_frames(version: Version) {
+    let fixture = numbered_timeline(version, 500);
+    let mut terminal = scroll_terminal(&fixture, "row 499");
+    let mark = terminal.mark();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        terminal.press(&WHEEL_UP.repeat(40));
+        if terminal.output_since(mark).contains(END_FRAME)
+            && top_scroll_row(&terminal).as_deref() != Some("row 474")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no frame during the burst");
+    }
 }

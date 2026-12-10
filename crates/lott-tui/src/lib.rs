@@ -467,13 +467,18 @@ impl<'a> Renderer<'a> {
         self.announcer.forget();
     }
 
-    fn draw(&mut self, state: &mut State) -> io::Result<()> {
+    fn draw(&mut self, state: &mut State) -> io::Result<Instant> {
         self.announcer.sync(state, Instant::now())?;
+        let started = Instant::now();
         draw_frame(&mut self.painter, self.terminal, state, self.sync_output)?;
         self.shaper
-            .update(&mut io::stdout().lock(), state.cursor_shape())
+            .update(&mut io::stdout().lock(), state.cursor_shape())?;
+        Ok(started)
     }
 }
+
+/// The minimum time between the starts of two frames.
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Draw the state and apply the events, until an event ends the run.
 fn drive(
@@ -486,104 +491,155 @@ fn drive(
     connection: &mut AgentConnection<'_>,
 ) -> io::Result<Exit> {
     connection.service(state, host);
-    renderer.draw(state)?;
+    let mut frame_start = renderer.draw(state)?;
     let mut drag = None;
+    let mut queued = None;
     loop {
         let deadline = [state.deadline(), renderer.announcer.deadline()]
             .into_iter()
             .flatten()
             .min();
-        match events.next(deadline)? {
-            Some(Some(Event::Mouse(mouse))) => {
-                handle_mouse(state, renderer.terminal, &mut drag, mouse);
-            }
-            Some(Some(event)) => state.update(event),
-            Some(None) => {}
-            None => state.update(Event::Tick),
-        }
-        serve_config(state, host);
-        if let Some(copy) = state.take_copy() {
-            let mode = state.settings().terminal.clipboard;
-            let message = match host.copy_to_clipboard(mode, &copy.text) {
-                CopyOutcome::Native(program) => format!("{} ({program})", copy.label),
-                CopyOutcome::UseOsc52 => {
-                    match terminal::write_osc52(
-                        &mut io::stdout().lock(),
-                        &copy.text,
-                        host.in_tmux(),
-                    ) {
-                        Ok(()) => format!("{} (osc52)", copy.label),
-                        Err(terminal::Osc52Error::TooLarge) => {
-                            "Too large for the terminal clipboard · use /export".to_owned()
-                        }
-                        Err(terminal::Osc52Error::Io) => "Could not copy: osc52 failed".to_owned(),
-                    }
-                }
-                CopyOutcome::Error(err) => err,
-            };
-            state.set_footer_message(message);
-        }
-        if let Some(request) = state.take_export_request() {
-            let message = host.write_export(&request);
-            state.set_footer_message(message);
-        }
-        if state.take_suspend() {
-            terminal::suspend(
-                renderer.terminal,
-                probes,
-                state.settings().ui.mouse,
-                || control.pause(),
-                || control.resume(),
-            )?;
-            renderer.forget();
-        }
-        if let Some(draft) = state.take_editor_request() {
-            let outcome = run_editor(
-                renderer.terminal,
-                control,
-                (probes, state.settings().ui.mouse),
-                host,
-                &draft,
-            )?;
-            renderer.forget();
-            state.update(Event::Editor(outcome));
-        }
-        serve_background(state, host, connection);
-        if let Some(request) = state.take_login_command() {
-            let exited = run_login_command(
-                renderer.terminal,
+        let mut message = match queued.take() {
+            Some(message) => message?,
+            None => events.next(deadline)?.unwrap_or(Some(Event::Tick)),
+        };
+        let draw_at = frame_start + FRAME_INTERVAL;
+        // Bound the drain even when producers keep the queue nonempty.
+        let drain_until = Instant::now() + FRAME_INTERVAL;
+        let mut first = true;
+        loop {
+            apply_input(
                 state,
+                renderer.terminal,
+                &mut drag,
+                message,
                 events,
-                control,
-                probes,
-                connection,
-                request,
-            )?;
-            renderer.forget();
-            if let Some(exit) = exited {
-                return Ok(exit);
+                (&mut queued, drain_until),
+                !first,
+            );
+            first = false;
+            match serve_event(renderer, state, events, control, probes, host, connection)? {
+                AfterEvent::Exit(exit) => return Ok(exit),
+                AfterEvent::Draw => break,
+                AfterEvent::Drain if Instant::now() >= drain_until => break,
+                AfterEvent::Drain => {}
+            }
+            if let Some(next) = queued.take().or_else(|| events.try_next()) {
+                message = next?;
+            } else if Instant::now() < draw_at {
+                let Some(next) = events.next(Some(draw_at))? else {
+                    break;
+                };
+                message = next;
+            } else {
+                break;
             }
         }
-        save_files(state, host);
-        if let Some(exit) = state.exit() {
-            return Ok(exit);
-        }
-        connection.service(state, host);
-        for command in state.take_commands() {
-            connection.link.send(command);
-        }
-        if state.take_restart() {
-            // The screen shows `Connecting` while the old agent stops.
-            draw_frame(
-                &mut renderer.painter,
-                renderer.terminal,
-                state,
-                probes.synchronized_output,
-            )?;
-            connection.restart();
-        }
-        renderer.draw(state)?;
+        frame_start = renderer.draw(state)?;
     }
+}
+
+enum AfterEvent {
+    Drain,
+    Draw,
+    Exit(Exit),
+}
+
+/// Finish the effects of the current event before applying the next one.
+/// A terminal handoff ends the batch so the next input sees the restored screen.
+fn serve_event(
+    renderer: &mut Renderer<'_>,
+    state: &mut State,
+    events: &Events,
+    control: &InputControl,
+    probes: &ProbeResults,
+    host: &mut dyn Host,
+    connection: &mut AgentConnection<'_>,
+) -> io::Result<AfterEvent> {
+    let mut next = AfterEvent::Drain;
+    serve_config(state, host);
+    if let Some(copy) = state.take_copy() {
+        let mode = state.settings().terminal.clipboard;
+        let message = match host.copy_to_clipboard(mode, &copy.text) {
+            CopyOutcome::Native(program) => format!("{} ({program})", copy.label),
+            CopyOutcome::UseOsc52 => {
+                match terminal::write_osc52(&mut io::stdout().lock(), &copy.text, host.in_tmux()) {
+                    Ok(()) => format!("{} (osc52)", copy.label),
+                    Err(terminal::Osc52Error::TooLarge) => {
+                        "Too large for the terminal clipboard · use /export".to_owned()
+                    }
+                    Err(terminal::Osc52Error::Io) => "Could not copy: osc52 failed".to_owned(),
+                }
+            }
+            CopyOutcome::Error(err) => err,
+        };
+        state.set_footer_message(message);
+    }
+    if let Some(request) = state.take_export_request() {
+        let message = host.write_export(&request);
+        state.set_footer_message(message);
+    }
+    if state.take_suspend() {
+        next = AfterEvent::Draw;
+        terminal::suspend(
+            renderer.terminal,
+            probes,
+            state.settings().ui.mouse,
+            || control.pause(),
+            || control.resume(),
+        )?;
+        renderer.forget();
+    }
+    if let Some(draft) = state.take_editor_request() {
+        next = AfterEvent::Draw;
+        let outcome = run_editor(
+            renderer.terminal,
+            control,
+            (probes, state.settings().ui.mouse),
+            host,
+            &draft,
+        )?;
+        renderer.forget();
+        state.update(Event::Editor(outcome));
+    }
+    serve_background(state, host, connection);
+    if let Some(request) = state.take_login_command() {
+        next = AfterEvent::Draw;
+        let exited = run_login_command(
+            renderer.terminal,
+            state,
+            events,
+            control,
+            probes,
+            connection,
+            request,
+        )?;
+        renderer.forget();
+        if let Some(exit) = exited {
+            return Ok(AfterEvent::Exit(exit));
+        }
+    }
+    save_files(state, host);
+    if let Some(exit) = state.exit() {
+        return Ok(AfterEvent::Exit(exit));
+    }
+    connection.service(state, host);
+    for command in state.take_commands() {
+        connection.link.send(command);
+    }
+    if state.take_restart() {
+        next = AfterEvent::Draw;
+        // The screen shows `Connecting` while the old agent stops.
+        draw_frame(
+            &mut renderer.painter,
+            renderer.terminal,
+            state,
+            probes.synchronized_output,
+        )?;
+        connection.restart();
+    }
+
+    Ok(next)
 }
 
 /// Reload the configuration and scan the theme files, when the state asks.
@@ -706,15 +762,22 @@ struct Drag {
     down: (u16, u16),
 }
 
-/// Turn a mouse event into the event of the view under the pointer. With
-/// `ui.mouse = "wheel"`, only the wheel counts. An event over a different
-/// region does nothing.
-fn handle_mouse(
+/// Apply one input or a run of wheel reports. Keep the first event outside
+/// the run for the next iteration, including terminal errors and resizes.
+fn apply_input(
     state: &mut State,
     terminal: &DefaultTerminal,
     drag: &mut Option<Drag>,
-    mouse: MouseEvent,
+    event: Option<Event>,
+    events: &Events,
+    (queued, drain_until): (&mut Option<input::Message>, Instant),
+    hits_stale: bool,
 ) {
+    let Some(event) = event else { return };
+    let Event::Mouse(mouse) = event else {
+        state.update(event);
+        return;
+    };
     let wheel = matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown);
     match state.settings().ui.mouse {
         Mouse::Off => return,
@@ -724,27 +787,68 @@ fn handle_mouse(
     let Ok(size) = terminal.size() else {
         return;
     };
-    let regions = regions(state, Rect::new(0, 0, size.width, size.height));
+    let area = Rect::new(0, 0, size.width, size.height);
+    if hits_stale && state.focus() != Focus::Composer {
+        // Lists and dialogs record their hit areas while drawing. Get the
+        // areas of the current state without sending a frame to the PTY.
+        links::clear();
+        let backend = ratatui::backend::TestBackend::new(area.width, area.height);
+        let mut buffer = Terminal::new(backend).expect("in-memory terminal");
+        buffer
+            .draw(|frame| view(state, frame))
+            .expect("in-memory frame");
+    }
+    let regions = regions(state, area);
+    if !wheel {
+        handle_mouse(state, regions, drag, mouse);
+        return;
+    }
+
+    let view = wheel_view(state.focus(), regions, mouse);
+    let mut steps = 1;
+    while Instant::now() < drain_until {
+        let Some(next) = events.try_next() else { break };
+        if let Ok(Some(Event::Mouse(next_mouse))) = &next
+            && next_mouse.kind == mouse.kind
+            && (next_mouse.column == mouse.column && next_mouse.row == mouse.row
+                || wheel_view(state.focus(), regions, *next_mouse) == view)
+        {
+            steps += 1;
+        } else {
+            *queued = Some(next);
+            break;
+        }
+    }
+    if let Some(view) = view {
+        state.update(Event::WheelSteps {
+            view,
+            up: mouse.kind == MouseKind::WheelUp,
+            steps,
+        });
+    }
+}
+
+fn wheel_view(focus: Focus, regions: Regions, mouse: MouseEvent) -> Option<WheelView> {
+    let at = Position::new(mouse.column, mouse.row);
+    match focus {
+        Focus::Composer if regions.transcript.contains(at) => Some(WheelView::Transcript),
+        Focus::Composer if regions.composer.contains(at) => Some(WheelView::Composer),
+        Focus::Overlay(Overlay::TranscriptViewer)
+            if hits::viewer().is_some_and(|hit| hit.rows.contains(at)) =>
+        {
+            Some(WheelView::Viewer)
+        }
+        Focus::Overlay(_) if hits::list_contains(at) => Some(WheelView::List),
+        Focus::Dialog(_) if hits::dialog_contains(at) => Some(WheelView::Dialog),
+        _ => None,
+    }
+}
+
+/// Turn a button report into a click or selection in the view under the pointer.
+fn handle_mouse(state: &mut State, regions: Regions, drag: &mut Option<Drag>, mouse: MouseEvent) {
     let at = Position::new(mouse.column, mouse.row);
     match mouse.kind {
-        MouseKind::WheelUp | MouseKind::WheelDown => {
-            let up = mouse.kind == MouseKind::WheelUp;
-            let view = match state.focus() {
-                Focus::Composer if regions.transcript.contains(at) => Some(WheelView::Transcript),
-                Focus::Composer if regions.composer.contains(at) => Some(WheelView::Composer),
-                Focus::Overlay(Overlay::TranscriptViewer)
-                    if hits::viewer().is_some_and(|hit| hit.rows.contains(at)) =>
-                {
-                    Some(WheelView::Viewer)
-                }
-                Focus::Overlay(_) if hits::list_contains(at) => Some(WheelView::List),
-                Focus::Dialog(_) if hits::dialog_contains(at) => Some(WheelView::Dialog),
-                _ => None,
-            };
-            if let Some(view) = view {
-                state.update(Event::Wheel { view, up });
-            }
-        }
+        MouseKind::WheelUp | MouseKind::WheelDown => unreachable!("button report"),
         MouseKind::Down => {
             *drag = None;
             match state.focus() {

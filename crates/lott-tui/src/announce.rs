@@ -65,6 +65,7 @@ impl Announcer {
     pub(crate) fn sync(&mut self, state: &mut State, now: Instant) -> io::Result<()> {
         let settings = state.settings().clone();
         let mut out = io::stdout().lock();
+        let mut written = false;
         if settings.terminal.title {
             let title = state.terminal_title();
             if self.title.as_deref() != Some(&title) {
@@ -74,6 +75,7 @@ impl Announcer {
                 // The title sequence is never wrapped for tmux.
                 terminal::write_osc(&mut out, &format!("2;{title}"), false)?;
                 self.title = Some(title);
+                written = true;
             }
         }
         if settings.terminal.progress {
@@ -82,9 +84,11 @@ impl Announcer {
                 terminal::write_osc(&mut out, "9;4;3", self.tmux)?;
                 terminal::note_progress(true);
                 self.progress_next = Some(now + PROGRESS_REPEAT);
+                written = true;
             } else if !running && self.progress_next.take().is_some() {
                 terminal::write_osc(&mut out, "9;4;0", self.tmux)?;
                 terminal::note_progress(false);
+                written = true;
             }
         }
         if settings.terminal.program_status && self.program_status {
@@ -94,6 +98,7 @@ impl Announcer {
                 terminal::write_osc(&mut out, &body, self.tmux)?;
                 terminal::note_program_status(true);
                 self.status = Some(program);
+                written = true;
             }
         }
         let method = match settings.notifications.method {
@@ -109,9 +114,13 @@ impl Announcer {
                     terminal::write_osc(&mut out, &format!("777;notify;lott;{message}"), self.tmux)?
                 }
                 NotifyMethod::Bell => out.write_all(b"\x07")?,
-                NotifyMethod::Off | NotifyMethod::Auto => {}
+                NotifyMethod::Off | NotifyMethod::Auto => continue,
             }
+            written = true;
         }
-        out.flush()
+        if written {
+            out.flush()?;
+        }
+        Ok(())
     }
 }

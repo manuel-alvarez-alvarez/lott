@@ -7,7 +7,7 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -95,15 +95,27 @@ impl Events {
     /// Wait for the next message of a source, until `deadline`. `None`
     /// tells that the deadline came first.
     pub(crate) fn next(&self, deadline: Option<Instant>) -> io::Result<Option<Option<Event>>> {
-        let stopped = || io::Error::other("the event sources stopped");
         let Some(deadline) = deadline else {
-            return self.0.recv().map_err(|_| stopped())?.map(Some);
+            return self
+                .0
+                .recv()
+                .map_err(|_| event_sources_stopped())?
+                .map(Some);
         };
         let left = deadline.saturating_duration_since(Instant::now());
         match self.0.recv_timeout(left) {
             Ok(message) => message.map(Some),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
+            Err(RecvTimeoutError::Disconnected) => Err(event_sources_stopped()),
+        }
+    }
+
+    /// Take the next message without waiting. `None` means the queue is empty.
+    pub(crate) fn try_next(&self) -> Option<Message> {
+        match self.0.try_recv() {
+            Ok(message) => Some(message),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(event_sources_stopped())),
         }
     }
 
@@ -119,6 +131,10 @@ impl Events {
             }
         }
     }
+}
+
+fn event_sources_stopped() -> io::Error {
+    io::Error::other("the event sources stopped")
 }
 
 /// Catch the signals that end or resize a run. From here on they do not kill the process.
