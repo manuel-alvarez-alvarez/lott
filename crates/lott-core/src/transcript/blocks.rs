@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::icons::Icon;
 use crate::model::{
@@ -71,8 +71,6 @@ pub(crate) struct ItemContext<'a> {
     /// The agent dropped the item from its context.
     pub dimmed: bool,
     pub spinner_step: Option<usize>,
-    /// The layout shows the fork facts: the viewer sets it, the main view does not.
-    pub fork_facts: bool,
     /// The position of the fork fact of the item. The viewer sets it.
     pub fork: Option<AnchorPosition>,
     pub options: RenderOptions,
@@ -870,11 +868,7 @@ pub(super) fn render_think_call(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<Tr
         (duration.as_secs() > 0).then(|| crate::turn::format_elapsed(duration))
     };
     let row = if call.status.is_open() {
-        let since = call.timing.started.or(call.timing.first);
-        let elapsed = since
-            .zip(ctx.now)
-            .filter(|_| !call.timing.replayed)
-            .and_then(|(start, now)| whole(now.saturating_duration_since(start)));
+        let elapsed = think_elapsed(call, ctx.now).and_then(whole);
         folded_thought_row(
             "Thinking",
             elapsed,
@@ -886,6 +880,15 @@ pub(super) fn render_think_call(call: &ToolCall, ctx: ItemContext<'_>) -> Vec<Tr
         folded_thought_row("Thought", duration, lines.next().unwrap_or(""), options)
     };
     vec![row]
+}
+
+/// The time that the row of an open `think` tool call shows: since its start,
+/// with the waits for the user. A call from a replay has none. The cache of the
+/// rows takes the time from here too.
+pub(super) fn think_elapsed(call: &ToolCall, now: Option<Instant>) -> Option<Duration> {
+    let start = call.timing.started.or(call.timing.first)?;
+    let now = now.filter(|_| !call.timing.replayed)?;
+    Some(now.saturating_duration_since(start))
 }
 
 fn render_note(note: &Note, options: RenderOptions) -> Vec<TranscriptRow> {
@@ -1072,7 +1075,7 @@ fn child_duration(summary: &ChildSummary, working: bool, now: Option<Instant>) -
     match summary.ended {
         Some(ended) => super::tool::format_duration(ended.saturating_duration_since(started)),
         None if working => {
-            let seconds = now?.saturating_duration_since(started).as_secs();
+            let seconds = child_elapsed(summary, now)?.as_secs();
             match seconds {
                 0 => None,
                 1..=59 => Some(format!("{seconds}s")),
@@ -1081,6 +1084,12 @@ fn child_duration(summary: &ChildSummary, working: bool, now: Option<Instant>) -
         }
         None => None,
     }
+}
+
+/// The time since the first announcement of a child. The cache of the rows
+/// takes the time of a child that works from here too.
+pub(super) fn child_elapsed(summary: &ChildSummary, now: Option<Instant>) -> Option<Duration> {
+    Some(now?.saturating_duration_since(summary.started?))
 }
 
 /// A message between sessions: its label, then its content as Markdown.

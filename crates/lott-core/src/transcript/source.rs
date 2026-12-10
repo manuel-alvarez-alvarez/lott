@@ -453,7 +453,6 @@ pub(crate) fn search_lines(
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
-        fork_facts: false,
         fork: None,
         options: options(),
     };

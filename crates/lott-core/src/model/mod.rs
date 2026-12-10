@@ -160,7 +160,7 @@ impl Sessions {
         self.sessions.values_mut().chain(self.starting.values_mut())
     }
 
-    /// Each session, ready or starting.
+    /// Each session, ready or starting, in the order of [`Sessions::live_mut`].
     pub fn all(&self) -> impl Iterator<Item = &Session> {
         self.sessions.values().chain(self.starting.values())
     }

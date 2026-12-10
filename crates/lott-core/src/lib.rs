@@ -181,6 +181,13 @@ pub enum Event {
         view: mouse::WheelView,
         up: bool,
     },
+    /// `steps` steps of the mouse wheel over a view, all in one direction. It
+    /// does what `steps` events [`Event::Wheel`] do, with one move.
+    WheelSteps {
+        view: mouse::WheelView,
+        up: bool,
+        steps: usize,
+    },
     /// A click of the left button on a target.
     Click(mouse::Click),
     /// A step of the selection of text with the left button.
@@ -813,6 +820,7 @@ impl State {
                 | Event::Paste(_)
                 | Event::Mouse(_)
                 | Event::Wheel { .. }
+                | Event::WheelSteps { .. }
                 | Event::Click(_)
                 | Event::Select(_) => return,
                 _ => {}
@@ -1036,7 +1044,8 @@ impl State {
             Event::PaletteReport(tone) => self.palette_report(tone),
             // The terminal loop turns a mouse event into the next two events.
             Event::Mouse(_) => {}
-            Event::Wheel { view, up } => self.wheel(view, up, now),
+            Event::Wheel { view, up } => self.wheel(view, up, 1, now),
+            Event::WheelSteps { view, up, steps } => self.wheel(view, up, steps, now),
             Event::Click(click) => self.click(click, now),
             Event::Select(select) => self.select(select),
             Event::Run(action) => self.run(action, now),
@@ -6074,27 +6083,70 @@ impl State {
     }
 
     fn transcript_render_options(&self, width: u16) -> transcript::style::RenderOptions {
-        transcript::style::RenderOptions {
-            tool_output_lines: usize::try_from(self.settings.transcript.tool_output_lines)
-                .unwrap_or(5),
-            failed_output_lines: usize::try_from(self.settings.transcript.failed_output_lines)
-                .unwrap_or(20),
-            shell_output_lines: usize::try_from(self.settings.shell.output_lines).unwrap_or(5),
-            width: transcript::effective_text_width(width, self.settings.ui.max_width),
-            ascii: self.settings.ui.ascii,
-            icons: self.icon_form(),
-            show_time: width >= transcript::TIME_COLUMNS,
-            utc_offset: self.utc_offset,
-            syntax_highlight: self.settings.transcript.syntax_highlight,
-            diff_lines: usize::try_from(self.settings.transcript.diff_lines).unwrap_or(40),
-            review_key: self.review_key(),
-            spinner: None,
+        transcript::render_options(&self.settings, width, &self.face(None, self.clock()))
+    }
+
+    /// Give `read` what the rows of `session` need at `now` on a screen of
+    /// `width` columns. A frame and a scroll take it from here, so that both
+    /// build the same rows. `band_diff` is the tool call whose diff the band
+    /// shows.
+    fn with_scene<R>(
+        &self,
+        session: &model::Session,
+        width: u16,
+        band_diff: Option<&model::ToolCallId>,
+        now: Instant,
+        read: impl FnOnce(&transcript::Scene<'_>) -> R,
+    ) -> R {
+        let child_title =
+            |id: &model::SessionId| self.sessions.get(id).and_then(|child| child.title.clone());
+        let message_label =
+            |message: &model::SessionMessage| self.sessions.message_label(&session.id, message);
+        read(&transcript::Scene {
+            settings: &self.settings,
+            width,
+            child_title: &child_title,
+            message_label: &message_label,
+            face: transcript::Face {
+                band_diff,
+                ..self.face(self.spinner_step(now), now)
+            },
+        })
+    }
+
+    /// Move the transcript of the session on screen to the scroll that `next`
+    /// gives for it and for the height of the transcript.
+    fn scroll_on_screen(
+        &mut self,
+        next: impl FnOnce(
+            &model::Session,
+            &transcript::Scene<'_>,
+            usize,
+        ) -> Option<transcript::ScrollState>,
+    ) {
+        let viewport = usize::from(self.transcript_height());
+        let scroll = self.on_screen().and_then(|session| {
+            self.with_scene(
+                session,
+                self.screen.columns,
+                self.band_diff_call(),
+                self.clock(),
+                |scene| next(session, scene, viewport),
+            )
+        });
+        if let Some(scroll) = scroll
+            && let Some(session) = self.on_screen_mut()
+        {
+            session.transcript.set_scroll(scroll);
         }
     }
 
+    /// Keep the anchor of the transcript on screen after a change of its layout.
+    fn reanchor_on_screen(&mut self) {
+        self.scroll_on_screen(transcript::reanchor_on_resize);
+    }
+
     fn toggle_thoughts(&mut self) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
         let Some(session) = self.on_screen_mut() else {
             return;
         };
@@ -6105,13 +6157,11 @@ impl State {
             settings::Thoughts::Shown => (settings::Thoughts::Folded, "Thoughts folded"),
         };
         session.transcript.thoughts = next;
-        transcript::reanchor_on_resize(session, viewport, opts);
+        self.reanchor_on_screen();
         self.show_message(msg.to_owned());
     }
 
     fn toggle_detail(&mut self) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
         let Some(session) = self.on_screen_mut() else {
             return;
         };
@@ -6123,32 +6173,20 @@ impl State {
         session.transcript.detail = next;
         session.transcript.item_detail.clear();
         session.transcript.explored_open.clear();
-        transcript::reanchor_on_resize(session, viewport, opts);
+        self.reanchor_on_screen();
         self.show_message(msg.to_owned());
     }
 
     fn scroll_transcript_up(&mut self) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.on_screen_mut() {
-            transcript::scroll_up(session, viewport, opts);
-        }
+        self.scroll_on_screen(transcript::scroll_up);
     }
 
     fn scroll_transcript_down(&mut self) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.on_screen_mut() {
-            transcript::scroll_down(session, viewport, opts);
-        }
+        self.scroll_on_screen(transcript::scroll_down);
     }
 
     fn scroll_transcript_top(&mut self) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
-        if let Some(session) = self.on_screen_mut() {
-            transcript::scroll_top(session, viewport, opts);
-        }
+        self.scroll_on_screen(transcript::scroll_top);
     }
 
     fn scroll_transcript_bottom(&mut self) {
@@ -6159,9 +6197,24 @@ impl State {
 
     fn reanchor_transcripts(&mut self) {
         let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
-        for session in self.sessions.live_mut() {
-            transcript::reanchor_on_resize(session, viewport, opts);
+        let on_screen = self.on_screen().map(|session| &session.id);
+        let scrolls: Vec<_> = self
+            .sessions
+            .all()
+            .map(|session| {
+                let band_diff = self
+                    .band_diff_call()
+                    .filter(|_| on_screen == Some(&session.id));
+                let now = self.clock();
+                self.with_scene(session, self.screen.columns, band_diff, now, |scene| {
+                    transcript::reanchor_on_resize(session, scene, viewport)
+                })
+            })
+            .collect();
+        for (session, scroll) in self.sessions.live_mut().zip(scrolls) {
+            if let Some(scroll) = scroll {
+                session.transcript.set_scroll(scroll);
+            }
         }
     }
 
@@ -6178,27 +6231,9 @@ impl State {
         now: Instant,
     ) -> transcript::TranscriptFrame {
         match self.on_screen().filter(|session| !session.is_starting()) {
-            Some(session) => {
-                let step = self.spinner_step(now);
-                let child_title = |id: &model::SessionId| {
-                    self.sessions.get(id).and_then(|child| child.title.clone())
-                };
-                let message_label = |message: &model::SessionMessage| {
-                    self.sessions.message_label(&session.id, message)
-                };
-                transcript::render_session_frame(
-                    session,
-                    &self.settings,
-                    &child_title,
-                    &message_label,
-                    width,
-                    height,
-                    transcript::Face {
-                        band_diff: self.band_diff_call(),
-                        ..self.face(step, now)
-                    },
-                )
-            }
+            Some(session) => self.with_scene(session, width, self.band_diff_call(), now, |scene| {
+                transcript::render_session_frame(session, scene, height)
+            }),
             None => transcript::TranscriptFrame::default(),
         }
     }

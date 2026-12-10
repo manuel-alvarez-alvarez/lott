@@ -2,12 +2,17 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::content::{
     CompactionId, ContentBlock, MessageId, PromptId, SessionId, TerminalId, ToolCallId,
 };
 use super::shell::ShellCommand;
+
+/// The source of the revisions. A revision is unique in the process, so a
+/// cache never takes an item of another timeline or place for its own.
+static REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// The ordered items of one session.
 ///
@@ -16,7 +21,7 @@ use super::shell::ShellCommand;
 #[derive(Clone, Debug, Default)]
 pub struct Timeline {
     items: Vec<Item>,
-    /// Monotonic revision per item slot, bumped whenever that item changes.
+    /// Revision per item slot, new whenever the item in the slot changes.
     revisions: Vec<u64>,
     next_revision: u64,
     /// The place of each item that has a key.
@@ -46,7 +51,7 @@ impl Timeline {
     }
 
     fn bump(&mut self) -> u64 {
-        self.next_revision += 1;
+        self.next_revision = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
         self.next_revision
     }
 
@@ -57,15 +62,14 @@ impl Timeline {
 
     /// The items, to change in place. A change keeps each key.
     pub(crate) fn items_mut(&mut self) -> &mut [Item] {
-        self.next_revision += 1;
-        self.revisions.fill(self.next_revision);
+        let rev = self.bump();
+        self.revisions.fill(rev);
         &mut self.items
     }
 
     pub(crate) fn last_mut(&mut self) -> Option<&mut Item> {
-        if let Some(last_rev) = self.revisions.last_mut() {
-            self.next_revision += 1;
-            *last_rev = self.next_revision;
+        if let Some(place) = self.revisions.len().checked_sub(1) {
+            self.revisions[place] = self.bump();
         }
         self.items.last_mut()
     }
@@ -117,6 +121,9 @@ impl Timeline {
     pub(crate) fn remove(&mut self, place: usize) -> Item {
         let item = self.items.remove(place);
         self.revisions.remove(place);
+        // Each later slot holds another item now.
+        let rev = self.bump();
+        self.revisions[place..].fill(rev);
         self.index();
         item
     }

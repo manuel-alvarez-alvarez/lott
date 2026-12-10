@@ -327,7 +327,12 @@ pub(crate) fn call_name(call: &ToolCall, session: &Session, display: DisplayOpti
 
 /// The tool calls of the Explored row or of the run row from the item
 /// `first` to the item `last`.
-fn group_calls(session: &Session, first: usize, last: usize, run: bool) -> Vec<&ToolCall> {
+pub(super) fn group_calls(
+    session: &Session,
+    first: usize,
+    last: usize,
+    run: bool,
+) -> Vec<&ToolCall> {
     let items = session.timeline.items();
     items[first.min(items.len())..=last.min(items.len().saturating_sub(1))]
         .iter()
@@ -541,11 +546,7 @@ fn group_duration(calls: &[&ToolCall], now: Option<Instant>) -> Option<String> {
     }
     let open = calls.iter().any(|call| !call.status.is_final());
     if open {
-        let seconds = now?
-            .saturating_duration_since(start)
-            .saturating_sub(waited)
-            .as_secs();
-        return elapsed_fact(seconds);
+        return elapsed_fact(open_seconds(calls, now)?);
     }
     let mut end = start;
     for call in calls {
@@ -553,6 +554,15 @@ fn group_duration(calls: &[&ToolCall], now: Option<Instant>) -> Option<String> {
         end = end.max(started(call)? + duration + call.timing.waited);
     }
     format_duration(end.saturating_duration_since(start).saturating_sub(waited))
+}
+
+/// The time in whole seconds since the first start of the tool calls, less the
+/// time that the user took to answer.
+pub(super) fn open_seconds(calls: &[&ToolCall], now: Option<Instant>) -> Option<u64> {
+    let start = calls.iter().filter_map(|call| started(call)).min()?;
+    let waited: Duration = calls.iter().map(|call| call.timing.waited).sum();
+    let elapsed = now?.saturating_duration_since(start);
+    Some(elapsed.saturating_sub(waited).as_secs())
 }
 
 /// The status of an Explored row: the first row of the status table that applies.

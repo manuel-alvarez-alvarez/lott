@@ -35,3 +35,4 @@ mod tool_calls;
 mod transcript;
 mod transcript_export;
 mod vim_mode;
+mod wheel;

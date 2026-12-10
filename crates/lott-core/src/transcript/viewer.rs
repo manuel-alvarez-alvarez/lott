@@ -2,15 +2,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::model::{Activity, Item, MessageKind, Session, SessionId};
-use crate::settings::{Detail, Settings, Thoughts};
+use crate::model::{Item, MessageKind, Session};
+use crate::settings::{Detail, Thoughts};
 
 use super::blocks::{ItemContext, render_item};
+use super::layout::{LayoutCache, Pass, RowAnchor, Scene};
 use super::source::{CodeBlock, search_lines};
 use super::style::RenderOptions;
 use super::{
-    ExploreRole, Face, LayoutCache, RowAnchor, Stop, TranscriptRow, all_roles,
-    effective_text_width, item_has_detail, layout_context, open_group_of, role_at, set_stop,
+    ExploreRole, Stop, TranscriptRow, item_has_detail, open_group_of, role_at, set_stop,
     viewer_stop, viewer_stops,
 };
 
@@ -100,42 +100,20 @@ pub(crate) fn ignores_case(text: &str) -> bool {
     !text.chars().any(char::is_uppercase)
 }
 
-/// The options of a render of the viewer: the rows have the gutter and the
-/// text column of the transcript. The bar of the cursor is in column 0.
-pub(crate) fn render_options(settings: &Settings, width: u16, face: Face) -> RenderOptions {
-    RenderOptions {
-        width: effective_text_width(width, settings.ui.max_width),
-        ascii: settings.ui.ascii,
-        icons: face.icons,
-        show_time: width >= super::TIME_COLUMNS,
-        utc_offset: face.utc_offset,
-        syntax_highlight: settings.transcript.syntax_highlight,
-        diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
-        tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
-        failed_output_lines: usize::try_from(settings.transcript.failed_output_lines).unwrap_or(20),
-        shell_output_lines: usize::try_from(settings.shell.output_lines).unwrap_or(5),
-        review_key: face.review_key,
-        spinner: None,
-    }
-}
-
 impl ViewerState {
     /// Make the layout of the timeline current and read it.
     fn layout<R>(
         &self,
         session: &Session,
-        settings: &Settings,
-        width: u16,
-        read: impl FnOnce(&LayoutCache) -> R,
+        scene: &Scene<'_>,
+        read: impl FnOnce(&mut LayoutCache, &Pass<'_>) -> R,
     ) -> R {
-        let options = render_options(settings, width, Face::default());
-        let ctx = ItemContext {
-            fork_facts: true,
-            ..layout_context(session, options)
-        };
+        // The rows have the gutter and the text column of the transcript. The
+        // bar of the cursor is in column 0.
+        let pass = Pass::new(session, scene, scene.options(session), true);
         let mut cache = self.cache.lock().unwrap();
-        cache.refresh(session, &session.transcript, &ctx, options);
-        read(&cache)
+        cache.refresh(&pass);
+        read(&mut cache, &pass)
     }
 
     /// The matches of the search text in the timeline.
@@ -176,25 +154,19 @@ impl ViewerState {
 
 /// The first row of the view, kept in range.
 fn top_row(top: Option<RowAnchor>, cache: &LayoutCache, rows: usize) -> usize {
-    let max_top = cache.total_rows.saturating_sub(rows);
+    let max_top = cache.total_rows().saturating_sub(rows);
     top.map_or(max_top, |anchor| cache.row_for_anchor(anchor).min(max_top))
 }
 
 fn anchor_for(cache: &LayoutCache, row: usize, rows: usize) -> RowAnchor {
-    cache.anchor_at(row.min(cache.total_rows.saturating_sub(rows)))
+    cache.anchor_at(row.min(cache.total_rows().saturating_sub(rows)))
 }
 
 impl ViewerState {
     /// Put the view at the end of the timeline.
-    pub(crate) fn go_to_end(
-        &mut self,
-        session: &Session,
-        settings: &Settings,
-        width: u16,
-        rows: usize,
-    ) {
-        let anchor = self.layout(session, settings, width, |cache| {
-            anchor_for(cache, cache.total_rows, rows)
+    pub(crate) fn go_to_end(&mut self, session: &Session, scene: &Scene<'_>, rows: usize) {
+        let anchor = self.layout(session, scene, |cache, _| {
+            anchor_for(cache, cache.total_rows(), rows)
         });
         self.top = Some(anchor);
     }
@@ -203,13 +175,12 @@ impl ViewerState {
     pub(crate) fn reveal_row(
         &mut self,
         session: &Session,
-        settings: &Settings,
-        width: u16,
+        scene: &Scene<'_>,
         rows: usize,
         row: usize,
     ) {
         let top = self.top;
-        let next = self.layout(session, settings, width, |cache| {
+        let next = self.layout(session, scene, |cache, _| {
             let current = top_row(top, cache, rows);
             if row < current {
                 Some(anchor_for(cache, row, rows))
@@ -228,15 +199,13 @@ impl ViewerState {
     pub(crate) fn reveal_item(
         &mut self,
         session: &Session,
-        settings: &Settings,
-        width: u16,
+        scene: &Scene<'_>,
         rows: usize,
         item: usize,
     ) {
         let top = self.top;
-        let next = self.layout(session, settings, width, |cache| {
-            let start = *cache.item_starts.get(item)?;
-            let count = cache.items.get(item)?.row_offsets.len();
+        let next = self.layout(session, scene, |cache, _| {
+            let (start, count) = cache.span(item)?;
             let current = top_row(top, cache, rows);
             if start < current {
                 Some(anchor_for(cache, start, rows))
@@ -256,62 +225,45 @@ impl ViewerState {
         }
     }
 
-    /// Scroll by `rows_down` rows (negative: up). Then put the cursor on an item that has a row in view.
+    /// Scroll by `rows_down` rows (negative: up). The place of the cursor when
+    /// it must move to an item that has a row in view.
     pub(crate) fn scroll(
         &mut self,
-        session: &mut Session,
-        settings: &Settings,
-        width: u16,
+        session: &Session,
+        scene: &Scene<'_>,
         rows: usize,
         by: isize,
-    ) {
+    ) -> Option<Stop> {
         let top = self.top;
-        let (anchor, in_view) = self.layout(session, settings, width, |cache| {
+        let (anchor, in_view) = self.layout(session, scene, |cache, _| {
             let current = top_row(top, cache, rows);
-            let max_top = cache.total_rows.saturating_sub(rows);
+            let max_top = cache.total_rows().saturating_sub(rows);
             let next = if by >= 0 {
-                (current + by.unsigned_abs()).min(max_top)
+                current.saturating_add(by.unsigned_abs()).min(max_top)
             } else {
                 current.saturating_sub(by.unsigned_abs())
             };
-            let spans: Vec<(usize, usize, usize)> = (0..cache.items.len())
-                .filter(|&idx| !cache.items[idx].row_offsets.is_empty())
-                .map(|idx| {
-                    (
-                        idx,
-                        cache.item_starts[idx],
-                        cache.items[idx].row_offsets.len(),
-                    )
-                })
+            let in_view: Vec<usize> = (cache.first_item_at(next)..cache.len())
+                .map_while(|idx| cache.span(idx).map(|span| (idx, span)))
+                .take_while(|&(_, (start, _))| start < next + rows)
+                .filter(|&(_, (_, count))| count > 0)
+                .map(|(idx, _)| idx)
                 .collect();
-            (
-                anchor_for(cache, next, rows),
-                spans
-                    .into_iter()
-                    .filter(|&(_, start, count)| start < next + rows && start + count > next)
-                    .map(|(idx, _, _)| idx)
-                    .collect::<Vec<_>>(),
-            )
+            (anchor_for(cache, next, rows), in_view)
         });
         self.top = Some(anchor);
-        let stops = viewer_stops(session);
-        let visible: Vec<Stop> = stops
+        let visible: Vec<Stop> = viewer_stops(session)
             .into_iter()
-            .filter(|stop| in_view.contains(&stop.item))
+            .filter(|stop| in_view.binary_search(&stop.item).is_ok())
             .collect();
-        let Some(cursor) = viewer_stop(session) else {
-            return;
-        };
+        let cursor = viewer_stop(session)?;
         if visible.contains(&cursor) {
-            return;
+            return None;
         }
-        let pick = if by >= 0 {
-            visible.first()
+        if by >= 0 {
+            visible.first().copied()
         } else {
-            visible.last()
-        };
-        if let Some(&stop) = pick {
-            set_stop(session, stop);
+            visible.last().copied()
         }
     }
 }
@@ -400,15 +352,13 @@ pub(crate) fn status_line(search: Option<&Search>, matches: &[Match]) -> String 
 pub(crate) fn frame(
     viewer: &ViewerState,
     session: &Session,
-    settings: &Settings,
-    child_title: &dyn Fn(&SessionId) -> Option<String>,
-    face: Face,
-    width: u16,
+    scene: &Scene<'_>,
     height: u16,
 ) -> ViewerFrame {
-    let spinner_step = face.spinner_step;
+    let settings = scene.settings;
+    let face = scene.face;
     let rows_room = usize::from(height).saturating_sub(2);
-    let options = render_options(settings, width, face);
+    let options = scene.options(session);
     let search = viewer.search.as_ref();
     let matches = search
         .filter(|s| !s.text.is_empty())
@@ -460,28 +410,20 @@ pub(crate) fn frame(
         return out;
     }
     let cursor = viewer_stop(session);
-    let running = session.activity() == Activity::Running;
-    let newest = session.newest_item();
-    let ctx = ItemContext {
-        child_title,
-        spinner_step,
-        now: face.now,
-        fork_facts: true,
-        ..layout_context(session, options)
-    };
     let needle = search
         .filter(|s| !s.text.is_empty())
         .map(|s| s.text.as_str());
     let current = search.and_then(|s| s.current);
 
+    let pass = Pass::new(session, scene, options, true);
     let mut cache = viewer.cache.lock().unwrap();
-    cache.refresh(session, view, &ctx, options);
+    cache.refresh(&pass);
     let top = top_row(viewer.top, &cache, rows_room);
     let bottom = top + rows_room;
-    let roles = all_roles(items, view);
     out.toggle = cursor.and_then(|stop| {
-        let has_detail = item_has_detail(session, stop.item, roles[stop.item]);
-        let open = match roles[stop.item] {
+        let role = cache.role(stop.item);
+        let has_detail = item_has_detail(session, stop.item, role);
+        let open = match role {
             ExploreRole::Lead { open, .. } if stop.explored => open,
             _ if has_detail => {
                 view.item_detail
@@ -497,23 +439,23 @@ pub(crate) fn frame(
     let marked_group =
         cursor
             .filter(|stop| stop.explored)
-            .and_then(|stop| match roles[stop.item] {
+            .and_then(|stop| match cache.role(stop.item) {
                 ExploreRole::Lead { first, last, .. } => Some((first, last)),
                 _ => None,
             });
-    for (idx, item) in items.iter().enumerate() {
-        let count = cache.items[idx].row_offsets.len();
+    let first_item = cache.first_item_at(top);
+    let mut shown = first_item..first_item;
+    for (idx, item) in items.iter().enumerate().skip(first_item) {
+        let Some((start, count)) = cache.span(idx) else {
+            break;
+        };
         if count == 0 {
             continue;
         }
-        let start = cache.item_starts[idx];
-        let sep = cache.has_sep_before[idx];
+        let sep = cache.has_separator(idx);
         let block_start = if sep { start - 1 } else { start };
         if block_start >= bottom {
             break;
-        }
-        if start + count <= top {
-            continue;
         }
         if sep && start > top && out.rows.len() < rows_room {
             out.rows.push(ViewerRow {
@@ -523,19 +465,12 @@ pub(crate) fn frame(
                 highlights: Vec::new(),
             });
         }
-        let streaming = running
-            && newest == Some(idx)
-            && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
-        let item_ctx = ItemContext {
-            thoughts: view.thoughts,
-            detail: view.item_detail.get(&idx).copied().unwrap_or(view.detail),
-            role: roles[idx],
-            thought_streams: streaming,
-            dimmed: session.is_dimmed(idx),
-            fork: session.fork_point(idx).map(|point| point.position),
-            ..ctx
-        };
-        let rendered = render_item(item, item_ctx);
+        if out.rows.len() >= rows_room {
+            break;
+        }
+        let rendered = cache.rows(&pass, idx);
+        let role = cache.role(idx);
+        shown.end = idx + 1;
         let lights = match needle {
             Some(needle) => {
                 let item_matches: Vec<Match> =
@@ -553,15 +488,15 @@ pub(crate) fn frame(
             }
             None => vec![Vec::new(); rendered.len()],
         };
-        for (r, (row, highlights)) in rendered.into_iter().zip(lights).enumerate() {
+        for (r, (row, highlights)) in rendered.iter().zip(lights).enumerate() {
             let at = start + r;
             if at < top || at >= bottom {
                 continue;
             }
             // A half row has no bar.
-            let marked = row.half.is_none() && is_marked(cursor, marked_group, roles[idx], idx, r);
+            let marked = row.half.is_none() && is_marked(cursor, marked_group, role, idx, r);
             out.rows.push(ViewerRow {
-                row,
+                row: row.clone(),
                 marked,
                 highlights,
             });
@@ -570,6 +505,7 @@ pub(crate) fn frame(
             break;
         }
     }
+    cache.keep(shown);
     out
 }
 
@@ -616,7 +552,6 @@ pub(crate) fn shows_when_folded(
         thought_streams: false,
         dimmed: false,
         spinner_step: None,
-        fork_facts: false,
         fork: None,
         options: RenderOptions {
             width: 4096,
@@ -719,32 +654,17 @@ pub(crate) fn open_for_match(session: &mut Session, found: Match) {
 pub(crate) fn match_row(
     viewer: &ViewerState,
     session: &Session,
-    settings: &Settings,
-    width: u16,
+    scene: &Scene<'_>,
     found: Match,
     matches: &[Match],
     text: &str,
 ) -> Option<usize> {
-    let options = render_options(settings, width, Face::default());
     let view = &session.transcript;
-    let items = session.timeline.items();
-    let item = items.get(found.item)?;
-    let start = viewer.layout(session, settings, width, |cache| {
-        cache.item_starts.get(found.item).copied()
+    let item = session.timeline.items().get(found.item)?;
+    let (start, rows) = viewer.layout(session, scene, |cache, pass| {
+        let (start, _) = cache.span(found.item)?;
+        Some((start, cache.rows(pass, found.item)))
     })?;
-    let roles = all_roles(items, view);
-    let ctx = ItemContext {
-        thoughts: view.thoughts,
-        detail: view
-            .item_detail
-            .get(&found.item)
-            .copied()
-            .unwrap_or(view.detail),
-        role: roles[found.item],
-        fork: session.fork_point(found.item).map(|point| point.position),
-        ..layout_context(session, options)
-    };
-    let rows = render_item(item, ctx);
     let item_matches: Vec<Match> = matches
         .iter()
         .filter(|m| m.item == found.item)

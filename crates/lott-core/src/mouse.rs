@@ -85,52 +85,86 @@ pub struct SelectedCells {
 }
 
 impl State {
-    pub(crate) fn wheel(&mut self, view: WheelView, up: bool, now: Instant) {
-        if self.settings.ui.mouse == Mouse::Off {
+    /// Scroll `view` by `steps` steps of the wheel in one direction.
+    pub(crate) fn wheel(&mut self, view: WheelView, up: bool, steps: usize, now: Instant) {
+        if self.settings.ui.mouse == Mouse::Off || steps == 0 {
             return;
         }
+        // The steps have one direction, so one move by all of them has the
+        // same clamp at the end as one move for each.
+        let count = WHEEL_ROWS.saturating_mul(steps);
         let focus = self.focus();
         let id = if up { "list.up" } else { "list.down" };
         match (view, focus) {
             (WheelView::Transcript, Focus::Composer) => {
-                let viewport = usize::from(self.transcript_height());
-                let opts = self.transcript_render_options(self.screen.columns);
-                if let Some(session) = self.on_screen_mut() {
+                self.scroll_on_screen(|session, scene, viewport| {
                     if up {
-                        transcript::scroll_up_by(session, viewport, opts, WHEEL_ROWS);
+                        transcript::scroll_up_by(session, scene, viewport, count)
                     } else {
-                        transcript::scroll_down_by(session, viewport, opts, WHEEL_ROWS);
+                        transcript::scroll_down_by(session, scene, viewport, count)
                     }
-                }
+                });
             }
             (WheelView::Viewer, Focus::Overlay(Overlay::TranscriptViewer)) => {
-                let rows = self.viewer_rows();
-                let width = self.screen.columns;
-                let by = isize::try_from(WHEEL_ROWS).unwrap_or(3);
-                let by = if up { -by } else { by };
-                if let Some((session, viewer, settings)) = self.viewer_parts() {
-                    viewer.scroll(session, settings, width, rows, by);
-                }
+                let by = isize::try_from(count).unwrap_or(isize::MAX);
+                self.scroll_viewer(if up { -by } else { by });
             }
             (WheelView::List, Focus::Overlay(overlay)) if overlay != Overlay::TranscriptViewer => {
-                for _ in 0..WHEEL_ROWS {
-                    self.run_id(id, now);
-                }
+                self.move_cursor(id, count, now);
             }
-            (WheelView::Dialog, Focus::Dialog(_)) => {
-                for _ in 0..WHEEL_ROWS {
-                    self.run_id(id, now);
-                }
-            }
+            (WheelView::Dialog, Focus::Dialog(_)) => self.move_cursor(id, count, now),
             (WheelView::Composer, Focus::Composer) => {
                 let width = self.composer_text_width();
                 let visible = self.composer_visible_rows();
-                let by = isize::try_from(WHEEL_ROWS).unwrap_or(3);
+                let by = isize::try_from(count).unwrap_or(isize::MAX);
                 let by = if up { -by } else { by };
                 self.composer_mut().scroll_view(width, visible, by);
             }
             _ => {}
         }
+    }
+
+    /// Run `id`, `list.up` or `list.down`, `moves` times or to the end of
+    /// the list.
+    fn move_cursor(&mut self, id: &str, moves: usize, now: Instant) {
+        for _ in 0..moves {
+            let before = self.list_cursors();
+            self.run_id(id, now);
+            // A list clamps at its ends. A move that changes no cursor is at
+            // an end, and so is each move after it.
+            if self.list_cursors() == before {
+                break;
+            }
+        }
+    }
+
+    /// The cursor of each list and dialog that `list.up` and `list.down` move.
+    /// A new one goes here too: without it, the wheel moves it by one row only.
+    fn list_cursors(&self) -> ([usize; 15], Option<String>) {
+        let confirm = self.login.confirm.as_ref();
+        (
+            [
+                self.permission.selected,
+                self.consent_scroll(),
+                confirm.map_or(0, |confirm| confirm.selected),
+                confirm.map_or(0, |confirm| confirm.scroll),
+                self.session_list.selected,
+                self.search.selected,
+                self.palette.selected,
+                self.help.selected,
+                self.agent_picker.selected,
+                self.config_list.selected,
+                self.value_picker.selected,
+                self.queue_overlay.selected,
+                self.login.selected,
+                self.subagent_list.selected,
+                self.providers.selected,
+            ],
+            self.look
+                .picker
+                .as_ref()
+                .map(|picker| picker.selected.clone()),
+        )
     }
 
     pub(crate) fn click(&mut self, click: Click, now: Instant) {
@@ -177,8 +211,6 @@ impl State {
     /// Open the tool call or the thought at `index` of the timeline, or fold
     /// it when it is open. A different item does nothing.
     fn toggle_clicked_item(&mut self, index: usize, explored: bool) {
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
         let Some(session) = self.on_screen_mut() else {
             return;
         };
@@ -189,7 +221,7 @@ impl State {
         };
         if foldable {
             transcript::toggle_item_at(session, index, explored);
-            transcript::reanchor_on_resize(session, viewport, opts);
+            self.reanchor_on_screen();
         }
     }
 

@@ -78,8 +78,8 @@ pub struct Session {
     /// The token use of the last turn that had a token report.
     pub last_usage: Option<TokenUse>,
     pub terminals: HashMap<TerminalId, Terminal>,
-    /// The tool call that shows each display terminal.
-    terminal_calls: HashMap<TerminalId, ToolCallId>,
+    /// The tool calls that show each display terminal.
+    terminal_calls: HashMap<TerminalId, Vec<ToolCallId>>,
     /// The permission requests and the questions that wait for the user.
     pub requests: Vec<PendingRequest>,
     pub queue: Vec<PromptContent>,
@@ -461,6 +461,11 @@ impl Session {
         self.turn_clock.as_ref().map(|clock| clock.elapsed(now))
     }
 
+    /// The timeline places of the items that show dim, as ranges.
+    pub(crate) fn dimmed_ranges(&self) -> &[std::ops::Range<usize>] {
+        &self.dimmed
+    }
+
     /// Whether the item at `index` of the timeline shows dim, because the
     /// agent dropped it from its context.
     pub fn is_dimmed(&self, index: usize) -> bool {
@@ -688,12 +693,21 @@ impl Session {
         }
     }
 
-    /// The tool call that shows the terminal changes, so its row is drawn again.
+    /// The tool calls that show the terminal change, so their rows are drawn
+    /// again.
     fn touch_terminal_call(&mut self, id: &TerminalId) {
-        if let Some(call) = self.terminal_calls.get(id)
-            && let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(call.clone()))
-        {
-            self.timeline.at_mut(place);
+        for call in self.terminal_calls.get(id).into_iter().flatten() {
+            if let Some(place) = self.timeline.place_of(&ItemKey::ToolCall(call.clone())) {
+                self.timeline.at_mut(place);
+            }
+        }
+    }
+
+    /// Note that the tool call `call` shows the terminal `terminal`.
+    fn show_terminal(&mut self, terminal: &TerminalId, call: &ToolCallId) {
+        let calls = self.terminal_calls.entry(terminal.clone()).or_default();
+        if !calls.contains(call) {
+            calls.push(call.clone());
         }
     }
 
@@ -888,7 +902,7 @@ impl Session {
             SessionUpdate::ToolCall(update) => self.tool_call(*update, time.is_none(), now),
             SessionUpdate::ToolCallContentChunk { id, content } => {
                 if let ToolContent::Terminal(terminal) = &content {
-                    self.terminal_calls.insert(terminal.clone(), id.clone());
+                    self.show_terminal(terminal, &id);
                 }
                 let (place, call) = self.tool_call_mut_place(id);
                 call.content.push(content);
@@ -1209,8 +1223,7 @@ impl Session {
         if let Field::Value(content) = &update.content {
             for item in content {
                 if let ToolContent::Terminal(terminal) = item {
-                    self.terminal_calls
-                        .insert(terminal.clone(), update.id.clone());
+                    self.show_terminal(terminal, &update.id);
                 }
             }
         }

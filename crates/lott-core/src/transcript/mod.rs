@@ -3,6 +3,7 @@
 
 mod blocks;
 pub(crate) mod diff;
+mod layout;
 pub(crate) mod markdown;
 pub(crate) mod source;
 pub(crate) mod style;
@@ -13,15 +14,16 @@ pub(crate) mod viewer;
 pub(crate) mod wrap;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
 use crate::icons::IconForm;
-use crate::model::{
-    Activity, AnchorPosition, Item, MessageKind, Session, SessionId, ToolKind, ToolStatus,
-};
-use crate::settings::{Detail, Settings, Thoughts};
+use crate::model::{Item, MessageKind, Session, ToolKind};
+use crate::settings::{Detail, Thoughts};
 
 pub use blocks::format_binary_size;
+pub(crate) use layout::{Scene, render_options};
+pub use layout::{take_built_items, take_layout_scans, watch_built_items};
 pub use style::{
     HalfRow, LinkId, RowBg, SpanRole, SpanStyle, TranscriptFrame, TranscriptRow, TranscriptSpan,
     WordBg,
@@ -30,7 +32,8 @@ pub use syntax::Language;
 pub use viewer::{Highlight, ViewerFrame, ViewerList, ViewerRow, ViewerState};
 pub use wrap::{TEXT_COLUMN, effective_text_width};
 
-use blocks::{ItemContext, item_shows_row, render_item, render_sticky_prompt};
+use blocks::{item_shows_row, render_sticky_prompt};
+use layout::{LayoutCache, Pass, RowAnchor, SpacingKind, needs_separator, spacing_kind};
 use style::RenderOptions;
 use tool::ExploreRole;
 
@@ -121,7 +124,7 @@ impl PartialEq for TranscriptView {
 impl Eq for TranscriptView {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum ScrollState {
+pub(crate) enum ScrollState {
     #[default]
     Follow,
     At {
@@ -129,297 +132,6 @@ enum ScrollState {
         anchor: RowAnchor,
         seen_items: usize,
     },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct RowAnchor {
-    item: usize,
-    offset: usize,
-    separator_before: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpacingKind {
-    Hidden,
-    /// A tool row, an Explored row or a run row. Its first row or its last
-    /// row can be a row of a body: the body has one empty row above it and
-    /// one below it.
-    ToolCall {
-        starts_body: bool,
-        ends_body: bool,
-    },
-    Note,
-    /// A user message: its half rows are its space to the next item.
-    User,
-    Other,
-}
-
-fn spacing_kind(item: &Item, rows: &[TranscriptRow], role: ExploreRole) -> SpacingKind {
-    if rows.is_empty() {
-        return SpacingKind::Hidden;
-    }
-    match item {
-        // A `think` tool call shows as a thought, except in a run row.
-        Item::ToolCall(call) if call.kind == ToolKind::Think && !role.in_run() => {
-            SpacingKind::Other
-        }
-        Item::ToolCall(_) | Item::Subagent(_) => SpacingKind::ToolCall {
-            starts_body: rows.first().is_some_and(|row| row.body),
-            ends_body: rows.last().is_some_and(|row| row.body),
-        },
-        Item::Note(_) => SpacingKind::Note,
-        Item::Message(message) if message.kind == MessageKind::User => SpacingKind::User,
-        _ => SpacingKind::Other,
-    }
-}
-
-fn needs_separator(prev: SpacingKind, curr: SpacingKind) -> bool {
-    if prev == SpacingKind::Hidden || curr == SpacingKind::Hidden {
-        return false;
-    }
-    // The half rows of a user message take the place of the empty row.
-    if prev == SpacingKind::User || curr == SpacingKind::User {
-        return false;
-    }
-    match (prev, curr) {
-        (SpacingKind::ToolCall { ends_body, .. }, SpacingKind::ToolCall { starts_body, .. }) => {
-            ends_body || starts_body
-        }
-        (SpacingKind::Note, SpacingKind::Note) => false,
-        _ => true,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CacheParams {
-    options: RenderOptions,
-    thoughts: Thoughts,
-    detail: Detail,
-}
-
-#[derive(Clone, Debug)]
-struct CachedItem {
-    revision: u64,
-    streaming: bool,
-    dimmed: bool,
-    override_detail: Option<Detail>,
-    role: ExploreRole,
-    /// The band shows the diff of the tool call, so its rows show no diff.
-    diff_hidden: bool,
-    /// The spinner step of an in-progress tool call.
-    spinner: Option<usize>,
-    /// The position of the fork fact row of the item.
-    fork: Option<AnchorPosition>,
-    spacing: SpacingKind,
-    /// `source_offset` of each rendered row of this item.
-    row_offsets: Vec<usize>,
-}
-
-#[derive(Debug, Default)]
-struct LayoutCache {
-    params: Option<CacheParams>,
-    items: Vec<CachedItem>,
-    /// Start row of each item in the full timeline (excluding any separator row before it).
-    item_starts: Vec<usize>,
-    /// Whether a 1-row blank separator immediately precedes item `i`.
-    has_sep_before: Vec<bool>,
-    total_rows: usize,
-}
-
-impl LayoutCache {
-    fn refresh(
-        &mut self,
-        session: &Session,
-        view: &TranscriptView,
-        ctx: &ItemContext<'_>,
-        options: RenderOptions,
-    ) {
-        let params = CacheParams {
-            // The step, the icons and the offset of the time change no row count.
-            // `show_time` does: the first row of a user message leaves room for it.
-            options: RenderOptions {
-                spinner: None,
-                icons: IconForm::default(),
-                utc_offset: 0,
-                ..options
-            },
-            thoughts: view.thoughts,
-            detail: view.detail,
-        };
-        let params_changed = self.params != Some(params);
-        if params_changed {
-            self.items.clear();
-            self.params = Some(params);
-        }
-
-        let timeline_items = session.timeline.items();
-        if self.items.len() > timeline_items.len() {
-            self.items.truncate(timeline_items.len());
-        }
-
-        let running = session.activity() == Activity::Running;
-        let newest = session.newest_item();
-        let roles = all_roles(timeline_items, view);
-
-        for (idx, item) in timeline_items.iter().enumerate() {
-            // The last child row of an opened Explored row shows the failed
-            // content of each tool call of the row.
-            let rev = match roles[idx] {
-                ExploreRole::Lead {
-                    first,
-                    last,
-                    open: true,
-                    ..
-                }
-                | ExploreRole::Member {
-                    first,
-                    last,
-                    open: true,
-                    ..
-                } if idx == last => (first..=last)
-                    .map(|at| session.timeline.revision_of(at))
-                    .max()
-                    .unwrap_or(0),
-                _ => session.timeline.revision_of(idx),
-            };
-            let streaming = running
-                && newest == Some(idx)
-                && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
-            let dimmed = session.is_dimmed(idx);
-            let override_detail = view.item_detail.get(&idx).copied();
-            let role = roles[idx];
-            let diff_hidden =
-                matches!(item, Item::ToolCall(call) if ctx.band_diff == Some(&call.id));
-            let spinner = options.spinner.filter(
-                |_| matches!(item, Item::ToolCall(call) if call.status == ToolStatus::InProgress),
-            );
-
-            let fork = ctx
-                .fork_facts
-                .then(|| session.fork_point(idx).map(|point| point.position))
-                .flatten();
-            let up_to_date = self.items.get(idx).is_some_and(|cached| {
-                cached.revision == rev
-                    && cached.streaming == streaming
-                    && cached.dimmed == dimmed
-                    && cached.override_detail == override_detail
-                    && cached.role == role
-                    && cached.diff_hidden == diff_hidden
-                    && cached.spinner == spinner
-                    && cached.fork == fork
-            });
-
-            if !up_to_date {
-                let eff_detail = override_detail.unwrap_or(view.detail);
-                let item_ctx = ItemContext {
-                    thoughts: view.thoughts,
-                    detail: eff_detail,
-                    role,
-                    thought_streams: streaming,
-                    dimmed,
-                    fork,
-                    ..*ctx
-                };
-                let rows = render_item(item, item_ctx);
-                let spacing = spacing_kind(item, &rows, role);
-                let row_offsets = rows.iter().map(|r| r.source_offset).collect();
-                let entry = CachedItem {
-                    revision: rev,
-                    streaming,
-                    dimmed,
-                    override_detail,
-                    role,
-                    diff_hidden,
-                    spinner,
-                    fork,
-                    spacing,
-                    row_offsets,
-                };
-                if idx < self.items.len() {
-                    self.items[idx] = entry;
-                } else {
-                    self.items.push(entry);
-                }
-            }
-        }
-
-        // Recompute cumulative row starts across items (`O(N)` integer addition: ~3us for 10k items).
-        self.item_starts.clear();
-        self.has_sep_before.clear();
-        self.item_starts.reserve(self.items.len());
-        self.has_sep_before.reserve(self.items.len());
-
-        let mut total = 0usize;
-        let mut prev_visible = SpacingKind::Hidden;
-        for entry in &self.items {
-            let count = entry.row_offsets.len();
-            let sep = needs_separator(prev_visible, entry.spacing);
-            if sep {
-                total += 1;
-            }
-            self.has_sep_before.push(sep);
-            self.item_starts.push(total);
-            total += count;
-            if entry.spacing != SpacingKind::Hidden {
-                prev_visible = entry.spacing;
-            }
-        }
-        self.total_rows = total;
-    }
-
-    fn anchor_at(&self, target_row: usize) -> RowAnchor {
-        if self.items.is_empty() || self.total_rows == 0 {
-            return RowAnchor::default();
-        }
-        let clamped = target_row.min(self.total_rows.saturating_sub(1));
-        for idx in 0..self.items.len() {
-            let count = self.items[idx].row_offsets.len();
-            if count == 0 {
-                continue;
-            }
-            let start = self.item_starts[idx];
-            if self.has_sep_before[idx] && clamped + 1 == start {
-                return RowAnchor {
-                    item: idx,
-                    offset: 0,
-                    separator_before: true,
-                };
-            }
-            if clamped >= start && clamped < start + count {
-                return RowAnchor {
-                    item: idx,
-                    offset: self.items[idx].row_offsets[clamped - start],
-                    separator_before: false,
-                };
-            }
-        }
-        RowAnchor::default()
-    }
-
-    fn row_for_anchor(&self, anchor: RowAnchor) -> usize {
-        if self.items.is_empty() || self.total_rows == 0 {
-            return 0;
-        }
-        let idx = anchor.item.min(self.items.len() - 1);
-        let start = self.item_starts[idx];
-        if anchor.separator_before && self.has_sep_before[idx] {
-            return start.saturating_sub(1);
-        }
-        let offsets = &self.items[idx].row_offsets;
-        if offsets.is_empty() {
-            return start.min(self.total_rows.saturating_sub(1));
-        }
-        // Find the last row in `idx` whose `source_offset <= anchor.offset`.
-        let mut chosen = 0usize;
-        for (r_idx, &off) in offsets.iter().enumerate() {
-            if off <= anchor.offset {
-                chosen = r_idx;
-            } else {
-                break;
-            }
-        }
-        start + chosen
-    }
 }
 
 impl TranscriptView {
@@ -435,6 +147,11 @@ impl TranscriptView {
         matches!(self.scroll, ScrollState::Follow)
     }
 
+    /// Take the scroll that a scroll function gave.
+    pub(crate) fn set_scroll(&mut self, scroll: ScrollState) {
+        self.scroll = scroll;
+    }
+
     pub(crate) fn follow(&mut self) {
         self.scroll = ScrollState::Follow;
     }
@@ -448,155 +165,132 @@ impl TranscriptView {
     }
 }
 
-pub(crate) fn scroll_up(session: &mut Session, viewport_height: usize, options: RenderOptions) {
-    let step = (viewport_height.max(1) / 2).max(1);
-    scroll_up_by(session, viewport_height, options, step);
+/// Read the current layout of the transcript view of `session`.
+fn with_layout<R>(session: &Session, scene: &Scene<'_>, read: impl FnOnce(&LayoutCache) -> R) -> R {
+    let pass = Pass::new(session, scene, scene.options(session), false);
+    let mut cache = session.transcript.cache.lock().unwrap();
+    cache.refresh(&pass);
+    read(&cache)
 }
 
-/// Scroll the view up by `step` rows.
+/// The scroll with the view at the row `top`.
+fn scroll_at(session: &Session, cache: &LayoutCache, top: usize) -> ScrollState {
+    let seen_items = match session.transcript.scroll {
+        ScrollState::Follow => session.timeline.items().len(),
+        ScrollState::At { seen_items, .. } => seen_items,
+    };
+    ScrollState::At {
+        top,
+        anchor: cache.anchor_at(top),
+        seen_items,
+    }
+}
+
+/// The first row of the view.
+fn current_top(session: &Session, max_top: usize) -> usize {
+    match session.transcript.scroll {
+        ScrollState::Follow => max_top,
+        ScrollState::At { top, .. } => top.min(max_top),
+    }
+}
+
+/// The scroll after the view moved up by half of its height.
+pub(crate) fn scroll_up(
+    session: &Session,
+    scene: &Scene<'_>,
+    viewport_height: usize,
+) -> Option<ScrollState> {
+    let step = (viewport_height.max(1) / 2).max(1);
+    scroll_up_by(session, scene, viewport_height, step)
+}
+
+/// The scroll after the view moved up by `step` rows. `None`: no change.
 pub(crate) fn scroll_up_by(
-    session: &mut Session,
+    session: &Session,
+    scene: &Scene<'_>,
     viewport_height: usize,
-    options: RenderOptions,
     step: usize,
-) {
+) -> Option<ScrollState> {
     let viewport = viewport_height.max(1);
-    let view_snapshot = session.transcript.clone();
-    let mut cache = session.transcript.cache.lock().unwrap();
-    let ctx = layout_context(session, options);
-    cache.refresh(session, &view_snapshot, &ctx, options);
-    let total = cache.total_rows;
-    let max_top = total.saturating_sub(viewport);
-    let cur_top = match view_snapshot.scroll {
-        ScrollState::Follow => max_top,
-        ScrollState::At { top, .. } => top.min(max_top),
-    };
-    if cur_top == 0 {
-        return;
-    }
-    let new_top = cur_top.saturating_sub(step);
-    let seen_items = match view_snapshot.scroll {
-        ScrollState::Follow => session.timeline.items().len(),
-        ScrollState::At { seen_items, .. } => seen_items,
-    };
-    let anchor = cache.anchor_at(new_top);
-    drop(cache);
-    session.transcript.scroll = ScrollState::At {
-        top: new_top,
-        anchor,
-        seen_items,
-    };
+    with_layout(session, scene, |cache| {
+        let max_top = cache.total_rows().saturating_sub(viewport);
+        let cur_top = current_top(session, max_top);
+        (cur_top > 0).then(|| scroll_at(session, cache, cur_top.saturating_sub(step)))
+    })
 }
 
-pub(crate) fn scroll_down(session: &mut Session, viewport_height: usize, options: RenderOptions) {
+/// The scroll after the view moved down by half of its height.
+pub(crate) fn scroll_down(
+    session: &Session,
+    scene: &Scene<'_>,
+    viewport_height: usize,
+) -> Option<ScrollState> {
     let step = (viewport_height.max(1) / 2).max(1);
-    scroll_down_by(session, viewport_height, options, step);
+    scroll_down_by(session, scene, viewport_height, step)
 }
 
-/// Scroll the view down by `step` rows.
+/// The scroll after the view moved down by `step` rows. `None`: no change.
 pub(crate) fn scroll_down_by(
-    session: &mut Session,
+    session: &Session,
+    scene: &Scene<'_>,
     viewport_height: usize,
-    options: RenderOptions,
     step: usize,
-) {
-    let ScrollState::At {
-        top, seen_items, ..
-    } = session.transcript.scroll
-    else {
-        return;
+) -> Option<ScrollState> {
+    let ScrollState::At { top, .. } = session.transcript.scroll else {
+        return None;
     };
     let viewport = viewport_height.max(1);
-    let view_snapshot = session.transcript.clone();
-    let mut cache = session.transcript.cache.lock().unwrap();
-    let ctx = layout_context(session, options);
-    cache.refresh(session, &view_snapshot, &ctx, options);
-    let max_top = cache.total_rows.saturating_sub(viewport);
-    let new_top = top.saturating_add(step);
-    if new_top >= max_top {
-        drop(cache);
-        session.transcript.scroll = ScrollState::Follow;
-    } else {
-        let anchor = cache.anchor_at(new_top);
-        drop(cache);
-        session.transcript.scroll = ScrollState::At {
-            top: new_top,
-            anchor,
-            seen_items,
-        };
-    }
+    with_layout(session, scene, |cache| {
+        let max_top = cache.total_rows().saturating_sub(viewport);
+        let new_top = top.saturating_add(step);
+        Some(if new_top >= max_top {
+            ScrollState::Follow
+        } else {
+            scroll_at(session, cache, new_top)
+        })
+    })
 }
 
-pub(crate) fn scroll_top(session: &mut Session, viewport_height: usize, options: RenderOptions) {
-    let viewport = viewport_height.max(1);
-    let view_snapshot = session.transcript.clone();
-    let mut cache = session.transcript.cache.lock().unwrap();
-    let ctx = layout_context(session, options);
-    cache.refresh(session, &view_snapshot, &ctx, options);
-    let max_top = cache.total_rows.saturating_sub(viewport);
-    let cur_top = match view_snapshot.scroll {
-        ScrollState::Follow => max_top,
-        ScrollState::At { top, .. } => top.min(max_top),
-    };
-    if cur_top == 0 {
-        return;
-    }
-    let seen_items = match view_snapshot.scroll {
-        ScrollState::Follow => session.timeline.items().len(),
-        ScrollState::At { seen_items, .. } => seen_items,
-    };
-    let anchor = cache.anchor_at(0);
-    drop(cache);
-    session.transcript.scroll = ScrollState::At {
-        top: 0,
-        anchor,
-        seen_items,
-    };
+/// The scroll with the view at the first row. `None`: no change.
+pub(crate) fn scroll_top(
+    session: &Session,
+    scene: &Scene<'_>,
+    viewport_height: usize,
+) -> Option<ScrollState> {
+    scroll_up_by(session, scene, viewport_height, usize::MAX)
 }
 
 pub(crate) fn scroll_bottom(session: &mut Session) {
     session.transcript.scroll = ScrollState::Follow;
 }
 
+/// The scroll that keeps the anchor after a change of the layout. `None`: the
+/// view follows.
 pub(crate) fn reanchor_on_resize(
-    session: &mut Session,
+    session: &Session,
+    scene: &Scene<'_>,
     viewport_height: usize,
-    options: RenderOptions,
-) {
-    let ScrollState::At {
-        anchor, seen_items, ..
-    } = session.transcript.scroll
-    else {
-        return;
+) -> Option<ScrollState> {
+    let ScrollState::At { anchor, .. } = session.transcript.scroll else {
+        return None;
     };
     let viewport = viewport_height.max(1);
-    let view_snapshot = session.transcript.clone();
-    let mut cache = session.transcript.cache.lock().unwrap();
-    let ctx = layout_context(session, options);
-    cache.refresh(session, &view_snapshot, &ctx, options);
-    let max_top = cache.total_rows.saturating_sub(viewport);
-    let new_top = cache.row_for_anchor(anchor).min(max_top);
-    let refreshed_anchor = cache.anchor_at(new_top);
-    drop(cache);
-    session.transcript.scroll = ScrollState::At {
-        top: new_top,
-        anchor: refreshed_anchor,
-        seen_items,
-    };
+    with_layout(session, scene, |cache| {
+        let max_top = cache.total_rows().saturating_sub(viewport);
+        let new_top = cache.row_for_anchor(anchor).min(max_top);
+        Some(scroll_at(session, cache, new_top))
+    })
 }
 
-/// Render the visible frame of `session`'s transcript for `(width, height)`.
+/// Render the visible frame of `session`'s transcript for the height `height`.
 pub(crate) fn render_session_frame(
     session: &Session,
-    settings: &Settings,
-    child_title: &dyn Fn(&SessionId) -> Option<String>,
-    message_label: &dyn Fn(&crate::model::SessionMessage) -> String,
-    width: u16,
+    scene: &Scene<'_>,
     height: u16,
-    face: Face<'_>,
 ) -> TranscriptFrame {
-    let spinner_step = face.spinner_step;
-    let text_width = effective_text_width(width, settings.ui.max_width);
+    let width = scene.width;
+    let options = scene.options(session);
+    let text_width = options.width;
     let viewport = usize::from(height);
     if viewport == 0 || text_width == 0 {
         return TranscriptFrame {
@@ -605,41 +299,6 @@ pub(crate) fn render_session_frame(
         };
     }
 
-    let options = RenderOptions {
-        width: text_width,
-        ascii: settings.ui.ascii,
-        icons: face.icons,
-        show_time: width >= TIME_COLUMNS,
-        utc_offset: face.utc_offset,
-        syntax_highlight: settings.transcript.syntax_highlight,
-        diff_lines: usize::try_from(settings.transcript.diff_lines).unwrap_or(40),
-        tool_output_lines: usize::try_from(settings.transcript.tool_output_lines).unwrap_or(5),
-        failed_output_lines: usize::try_from(settings.transcript.failed_output_lines).unwrap_or(20),
-        shell_output_lines: usize::try_from(settings.shell.output_lines).unwrap_or(5),
-        review_key: face.review_key,
-        // A session that loads shows no motion.
-        spinner: spinner_step.filter(|_| !session.is_loading()),
-    };
-
-    let ctx = ItemContext {
-        session,
-        session_cwd: session.cwd.as_deref(),
-        terminals: &session.terminals,
-        child_title,
-        children: &session.child_summaries,
-        message_label,
-        thoughts: session.transcript.thoughts,
-        detail: session.transcript.detail,
-        role: ExploreRole::Outside,
-        band_diff: face.band_diff,
-        now: face.now,
-        thought_streams: false,
-        dimmed: false,
-        spinner_step,
-        fork_facts: false,
-        fork: None,
-        options,
-    };
     let items = session.timeline.items();
     if items.is_empty() {
         let cut = crate::safety::truncate_to_width_ellipsis(
@@ -659,13 +318,12 @@ pub(crate) fn render_session_frame(
         };
     }
 
+    let pass = Pass::new(session, scene, options, false);
     match session.transcript.scroll {
-        ScrollState::Follow => render_following(session, &ctx, viewport, options, text_width),
+        ScrollState::Follow => render_following(session, &pass, viewport, options),
         ScrollState::At {
             top, seen_items, ..
-        } => render_scrolled(
-            session, &ctx, top, seen_items, viewport, options, text_width,
-        ),
+        } => render_scrolled(session, &pass, top, seen_items, viewport, options),
     }
 }
 
@@ -674,49 +332,34 @@ pub(crate) fn render_session_frame(
 /// 10 000-item timeline.
 fn render_following(
     session: &Session,
-    ctx: &ItemContext<'_>,
+    pass: &Pass<'_>,
     viewport: usize,
     options: RenderOptions,
-    text_width: usize,
 ) -> TranscriptFrame {
     let items = session.timeline.items();
-    let running = session.activity() == Activity::Running;
-    let newest = session.newest_item();
     let view = &session.transcript;
+    let mut cache = view.cache.lock().unwrap();
+    cache.begin(pass);
 
-    // Collect rendered chunks backwards from the last item.
-    let mut chunks_rev: Vec<(usize, Vec<TranscriptRow>)> = Vec::new();
+    // Collect rendered chunks backwards from the last item. `None` is a separator.
+    let mut chunks_rev: Vec<(usize, Option<Arc<Vec<TranscriptRow>>>)> = Vec::new();
     let mut next_spacing = SpacingKind::Hidden;
     let mut accumulated = 0usize;
     let mut group = None;
 
     for idx in (0..items.len()).rev() {
-        let item = &items[idx];
-        let streaming = running
-            && newest == Some(idx)
-            && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
-        let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
         let role = role_with(items, idx, view, &mut group);
-        let item_ctx = ItemContext {
-            thoughts: view.thoughts,
-            detail: eff_detail,
-            role,
-            thought_streams: streaming,
-            dimmed: session.is_dimmed(idx),
-            ..*ctx
-        };
-        let item_rows = render_item(item, item_ctx);
+        let item_rows = cache.rows_with_role(pass, idx, role);
         if item_rows.is_empty() {
             continue;
         }
-        let sp = spacing_kind(item, &item_rows, role);
-        let sep_after = needs_separator(sp, next_spacing);
-        if sep_after {
-            chunks_rev.push((idx, vec![TranscriptRow::empty()]));
+        let sp = spacing_kind(&items[idx], &item_rows, role);
+        if needs_separator(sp, next_spacing) {
+            chunks_rev.push((idx, None));
             accumulated += 1;
         }
         accumulated += item_rows.len();
-        chunks_rev.push((idx, item_rows));
+        chunks_rev.push((idx, Some(item_rows)));
         next_spacing = sp;
 
         if accumulated > viewport {
@@ -724,41 +367,51 @@ fn render_following(
         }
     }
 
+    // The earliest item that the walk reached.
+    let earliest_idx = chunks_rev.last().map_or(0, |(idx, _)| *idx);
+    cache.keep(earliest_idx..items.len());
+    drop(cache);
+
     // Check whether there is any earlier visible item above `earliest_idx` (meaning a separator
     // or earlier row exists above what we rendered when `accumulated == viewport`).
-    let earliest_idx = chunks_rev.last().map_or(0, |(idx, _)| *idx);
     let has_rows_above_rendered = if accumulated > viewport {
         true
     } else {
         (0..earliest_idx).any(|i| item_shows_row(&items[i], view.thoughts, view.detail))
     };
 
-    // Assemble rows in forward order with `(item_idx, is_first_row_of_item)`.
-    let mut tagged: Vec<(usize, usize, TranscriptRow)> = Vec::with_capacity(accumulated);
+    // Take the last `viewport` rows in forward order.
+    let skip = accumulated.saturating_sub(viewport);
+    let mut rows: Vec<TranscriptRow> = Vec::with_capacity(accumulated - skip);
+    // The first row in view: its item and its place in the item. A separator
+    // is the place 0.
+    let mut first_in_view = None;
+    let mut before = 0usize;
     for (idx, chunk) in chunks_rev.into_iter().rev() {
-        let is_sep = chunk.len() == 1 && chunk[0].spans.is_empty() && chunk[0].bg == RowBg::None;
-        for (r_i, row) in chunk.into_iter().enumerate() {
-            // The place of the row in its item. A separator is the row 0.
-            tagged.push((idx, if is_sep { 0 } else { r_i + 1 }, row));
+        let Some(chunk) = chunk else {
+            if before >= skip {
+                first_in_view.get_or_insert((idx, 0));
+                rows.push(TranscriptRow::empty());
+            }
+            before += 1;
+            continue;
+        };
+        let from = skip.saturating_sub(before).min(chunk.len());
+        if from < chunk.len() {
+            first_in_view.get_or_insert((idx, from + 1));
         }
-    }
-
-    let skip = tagged.len().saturating_sub(viewport);
-    let visible_slice = &tagged[skip..];
-
-    let mut rows: Vec<TranscriptRow> = visible_slice
-        .iter()
-        .map(|(idx, _, row)| {
+        for row in &chunk[from..] {
             let mut row = row.clone();
             // A separator has no spans and no item. A half row has an item.
-            row.item = (!row.spans.is_empty() || row.half.is_some()).then_some(*idx);
-            row
-        })
-        .collect();
+            row.item = (!row.spans.is_empty() || row.half.is_some()).then_some(idx);
+            rows.push(row);
+        }
+        before += chunk.len();
+    }
 
     // Sticky prompt check when `viewport >= 3`.
     if viewport >= 3
-        && let Some(&(top_item_idx, top_place, _)) = visible_slice.first()
+        && let Some((top_item_idx, top_place)) = first_in_view
         && (skip > 0 || has_rows_above_rendered)
         && let Some((u_idx, user_msg)) = newest_user_message_at_or_before(items, top_item_idx)
     {
@@ -771,56 +424,44 @@ fn render_following(
         }
     }
 
-    TranscriptFrame { rows, text_width }
+    TranscriptFrame {
+        rows,
+        text_width: options.width,
+    }
 }
 
 /// Render `viewport` rows starting at `top` using the incremental layout cache.
 fn render_scrolled(
     session: &Session,
-    ctx: &ItemContext<'_>,
+    pass: &Pass<'_>,
     top: usize,
     seen_items: usize,
     viewport: usize,
     options: RenderOptions,
-    text_width: usize,
 ) -> TranscriptFrame {
     let items = session.timeline.items();
-    let running = session.activity() == Activity::Running;
-    let newest = session.newest_item();
     let view = &session.transcript;
+    let text_width = options.width;
 
     let mut cache = view.cache.lock().unwrap();
-    cache.refresh(session, view, ctx, options);
-    let total = cache.total_rows;
-    let max_top = total.saturating_sub(viewport);
+    cache.refresh(pass);
+    let max_top = cache.total_rows().saturating_sub(viewport);
     let effective_top = top.min(max_top);
-
-    // Find the first item whose rendered span (including any separator before it) reaches `effective_top`.
-    let first_item = cache
-        .items
-        .iter()
-        .enumerate()
-        .find_map(|(idx, entry)| {
-            let count = entry.row_offsets.len();
-            if count == 0 {
-                return None;
-            }
-            let end = cache.item_starts[idx] + count;
-            (end > effective_top).then_some(idx)
-        })
-        .unwrap_or(0);
+    let first_item = cache.first_item_at(effective_top);
+    let mut shown: Range<usize> = first_item..first_item;
 
     let mut rows: Vec<TranscriptRow> = Vec::with_capacity(viewport);
     let mut top_item_idx = first_item;
     let mut user_first_row_lookup: Option<usize> = None;
 
-    for (idx, item) in items.iter().enumerate().skip(first_item) {
-        let count = cache.items[idx].row_offsets.len();
+    for idx in first_item..cache.len() {
+        let Some((item_start, count)) = cache.span(idx) else {
+            break;
+        };
         if count == 0 {
             continue;
         }
-        let item_start = cache.item_starts[idx];
-        let sep_before = cache.has_sep_before[idx];
+        let sep_before = cache.has_separator(idx);
         let block_start = if sep_before {
             item_start - 1
         } else {
@@ -836,29 +477,18 @@ fn render_scrolled(
             }
             rows.push(TranscriptRow::empty());
         }
+        if rows.len() >= viewport {
+            break;
+        }
 
-        let streaming = running
-            && newest == Some(idx)
-            && matches!(item, Item::Message(m) if m.kind == MessageKind::Thought);
-        let eff_detail = view.item_detail.get(&idx).copied().unwrap_or(view.detail);
-        let item_ctx = ItemContext {
-            thoughts: view.thoughts,
-            detail: eff_detail,
-            role: cache.items[idx].role,
-            thought_streams: streaming,
-            dimmed: session.is_dimmed(idx),
-            ..*ctx
-        };
-        let rendered = render_item(item, item_ctx);
-        for (r_i, row) in rendered.into_iter().enumerate() {
-            let global_row = item_start + r_i;
-            if global_row < effective_top {
-                continue;
-            }
+        let rendered = cache.rows(pass, idx);
+        shown.end = idx + 1;
+        let from = effective_top.saturating_sub(item_start).min(rendered.len());
+        for row in &rendered[from..] {
             if rows.is_empty() {
                 top_item_idx = idx;
             }
-            let mut row = row;
+            let mut row = row.clone();
             row.item = Some(idx);
             rows.push(row);
             if rows.len() >= viewport {
@@ -869,11 +499,12 @@ fn render_scrolled(
             break;
         }
     }
+    cache.keep(shown);
 
     if viewport >= 3
         && let Some((u_idx, _)) = newest_user_message_at_or_before(items, top_item_idx)
     {
-        user_first_row_lookup = Some(cache.item_starts[u_idx]);
+        user_first_row_lookup = cache.span(u_idx).map(|(start, _)| start);
     }
     drop(cache);
 
@@ -991,30 +622,6 @@ pub fn last_agent_line(session: &Session) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_owned)
-}
-
-/// The context of a layout that counts rows only. The row count of an item
-/// does not depend on the title of a child session.
-fn layout_context(session: &Session, options: RenderOptions) -> ItemContext<'_> {
-    ItemContext {
-        session,
-        session_cwd: session.cwd.as_deref(),
-        terminals: &session.terminals,
-        child_title: &|_| None,
-        children: &session.child_summaries,
-        message_label: &|_| "Session message".to_owned(),
-        thoughts: session.transcript.thoughts,
-        detail: session.transcript.detail,
-        role: ExploreRole::Outside,
-        band_diff: None,
-        now: None,
-        thought_streams: false,
-        dimmed: false,
-        spinner_step: None,
-        fork_facts: false,
-        fork: None,
-        options,
-    }
 }
 
 /// Whether the Explored row that starts at the item `first` shows its child

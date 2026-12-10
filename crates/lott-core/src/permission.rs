@@ -51,7 +51,7 @@ pub(crate) struct PermissionState {
     question: bool,
     /// The time when the dialog showed. The key guard counts from it.
     since: Option<Instant>,
-    selected: usize,
+    pub(crate) selected: usize,
     full: bool,
     /// The first row of the subject that the full view shows.
     scroll: usize,

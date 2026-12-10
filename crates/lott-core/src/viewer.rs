@@ -178,21 +178,6 @@ impl State {
         Some(stop)
     }
 
-    /// The session on screen, the viewer state and the settings, as borrows that do not clash.
-    pub(crate) fn viewer_parts(
-        &mut self,
-    ) -> Option<(&mut Session, &mut ViewerState, &crate::Settings)> {
-        let child = self
-            .child_view
-            .clone()
-            .filter(|id| self.sessions.get(id).is_some());
-        let session = match child {
-            Some(id) => self.sessions.get_mut(&id),
-            None => self.sessions.visible_mut(),
-        }?;
-        Some((session, &mut self.viewer, &self.settings))
-    }
-
     /// The export text of the visible session, or none when no session is visible.
     pub fn export_text(&self) -> Option<String> {
         let session = self.on_screen()?;
@@ -208,16 +193,11 @@ impl State {
     /// Open the viewer. With `search`, run it.
     pub(crate) fn open_viewer(&mut self, search: Option<&str>) {
         let rows = self.viewer_rows();
-        let width = self.screen.columns;
         self.viewer = ViewerState::default();
         if let Some(session) = self.on_screen_mut() {
             transcript::viewer_open(session);
         }
-        let mut viewer = std::mem::take(&mut self.viewer);
-        if let Some(session) = self.on_screen() {
-            viewer.go_to_end(session, &self.settings, width, rows);
-        }
-        self.viewer = viewer;
+        self.with_viewer(|viewer, session, scene| viewer.go_to_end(session, scene, rows));
         self.views.open_overlay(Overlay::TranscriptViewer);
         if let Some(text) = search {
             self.run_search(text);
@@ -244,18 +224,11 @@ impl State {
                 ..ViewerFrame::default()
             });
         };
-        let step = self.spinner_step(self.clock());
-        let child_title =
-            |id: &SessionId| self.sessions.get(id).and_then(|child| child.title.clone());
-        Some(transcript::viewer::frame(
-            &self.viewer,
-            session,
-            &self.settings,
-            &child_title,
-            self.face(step, self.clock()),
-            width,
-            height,
-        ))
+        Some(
+            self.with_scene(session, width, None, self.clock(), |scene| {
+                transcript::viewer::frame(&self.viewer, session, scene, height)
+            }),
+        )
     }
 
     /// Whether the search input of the viewer is open.
@@ -273,13 +246,38 @@ impl State {
         self.viewer.media.is_some()
     }
 
+    /// Give `act` the viewer, the session on screen and what its rows need.
+    fn with_viewer<R>(
+        &mut self,
+        act: impl FnOnce(&mut ViewerState, &Session, &transcript::Scene<'_>) -> R,
+    ) -> Option<R> {
+        let mut viewer = std::mem::take(&mut self.viewer);
+        let result = self.on_screen().map(|session| {
+            self.with_scene(session, self.screen.columns, None, self.clock(), |scene| {
+                act(&mut viewer, session, scene)
+            })
+        });
+        self.viewer = viewer;
+        result
+    }
+
+    /// Scroll the viewer by `by` rows, and keep the cursor in view.
+    pub(crate) fn scroll_viewer(&mut self, by: isize) {
+        let rows = self.viewer_rows();
+        let stop = self
+            .with_viewer(|viewer, session, scene| viewer.scroll(session, scene, rows, by))
+            .flatten();
+        if let Some(stop) = stop
+            && let Some(session) = self.on_screen_mut()
+        {
+            transcript::set_stop(session, stop);
+        }
+    }
+
     /// A key of the viewer, by the ID of its action.
     pub(crate) fn run_viewer(&mut self, id: &str) {
         let rows = self.viewer_rows();
-        let width = self.screen.columns;
         let half = isize::try_from((rows / 2).max(1)).unwrap_or(1);
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
         if self.on_screen().is_none() {
             return;
         }
@@ -294,7 +292,7 @@ impl State {
             | "view.next_tool"
             | "view.toggle_item"
             | "view.toggle_all" => {
-                let Some((session, viewer, settings)) = self.viewer_parts() else {
+                let Some(session) = self.on_screen_mut() else {
                     return;
                 };
                 match id {
@@ -311,19 +309,20 @@ impl State {
                     "view.toggle_item" => transcript::viewer_toggle_item(session),
                     _ => transcript::viewer_toggle_all(session),
                 }
-                transcript::reanchor_on_resize(session, viewport, opts);
-                if id == "view.bottom" {
-                    viewer.go_to_end(session, settings, width, rows);
-                }
-                if let Some(cursor) = transcript::viewer_cursor(session) {
-                    viewer.reveal_item(session, settings, width, rows, cursor);
-                }
+                self.reanchor_on_screen();
+                let to_end = id == "view.bottom";
+                self.with_viewer(|viewer, session, scene| {
+                    if to_end {
+                        viewer.go_to_end(session, scene, rows);
+                    }
+                    if let Some(cursor) = transcript::viewer_cursor(session) {
+                        viewer.reveal_item(session, scene, rows, cursor);
+                    }
+                });
             }
             "view.half_up" | "view.half_down" => {
                 let by = if id == "view.half_up" { -half } else { half };
-                if let Some((session, viewer, settings)) = self.viewer_parts() {
-                    viewer.scroll(session, settings, width, rows, by);
-                }
+                self.scroll_viewer(by);
             }
             "view.search" => self.viewer.input = Some(String::new()),
             "view.search_next" => self.step_match(true),
@@ -388,16 +387,13 @@ impl State {
     /// Move the cursor to the item of `found` and bring the match in view.
     fn go_to_match(&mut self, found: transcript::viewer::Match) {
         let rows = self.viewer_rows();
-        let width = self.screen.columns;
-        let viewport = usize::from(self.transcript_height());
-        let opts = self.transcript_render_options(self.screen.columns);
         let text = self
             .viewer
             .search
             .as_ref()
             .map(|search| search.text.clone())
             .unwrap_or_default();
-        let Some((session, viewer, settings)) = self.viewer_parts() else {
+        let Some(session) = self.on_screen_mut() else {
             return;
         };
         transcript::viewer::open_for_match(session, found);
@@ -408,14 +404,15 @@ impl State {
                 explored: false,
             },
         );
-        transcript::reanchor_on_resize(session, viewport, opts);
-        let matches = viewer.matches(session, &text);
-        let row =
-            transcript::viewer::match_row(viewer, session, settings, width, found, &matches, &text);
-        match row {
-            Some(row) => viewer.reveal_row(session, settings, width, rows, row),
-            None => viewer.reveal_item(session, settings, width, rows, found.item),
-        }
+        self.reanchor_on_screen();
+        self.with_viewer(|viewer, session, scene| {
+            let matches = viewer.matches(session, &text);
+            let row = transcript::viewer::match_row(viewer, session, scene, found, &matches, &text);
+            match row {
+                Some(row) => viewer.reveal_row(session, scene, rows, row),
+                None => viewer.reveal_item(session, scene, rows, found.item),
+            }
+        });
     }
 
     /// `view.search_next` and `view.search_previous`.

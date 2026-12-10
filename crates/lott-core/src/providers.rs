@@ -28,7 +28,7 @@ enum Load {
 #[derive(Debug, Default)]
 pub(crate) struct ProvidersState {
     load: Load,
-    selected: usize,
+    pub(crate) selected: usize,
 }
 
 /// A row of the provider sheet.

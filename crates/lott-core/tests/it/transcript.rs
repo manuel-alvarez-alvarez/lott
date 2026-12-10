@@ -1,17 +1,23 @@
 //! State and layout tests of the `transcript` capability: message assembly,
 //! blocks, thoughts, detail, width, follow, scroll, resize and loading.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use lott_core::action;
 use lott_core::model::{
-    Activity, CompactionStatus, CompactionUpdate, ContentBlock, Field, MessageKind, Note, NoteKind,
-    Notice, PendingRequest, PromptId, ReportedState, RequestKind, SessionEvent, SessionUpdate,
-    Severity, StateReport, ToolCallId, ToolCallUpdate, ToolStatus,
+    Activity, ChildState, CompactionStatus, CompactionUpdate, ContentBlock, Diff, Field,
+    MessageKind, Note, NoteKind, Notice, PendingRequest, PromptId, ReportedState, RequestDetails,
+    RequestKind, SessionEvent, SessionMessageUpdate, SessionUpdate, Severity, StateReport,
+    SubagentUpdate, TerminalExit, TerminalUpdate, ToolCallId, ToolCallUpdate, ToolContent,
+    ToolKind, ToolStatus,
 };
+use lott_core::mouse::WheelView;
 use lott_core::settings::{Detail, Thoughts};
-use lott_core::transcript::{HalfRow, RowBg, SpanRole};
+use lott_core::transcript::{
+    HalfRow, RowBg, SpanRole, TranscriptRow, take_built_items, take_layout_scans, watch_built_items,
+};
 use lott_core::{AgentEvent, Event, Key, KeyCode, Settings, State};
 
 fn session_event(event: SessionEvent) -> Event {
@@ -931,7 +937,7 @@ fn edit(id: &str) -> SessionUpdate {
     SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
         id: ToolCallId::from(id),
         title: Field::Value(format!("Edit {id}")),
-        kind: Field::Value(lott_core::model::ToolKind::Edit),
+        kind: Field::Value(ToolKind::Edit),
         status: Field::Value(ToolStatus::Completed),
         ..ToolCallUpdate::default()
     }))
@@ -941,7 +947,7 @@ fn read(id: &str) -> SessionUpdate {
     SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
         id: ToolCallId::from(id),
         title: Field::Value(format!("Read {id}")),
-        kind: Field::Value(lott_core::model::ToolKind::Read),
+        kind: Field::Value(ToolKind::Read),
         status: Field::Value(ToolStatus::Completed),
         ..ToolCallUpdate::default()
     }))
@@ -974,7 +980,7 @@ fn the_first_row_of_each_item_has_the_icon_of_its_row_with_the_role_of_its_row()
         SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
             id: ToolCallId::from("m"),
             title: Field::Value("Switch".into()),
-            kind: Field::Value(lott_core::model::ToolKind::SwitchMode),
+            kind: Field::Value(ToolKind::SwitchMode),
             status: Field::Value(ToolStatus::Completed),
             ..ToolCallUpdate::default()
         })),
@@ -1612,7 +1618,7 @@ fn work(id: &str, text: &str) -> SessionUpdate {
     SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
         id: ToolCallId::from(id),
         title: Field::Value(format!("Work {id}")),
-        kind: Field::Value(lott_core::model::ToolKind::Other),
+        kind: Field::Value(ToolKind::Other),
         status: Field::Value(ToolStatus::Completed),
         content: Field::Value(vec![lott_core::model::ToolContent::Content(
             ContentBlock::Text(text.into()),
@@ -1926,4 +1932,792 @@ fn open_all_in_quiet_detail_opens_the_text_resource_of_a_user_message() {
         assert_eq!(run_icons(&state), ["▸"], "{uri}");
         assert_eq!(lines(&state, 80, 40), folded, "{uri}");
     }
+}
+
+// The rows that a scroll builds, and a scroll in a burst.
+
+/// A state on a screen of 80 columns and 24 rows with the session `s1`.
+fn sized() -> State {
+    let mut state = State::default();
+    state.update(Event::Resize {
+        columns: 80,
+        rows: 24,
+    });
+    state.update(opened("s1"));
+    state
+}
+
+fn information(text: String) -> Event {
+    update(
+        "s1",
+        SessionUpdate::Note(Note {
+            kind: NoteKind::Information,
+            text,
+        }),
+    )
+}
+
+/// Add the notes `row <n>` for each `n` of `range`. A note is one row.
+fn notes(state: &mut State, range: std::ops::RangeInclusive<usize>) {
+    for n in range {
+        state.update(information(format!("row {n}")));
+    }
+}
+
+fn wheel(state: &mut State, view: WheelView, up: bool) {
+    state.update(Event::Wheel { view, up });
+}
+
+fn wheel_steps(state: &mut State, view: WheelView, up: bool, steps: usize) {
+    state.update(Event::WheelSteps { view, up, steps });
+}
+
+/// `count` lines of an agent message, one row for each.
+fn hard_lines(word: &str, count: usize) -> String {
+    (1..=count)
+        .map(|n| format!("{word} {n}"))
+        .collect::<Vec<_>>()
+        .join("  \n")
+}
+
+/// The places of the items that have a row in `rows`.
+fn items_of<'a>(rows: impl IntoIterator<Item = &'a TranscriptRow>) -> BTreeSet<usize> {
+    rows.into_iter().filter_map(|row| row.item).collect()
+}
+
+fn shown_items(state: &State) -> BTreeSet<usize> {
+    items_of(&state.transcript_frame(80, 20).rows)
+}
+
+fn viewer_texts(state: &State) -> Vec<String> {
+    state
+        .viewer_frame(80, 20)
+        .expect("the viewer")
+        .rows
+        .into_iter()
+        .map(|row| row.row.plain_text())
+        .collect()
+}
+
+/// The places of the notes `row <n>` that the viewer shows. A viewer row does
+/// not name its item.
+fn viewer_notes(state: &State) -> BTreeSet<usize> {
+    viewer_texts(state)
+        .iter()
+        .filter_map(|text| text.strip_prefix("row ")?.parse::<usize>().ok())
+        .map(|n| n - 1)
+        .collect()
+}
+
+// Scenario: transcript > Rows that a scroll builds > Step in a long timeline
+#[test]
+fn a_wheel_step_builds_only_the_items_that_come_into_view() {
+    let mut state = sized();
+    notes(&mut state, 1..=10_000);
+    for _ in 0..10 {
+        state.update(key("pageup"));
+    }
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "row 9900");
+    let before = shown_items(&state);
+
+    watch_built_items();
+    wheel(&mut state, WheelView::Transcript, true);
+    let after = shown_items(&state);
+    let built: BTreeSet<usize> = take_built_items().into_iter().collect();
+
+    let new: BTreeSet<usize> = after.difference(&before).copied().collect();
+    assert_eq!(new.len(), 3);
+    assert_eq!(built, new);
+}
+
+// Scenario: transcript > Rows that a scroll builds > Step inside one long item
+#[test]
+fn a_wheel_step_inside_one_item_builds_no_item() {
+    let mut state = sized();
+    state.update(update("s1", agent_chunk(None, &hard_lines("line", 500))));
+    state.update(key("pageup"));
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "line 490");
+
+    watch_built_items();
+    wheel(&mut state, WheelView::Transcript, true);
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "line 487");
+    wheel(&mut state, WheelView::Transcript, false);
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "line 490");
+
+    assert_eq!(take_built_items(), Vec::<usize>::new());
+}
+
+// Scenario: transcript > Rows that a scroll builds > Half a page in the viewer
+#[test]
+fn a_viewer_scroll_builds_only_the_items_that_come_into_view() {
+    let mut state = sized();
+    notes(&mut state, 1..=10_000);
+    state.update(key("f3"));
+    viewer_notes(&state);
+    state.update(key("ctrl+u"));
+    let before = viewer_notes(&state);
+
+    watch_built_items();
+    state.update(key("ctrl+u"));
+    let after = viewer_notes(&state);
+    let built: BTreeSet<usize> = take_built_items().into_iter().collect();
+
+    let new: BTreeSet<usize> = after.difference(&before).copied().collect();
+    assert!(!new.is_empty());
+    assert_eq!(built, new);
+}
+
+// Scenario: transcript > Rows that a scroll builds > Chunk of an item in view
+#[test]
+fn a_scroll_shows_the_new_chunk_of_an_item_in_view() {
+    let mut state = sized();
+    notes(&mut state, 1..=40);
+    state.update(update("s1", agent_chunk(Some("a"), "first part")));
+    notes(&mut state, 41..=60);
+    state.update(key("pageup"));
+    state.update(key("pageup"));
+    assert!(lines(&state, 80, 20).contains(&"first part".to_owned()));
+
+    state.update(update("s1", agent_chunk(Some("a"), " and the chunk")));
+    wheel(&mut state, WheelView::Transcript, false);
+
+    assert!(lines(&state, 80, 20).contains(&"first part and the chunk".to_owned()));
+}
+
+#[test]
+fn a_scroll_with_no_change_does_not_scan_the_timeline_again() {
+    let mut state = sized();
+    notes(&mut state, 1..=500);
+    state.update(key("pageup"));
+    lines(&state, 80, 20);
+
+    take_layout_scans();
+    wheel(&mut state, WheelView::Transcript, true);
+    lines(&state, 80, 20);
+    assert_eq!(take_layout_scans(), 0);
+
+    state.update(information("one more".to_owned()));
+    wheel(&mut state, WheelView::Transcript, true);
+    lines(&state, 80, 20);
+    assert_eq!(take_layout_scans(), 1);
+}
+
+// Scenario: transcript > Scroll of a long timeline > Sticky prompt after a burst
+#[test]
+fn a_burst_of_steps_keeps_the_sticky_prompt() {
+    let mut state = sized();
+    notes(&mut state, 1..=9_998);
+    state.update(update("s1", user_chunk(None, "the prompt")));
+    state.update(update("s1", agent_chunk(None, &hard_lines("answer", 300))));
+
+    wheel_steps(&mut state, WheelView::Transcript, true, 40);
+
+    let rows = state.transcript_frame(80, 20).rows;
+    assert_eq!(rows[0].plain_text(), "the prompt");
+    assert_eq!(rows[0].spans[0].style.role, SpanRole::TextDim);
+    assert_eq!(rows[19].plain_text(), "answer 180");
+}
+
+// Scenario: transcript > Scroll of a long timeline > New items after a burst
+#[test]
+fn new_items_after_a_burst_of_steps_show_in_the_new_row() {
+    let mut state = sized();
+    notes(&mut state, 1..=500);
+
+    wheel_steps(&mut state, WheelView::Transcript, true, 20);
+    state.update(update("s1", agent_chunk(None, "hello")));
+
+    assert_eq!(lines(&state, 80, 20).last().unwrap(), "↓ 1 new");
+}
+
+// Scenario: transcript > Scroll of a long timeline > Viewer cursor after a burst
+#[test]
+fn a_burst_of_steps_keeps_the_viewer_cursor_in_view() {
+    let mut state = sized();
+    notes(&mut state, 1..=500);
+    state.update(key("f3"));
+    let before = viewer_texts(&state);
+    assert_eq!(before.last().unwrap(), "row 500");
+
+    wheel_steps(&mut state, WheelView::Viewer, true, 20);
+
+    let after = viewer_texts(&state);
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.last().unwrap(), "row 440");
+    let frame = state.viewer_frame(80, 20).expect("the viewer");
+    assert!(frame.rows.iter().any(|row| row.marked));
+}
+
+#[test]
+fn wheel_steps_scroll_as_the_same_count_of_single_steps() {
+    for view in [WheelView::Transcript, WheelView::Viewer] {
+        let mut single = sized();
+        let mut batched = sized();
+        for state in [&mut single, &mut batched] {
+            notes(state, 1..=60);
+            if view == WheelView::Viewer {
+                state.update(key("f3"));
+            }
+        }
+        // Past the top, back down, past the end, and no step.
+        for (up, steps) in [(true, 30), (false, 2), (false, 30), (true, 0), (true, 4)] {
+            for _ in 0..steps {
+                wheel(&mut single, view, up);
+            }
+            wheel_steps(&mut batched, view, up, steps);
+            match view {
+                WheelView::Viewer => assert_eq!(
+                    batched.viewer_frame(80, 20),
+                    single.viewer_frame(80, 20),
+                    "{up} {steps}"
+                ),
+                _ => assert_eq!(
+                    batched.transcript_frame(80, 20),
+                    single.transcript_frame(80, 20),
+                    "{up} {steps}"
+                ),
+            }
+            assert_eq!(
+                batched.visible().unwrap().is_following(),
+                single.visible().unwrap().is_following(),
+                "{up} {steps}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_scrolled_frame_is_a_slice_of_the_whole_timeline() {
+    let mut state = sized();
+    state.update(key("ctrl+t"));
+    state.update(key("ctrl+t"));
+    for n in 0..12 {
+        state.update(update("s1", agent_chunk(Some(&format!("a{n}")), "text")));
+        state.update(update("s1", thought_chunk(Some(&format!("t{n}")), "idea")));
+        state.update(information(format!("note {n}")));
+    }
+    let all = lines(&state, 80, 200);
+    assert!(all.len() > 20);
+    state.update(key("ctrl+home"));
+
+    let mut top = 0;
+    while !state.visible().unwrap().is_following() {
+        // Without the prompt of a user there is no sticky row.
+        assert_eq!(lines(&state, 80, 20), all[top..top + 20], "top {top}");
+        wheel(&mut state, WheelView::Transcript, false);
+        top += 3;
+    }
+}
+
+#[test]
+fn a_scrolled_view_shows_the_new_detail_and_the_new_status_of_a_run_row() {
+    let mut state = sized();
+    notes(&mut state, 1..=30);
+    state.update(update("s1", tool_call("t1", "one", ToolStatus::Completed)));
+    state.update(update("s1", tool_call("t2", "two", ToolStatus::Completed)));
+    notes(&mut state, 31..=60);
+    state.update(key("pageup"));
+    state.update(key("pageup"));
+    let run_row = |state: &State| {
+        let rows = state.transcript_frame(80, 20).rows;
+        let row = rows
+            .into_iter()
+            .find(|row| row.explored)
+            .expect("a run row");
+        row.fact
+            .iter()
+            .map(|span| span.text.clone())
+            .collect::<String>()
+    };
+    let completed = run_row(&state);
+
+    // The row of the group is the row of its first tool call.
+    state.update(update("s1", tool_call("t2", "two", ToolStatus::Failed)));
+    assert_ne!(run_row(&state), completed);
+
+    state.update(update(
+        "s1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "req-1".into(),
+            kind: RequestKind::Permission {
+                details: None,
+                tool_call: Some("t1".into()),
+                options: Vec::new(),
+            },
+        }),
+    ));
+    assert!(run_row(&state).ends_with("waits for you"));
+
+    state.update(key("ctrl+o"));
+    assert!(lines(&state, 80, 20).iter().any(|row| row.contains("one")));
+}
+
+fn running_tool(id: &str) -> SessionUpdate {
+    tool_call(id, id, ToolStatus::InProgress)
+}
+
+fn compacting() -> SessionUpdate {
+    SessionUpdate::Compaction(CompactionUpdate {
+        id: "c1".into(),
+        status: Field::Value(CompactionStatus::InProgress),
+        summary: Field::Keep,
+        error: Field::Keep,
+    })
+}
+
+fn working_child() -> SessionUpdate {
+    SessionUpdate::Subagent(Box::new(SubagentUpdate {
+        session: "child".into(),
+        title: Field::Value("Child".into()),
+        state: Field::Value(ChildState {
+            state: ReportedState::Running,
+            stop_reason: None,
+        }),
+        ..SubagentUpdate::default()
+    }))
+}
+
+#[test]
+fn a_scroll_and_a_frame_at_one_time_share_the_rows_of_running_items() {
+    let mut state = sized();
+    // Compact detail gives each tool call its own row.
+    state.update(key("ctrl+o"));
+    state.update(running("s1"));
+    notes(&mut state, 1..=30);
+    // The places 30, 31 and 32, in view after the scroll.
+    state.update(update("s1", running_tool("near")));
+    state.update(update("s1", compacting()));
+    state.update(update("s1", working_child()));
+    notes(&mut state, 31..=60);
+    // Below the view.
+    state.update(update("s1", running_tool("far")));
+    let now = Instant::now();
+    for _ in 0..3 {
+        state.update_at(key("pageup"), now);
+    }
+    let frame = |state: &State, at| items_of(&state.transcript_frame_at(80, 20, at).rows);
+    let before = frame(&state, now);
+    assert!(
+        before.is_superset(&BTreeSet::from([30, 31, 32])),
+        "{before:?}"
+    );
+
+    watch_built_items();
+    state.update_at(
+        Event::Wheel {
+            view: WheelView::Transcript,
+            up: true,
+        },
+        now,
+    );
+    let after = frame(&state, now);
+    let built: BTreeSet<usize> = take_built_items().into_iter().collect();
+    let new: BTreeSet<usize> = after.difference(&before).copied().collect();
+    assert!(!new.is_empty());
+    assert_eq!(built, new);
+
+    // The next step of the spinner changes the rows with a spinner only.
+    frame(&state, now + Duration::from_millis(100));
+    let built: BTreeSet<usize> = take_built_items().into_iter().collect();
+    let far = state.visible().unwrap().timeline.items().len() - 1;
+    assert!(built.is_superset(&BTreeSet::from([30, 31])), "{built:?}");
+    assert!(built.is_subset(&BTreeSet::from([30, 31, far])), "{built:?}");
+}
+
+#[test]
+fn a_viewer_scroll_and_a_frame_at_one_time_share_the_rows_of_a_running_item() {
+    let mut state = sized();
+    state.update(key("ctrl+o"));
+    state.update(running("s1"));
+    notes(&mut state, 1..=30);
+    state.update(update("s1", running_tool("near")));
+    notes(&mut state, 31..=40);
+    let now = Instant::now();
+    state.update_at(key("f3"), now);
+    assert!(viewer_texts(&state).iter().any(|row| row == "near"));
+
+    watch_built_items();
+    state.update_at(
+        Event::Wheel {
+            view: WheelView::Viewer,
+            up: true,
+        },
+        now,
+    );
+    assert!(viewer_texts(&state).iter().any(|row| row == "near"));
+
+    assert!(!take_built_items().contains(&30));
+}
+
+#[test]
+fn the_viewer_shows_each_step_of_the_spinner_of_a_running_tool_call() {
+    let mut state = sized();
+    state.update(key("ctrl+o"));
+    state.update(running("s1"));
+    let start = Instant::now();
+    state.update_at(update("s1", running_tool("slow")), start);
+    state.update_at(key("f3"), start);
+    let fact = |state: &State| {
+        let frame = state.viewer_frame(80, 20).expect("the viewer");
+        let row = frame.rows.into_iter().find(|row| !row.row.fact.is_empty());
+        let fact = row.expect("a tool row").row.fact;
+        fact.iter()
+            .map(|span| span.text.clone())
+            .collect::<String>()
+    };
+    let first = fact(&state);
+    assert_eq!(first, "⠋");
+
+    state.update_at(Event::Tick, start + Duration::from_millis(100));
+
+    assert_eq!(fact(&state), "⠙");
+}
+
+// A change of a terminal reaches each tool call that shows it.
+#[test]
+fn each_tool_call_that_shows_a_terminal_shows_its_exit_status() {
+    let mut state = sized();
+    state.update(key("ctrl+o"));
+    notes(&mut state, 1..=30);
+    for id in ["one", "two"] {
+        state.update(update(
+            "s1",
+            SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from(id),
+                title: Field::Value(id.into()),
+                status: Field::Value(ToolStatus::Completed),
+                content: Field::Value(vec![ToolContent::Terminal("term".into())]),
+                ..ToolCallUpdate::default()
+            })),
+        ));
+    }
+    notes(&mut state, 31..=40);
+    state.update(key("pageup"));
+    let rows = |state: &State| lines(state, 80, 20);
+    assert!(rows(&state).iter().any(|row| row == "one"));
+
+    state.update(update(
+        "s1",
+        SessionUpdate::Terminal(TerminalUpdate {
+            id: "term".into(),
+            command: Field::Keep,
+            cwd: Field::Keep,
+            size: Field::Keep,
+            output: Field::Keep,
+            exit: Field::Value(TerminalExit {
+                code: Some(3),
+                signal: None,
+            }),
+            can_cancel: Field::Keep,
+        }),
+    ));
+
+    let after = rows(&state);
+    for row in ["one · exit 3", "two · exit 3"] {
+        assert!(after.iter().any(|line| line == row), "{row}: {after:?}");
+    }
+}
+
+// Each kind of row that moves with the time stays fresh. A thought streams
+// only as the last item, so its view follows the end.
+#[test]
+fn a_frame_with_a_later_time_shows_the_later_time_of_each_kind_of_row() {
+    let think = SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+        id: ToolCallId::from("think"),
+        title: Field::Value("idea".into()),
+        kind: Field::Value(ToolKind::Think),
+        status: Field::Value(ToolStatus::InProgress),
+        ..ToolCallUpdate::default()
+    }));
+    for (kind, item, word) in [
+        ("thought", thought_chunk(Some("t"), "idea"), "Thinking"),
+        ("think call", think, "Thinking"),
+        ("subagent", working_child(), "Child"),
+        ("compaction", compacting(), "Compacting"),
+    ] {
+        let mut state = sized();
+        // Compact detail shows a `think` tool call as a thought.
+        state.update(key("ctrl+o"));
+        state.update(running("s1"));
+        notes(&mut state, 1..=30);
+        let start = Instant::now();
+        state.update_at(update("s1", item), start);
+        if kind != "thought" {
+            notes(&mut state, 31..=40);
+            state.update_at(key("pageup"), start);
+        }
+        let row = |after: Duration| {
+            let frame = state.transcript_frame_at(80, 20, start + after);
+            let row = frame
+                .rows
+                .into_iter()
+                .find(|row| row.plain_text().contains(word));
+            let row = row.unwrap_or_else(|| panic!("{kind}: no row"));
+            let fact: String = row.fact.iter().map(|span| span.text.as_str()).collect();
+            format!("{} {fact}", row.plain_text())
+        };
+        // A compaction shows no time: its spinner moves.
+        let later = if kind == "compaction" {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(3)
+        };
+        let first = row(Duration::ZERO);
+        assert_ne!(row(later), first, "{kind}");
+    }
+}
+
+#[test]
+fn a_frame_with_a_later_time_shows_the_later_elapsed_time_of_a_scrolled_view() {
+    let mut state = sized();
+    state.update(running("s1"));
+    notes(&mut state, 1..=30);
+    let start = Instant::now();
+    state.update_at(
+        update("s1", tool_call("t1", "slow", ToolStatus::InProgress)),
+        start,
+    );
+    notes(&mut state, 31..=40);
+    state.update_at(key("pageup"), start);
+    let fact = |after: u64| {
+        let frame = state.transcript_frame_at(80, 20, start + Duration::from_secs(after));
+        let row = frame.rows.into_iter().find(|row| row.explored);
+        let fact = row.expect("a run row").fact;
+        fact.iter()
+            .map(|span| span.text.clone())
+            .collect::<String>()
+    };
+
+    assert!(fact(2).ends_with("2s"), "{}", fact(2));
+    assert!(fact(7).ends_with("7s"), "{}", fact(7));
+}
+
+// A scroll and a frame use the same diff band. If a scroll counted the rows of
+// the diff that the band shows, the view would not move.
+#[test]
+fn a_page_up_moves_the_view_while_the_band_shows_a_long_diff() {
+    let mut state = sized();
+    // Compact detail shows the lines of a diff.
+    state.update(key("ctrl+o"));
+    state.update(running("s1"));
+    notes(&mut state, 1..=40);
+    let new_text = (1..=60).map(|n| format!("new {n}\n")).collect::<String>();
+    state.update(update(
+        "s1",
+        SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+            id: ToolCallId::from("t1"),
+            title: Field::Value("Edit a.rs".into()),
+            kind: Field::Value(ToolKind::Edit),
+            status: Field::Value(ToolStatus::Pending),
+            content: Field::Value(vec![ToolContent::Diff(Diff {
+                path: PathBuf::from("/work/a.rs"),
+                old_text: Some("old\n".into()),
+                new_text,
+            })]),
+            ..ToolCallUpdate::default()
+        })),
+    ));
+    state.update(update(
+        "s1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "req-1".into(),
+            kind: RequestKind::Permission {
+                details: None,
+                tool_call: Some("t1".into()),
+                options: Vec::new(),
+            },
+        }),
+    ));
+    assert!(state.band_diff_call().is_some());
+    let height = state.transcript_height();
+    let before = lines(&state, 80, height);
+
+    state.update(key("pageup"));
+
+    let step = usize::from(height / 2).max(1);
+    let after = lines(&state, 80, height);
+    assert_eq!(
+        after[step..],
+        before[..before.len() - step],
+        "height {height}"
+    );
+}
+
+#[test]
+fn a_scrolled_view_shows_a_later_message_of_an_idle_subagent() {
+    let mut state = sized();
+    // Full detail shows the last line of the newest message of the child.
+    state.update(key("ctrl+o"));
+    state.update(key("ctrl+o"));
+    notes(&mut state, 1..=30);
+    state.update(update(
+        "s1",
+        SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value("Child".into()),
+            state: Field::Value(ChildState {
+                state: ReportedState::Idle,
+                stop_reason: None,
+            }),
+            ..SubagentUpdate::default()
+        })),
+    ));
+    state.update(update("c1", agent_chunk(Some("m"), "first words")));
+    notes(&mut state, 31..=50);
+    state.update(key("pageup"));
+    state.update(key("pageup"));
+    let shows =
+        |state: &State, text: &str| lines(state, 80, 20).iter().any(|line| line.contains(text));
+    assert!(shows(&state, "first words"));
+
+    state.update(update("c1", agent_chunk(Some("m"), " and more")));
+
+    assert!(shows(&state, "first words and more"));
+}
+
+// The label of a session message names the other session. No item of the
+// timeline changes with its title.
+#[test]
+fn a_scrolled_view_shows_a_later_title_in_the_label_of_a_session_message() {
+    let mut state = sized();
+    notes(&mut state, 1..=30);
+    let child = |title: &str| {
+        SessionUpdate::Subagent(Box::new(SubagentUpdate {
+            session: "c1".into(),
+            title: Field::Value(title.into()),
+            ..SubagentUpdate::default()
+        }))
+    };
+    state.update(update("s1", child("First title")));
+    notes(&mut state, 31..=50);
+    state.update(update(
+        "s1",
+        SessionUpdate::SessionMessage(Box::new(SessionMessageUpdate {
+            id: "m".into(),
+            sender: Field::Value("c1".into()),
+            recipient: Field::Value("s1".into()),
+            ..SessionMessageUpdate::default()
+        })),
+    ));
+    notes(&mut state, 51..=70);
+    state.update(key("pageup"));
+    state.update(key("pageup"));
+    assert!(lines(&state, 80, 20).contains(&"From First title".to_owned()));
+
+    state.update(update("s1", child("Second title")));
+
+    let after = lines(&state, 80, 20);
+    assert!(after.contains(&"From Second title".to_owned()), "{after:?}");
+}
+
+#[test]
+fn a_scrolled_view_shows_the_time_at_a_later_offset_from_utc() {
+    let mut state = sized();
+    notes(&mut state, 1..=30);
+    typed(&mut state, "the prompt");
+    state.update(key("enter"));
+    notes(&mut state, 31..=50);
+    state.update(key("pageup"));
+    state.update(key("pageup"));
+    let time = |state: &State| {
+        let rows = state.transcript_frame(80, 20).rows;
+        let fact = rows.into_iter().find(|row| !row.fact.is_empty());
+        fact.map(|row| row.fact[0].text.clone())
+    };
+    let before = time(&state).expect("the time of the prompt");
+
+    state.set_utc_offset(3_600);
+
+    assert_ne!(time(&state), Some(before));
+}
+
+// A request with details does not change its tool call, so the row learns of
+// it from the request.
+#[test]
+fn a_scrolled_view_shows_when_a_request_with_details_waits_and_ends() {
+    let mut state = sized();
+    state.update(key("ctrl+o"));
+    notes(&mut state, 1..=30);
+    state.update(update("s1", tool_call("t1", "one", ToolStatus::Completed)));
+    notes(&mut state, 31..=40);
+    state.update(key("pageup"));
+    let waits = |state: &State| {
+        let rows = state.transcript_frame(80, 20).rows;
+        let row = rows.into_iter().find(|row| row.plain_text() == "one");
+        let fact = row.expect("the tool row").fact;
+        fact.iter().any(|span| span.text.contains("waits for you"))
+    };
+    assert!(!waits(&state));
+
+    state.update(update(
+        "s1",
+        SessionUpdate::RequestWaiting(PendingRequest {
+            id: "req-1".into(),
+            kind: RequestKind::Permission {
+                details: Some(Box::new(RequestDetails {
+                    title: "Run it".into(),
+                    description: None,
+                    command: None,
+                })),
+                tool_call: Some("t1".into()),
+                options: Vec::new(),
+            },
+        }),
+    ));
+    assert!(waits(&state));
+
+    state.update(update("s1", SessionUpdate::RequestEnded("req-1".into())));
+    assert!(!waits(&state));
+}
+
+// The row of a `think` tool call counts the wait for the user too.
+#[test]
+fn a_think_call_that_waited_for_the_user_shows_its_time_at_a_later_frame() {
+    let mut state = sized();
+    // Compact detail shows a `think` tool call as a thought.
+    state.update(key("ctrl+o"));
+    state.update(running("s1"));
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    state.update_at(
+        update(
+            "s1",
+            SessionUpdate::ToolCall(Box::new(ToolCallUpdate {
+                id: ToolCallId::from("think"),
+                title: Field::Value("idea".into()),
+                kind: Field::Value(ToolKind::Think),
+                status: Field::Value(ToolStatus::InProgress),
+                ..ToolCallUpdate::default()
+            })),
+        ),
+        start,
+    );
+    state.update_at(
+        update(
+            "s1",
+            SessionUpdate::RequestWaiting(PendingRequest {
+                id: "req-1".into(),
+                kind: RequestKind::Permission {
+                    details: None,
+                    tool_call: Some("think".into()),
+                    options: Vec::new(),
+                },
+            }),
+        ),
+        at(400),
+    );
+    state.update_at(
+        update("s1", SessionUpdate::RequestEnded("req-1".into())),
+        at(900),
+    );
+    let thought = |millis| {
+        let rows = state.transcript_frame_at(80, 20, at(millis)).rows;
+        let texts = rows.iter().map(TranscriptRow::plain_text);
+        texts
+            .filter(|text| text.contains("Thinking"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(thought(950), ["Thinking · idea"]);
+
+    assert_eq!(thought(1_100), ["Thinking 1s · idea"]);
 }
