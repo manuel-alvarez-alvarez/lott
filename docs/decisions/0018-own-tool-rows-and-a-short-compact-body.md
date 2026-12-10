@@ -1,6 +1,6 @@
 # 0018: Own tool rows and a short compact body
 
-- Status: accepted
+- Status: accepted. [0019](0019-diff-of-a-failed-edit-in-compact-detail.md) replaces the row `Diffs`.
 - Date: 2026-12-10
 - Replaces: the `Explored` row and the body of compact detail in the row `Detail` of [0014](0014-shape-of-the-tui-with-tool-rows.md), and the description of `compact` in the row `Detail` of [0017](0017-quiet-detail-with-run-rows.md)
 

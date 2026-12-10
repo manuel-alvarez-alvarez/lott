@@ -7,7 +7,7 @@ It is the owner page of the identity. The specs own each exact value, and this p
 
 `lott` shows a conversation on one calm column.
 The user selected this direction, Duet, in round four of the [UI identity research](research/ui-identity.md#selected-direction).
-Decision [0014](decisions/0014-shape-of-the-tui-with-tool-rows.md) records the shape, decisions [0017](decisions/0017-quiet-detail-with-run-rows.md) and [0018](decisions/0018-own-tool-rows-and-a-short-compact-body.md) record the detail levels, and decision [0013](decisions/0013-remove-the-duet-theme.md) records the themes.
+Decision [0014](decisions/0014-shape-of-the-tui-with-tool-rows.md) records the shape, decisions [0017](decisions/0017-quiet-detail-with-run-rows.md), [0018](decisions/0018-own-tool-rows-and-a-short-compact-body.md) and [0019](decisions/0019-diff-of-a-failed-edit-in-compact-detail.md) record the detail levels, and decision [0013](decisions/0013-remove-the-duet-theme.md) records the themes.
 
 ## What has the most weight
 
@@ -16,7 +16,7 @@ From the most weight to the least:
 1. A permission request and a question of the agent. Each one is a band in the role `attention`, in the flow of the conversation.
 2. The user message, on its own plane, and the agent message, with the agent icon in the role `avatar`.
 3. The thought, folded to one row such as `Thought 8s · Read the parser`. A shown thought is on a tinted card.
-4. The tool calls. In quiet detail, the default, tool calls that follow each other make one folded run row, such as `Edited 2 files, ran 3 commands, 1 failed`. Its running count and its failed count have a colour. In compact detail, each tool call has its own tool row. Only a running tool call shows its last output rows under it, and only a failed one its last error rows. An opened tool row shows its full body.
+4. The tool calls. In quiet detail, the default, tool calls that follow each other make one folded run row, such as `Edited 2 files, ran 3 commands, 1 failed`. Its running count and its failed count have a colour. In compact detail, each tool call has its own tool row. Only a running tool call shows its last output rows under it, and only a failed one its last error rows and its cut diff. An opened tool row shows its full body.
 5. The chrome: rules, hints and footer items, in dim text.
 
 ## Colour
