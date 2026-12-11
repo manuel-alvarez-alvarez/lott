@@ -671,6 +671,10 @@ Each row of the agent picker SHALL show the first readiness of the readiness tab
 - **WHEN** `amp-acp` is installed at `0.12.0` and the index names `0.13.0`
 - **THEN** its row shows `update 0.13.0`
 
+#### Scenario: Mark does not change the readiness
+- **WHEN** `amp-acp` is installed at `0.13.0` and the index names `0.13.0`
+- **THEN** its row shows `ready` and `installed 0.13.0`
+
 ### Requirement: Use of the agent picker
 Text that the user types SHALL filter the rows by name and by ID, without a difference of case.
 With no matching row, the picker SHALL show `No agent matches`.
@@ -841,3 +845,22 @@ Its arguments and its environment SHALL be the `args` and the `env` of the index
 #### Scenario: Command of a kept version
 - **WHEN** the index names `0.13.0` with the target `cmd` `./amp-acp` and the argument `--stdio`, and the user keeps `0.12.0`
 - **THEN** the program `agents/amp-acp/0.12.0/amp-acp` starts with the argument `--stdio`
+
+### Requirement: Mark of an installed agent
+A picker row of a `binary` registry agent with a version directory in `agents/<id>/` SHALL show the icon `Installed agent` before the name, in the accent colour, and the text `installed <version>`.
+No other row SHALL show them. In the screen reader mode the row SHALL show the text and no icon.
+
+#### Scenario: Installed binary row
+- **WHEN** `amp-acp` is a `binary` agent that is installed at `0.12.0`, and the index names `0.13.0`
+- **THEN** its row shows the icon `Installed agent` before `Amp` in the accent colour
+- **AND** its row shows `installed 0.12.0` and `update 0.13.0`
+
+#### Scenario: Rows with no mark
+- **WHEN** the picker shows a named agent, an `npx` agent and a `binary` agent with no version on disk, beside an installed `binary` agent
+- **THEN** the rows of the first three show no icon `Installed agent` and no text `installed`
+- **AND** the name of each of the four rows starts in the same column
+
+#### Scenario: Screen reader mode
+- **WHEN** the screen reader mode is on and `amp-acp` is installed at `0.12.0`
+- **THEN** the row of `amp-acp` shows no icon `Installed agent`
+- **AND** the row shows the text `installed 0.12.0`

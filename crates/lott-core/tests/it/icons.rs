@@ -6,7 +6,7 @@ use lott_core::icons::{Icon, IconEnvironment, IconForm, find_form};
 use lott_core::settings::{Icons, Settings};
 
 /// The icon table: the Nerd Font code point, the Unicode form and the ASCII form.
-const ICON_TABLE: [(Icon, char, &str, &str); 29] = [
+const ICON_TABLE: [(Icon, char, &str, &str); 30] = [
     (Icon::User, '\u{F0013}', "»", ">"),
     (Icon::Agent, '\u{F167A}', "◇", "~"),
     (Icon::Thought, '\u{F1345}', "∴", ":"),
@@ -36,6 +36,7 @@ const ICON_TABLE: [(Icon, char, &str, &str); 29] = [
     (Icon::Stopped, '\u{F0667}', "◌", "."),
     (Icon::Paused, '\u{F03E6}', "‖", "="),
     (Icon::Fork, '\u{F0617}', "⑂", "Y"),
+    (Icon::Installed, '\u{F05E0}', "●", "*"),
 ];
 
 fn environment(pairs: &[(&str, &str)]) -> IconEnvironment {

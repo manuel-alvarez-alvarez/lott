@@ -46,6 +46,7 @@ The code points are those of Nerd Fonts 3.5.1, Material Design icons (reason: th
 | Status `cancelled` | `nf-md-cancel` | U+F073A | `⊘` | `-` |
 | Status `stopped` | `nf-md-stop_circle_outline` | U+F0667 | `◌` | `.` |
 | Status `paused` | `nf-md-pause_circle_outline` | U+F03E6 | `‖` | `=` |
+| Installed agent | `nf-md-check_circle` | U+F05E0 | `●` | `*` |
 
 #### Scenario: Agent icon in each form
 - **WHEN** the agent sends the message `ok` and the icon form is `nerd`, then `unicode`, then `ascii`

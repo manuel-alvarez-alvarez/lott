@@ -263,6 +263,8 @@ pub enum AgentRowKind {
     Registry {
         version: String,
         description: Option<String>,
+        /// The version on disk of a `binary` agent, if any.
+        installed: Option<String>,
     },
 }
 
@@ -371,6 +373,12 @@ pub(crate) fn picker_rows(
                 kind: AgentRowKind::Registry {
                     version: safe_text(&entry.version),
                     description,
+                    installed: match &entry.availability {
+                        RegistryAvailability::Binary {
+                            installed_version: Some(installed),
+                        } => Some(safe_text(installed)),
+                        _ => None,
+                    },
                 },
             });
         }

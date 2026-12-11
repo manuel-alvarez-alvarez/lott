@@ -48,7 +48,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("sheets-palette", "Commands", palette),
         Scene::new("sheets-palette-filter", "ses", palette_filter),
         Scene::new("sheets-help", "Keys", help),
-        Scene::new("sheets-agent-picker", "Agents", agent_picker),
+        Scene::new("sheets-agent-picker", "installed 0.12.0", agent_picker),
         Scene::new(
             "sheets-agent-picker-loading",
             "Agents",
@@ -492,6 +492,16 @@ fn agent_picker(setup: &Setup) -> State {
             description: Some("ACP wrapper for Amp, the frontier coding agent".into()),
             availability: RegistryAvailability::Binary {
                 installed_version: None,
+            },
+            ..RegistryEntry::default()
+        },
+        RegistryEntry {
+            id: "installed".into(),
+            name: "Installed Agent".into(),
+            version: "0.13.0".into(),
+            description: Some("An agent with a download on disk".into()),
+            availability: RegistryAvailability::Binary {
+                installed_version: Some("0.12.0".into()),
             },
             ..RegistryEntry::default()
         },

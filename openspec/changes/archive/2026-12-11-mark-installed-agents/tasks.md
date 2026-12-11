@@ -1,0 +1,3 @@
+- [x] Add the icon `Installed agent`.
+- [x] Mark the picker rows and the screen reader choices.
+- [x] Show a marked row in the gallery scene.

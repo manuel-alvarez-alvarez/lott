@@ -81,6 +81,7 @@ icons! {
     Stopped => "\u{F0667}", "◌", ".";
     Paused => "\u{F03E6}", "‖", "=";
     Fork => "\u{F0617}", "⑂", "Y";
+    Installed => "\u{F05E0}", "●", "*";
 }
 
 impl Icon {

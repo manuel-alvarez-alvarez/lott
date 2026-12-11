@@ -203,7 +203,15 @@ impl State {
                 for row in &view.rows {
                     steps.push(choices.len());
                     let separator = super::separator(ascii);
-                    choices.push(format!("{}{separator}{}", row.name, row.readiness));
+                    let mut choice = format!("{}{separator}{}", row.name, row.readiness);
+                    if let crate::catalog::AgentRowKind::Registry {
+                        installed: Some(installed),
+                        ..
+                    } = &row.kind
+                    {
+                        choice.push_str(&format!("{separator}installed {installed}"));
+                    }
+                    choices.push(choice);
                 }
             }
             Overlay::SubagentList => {

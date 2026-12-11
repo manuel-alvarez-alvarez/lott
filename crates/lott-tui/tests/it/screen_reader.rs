@@ -1578,3 +1578,35 @@ fn an_image_and_a_resource_link_print_with_their_labels_in_the_reader() {
         "{lines:#?}"
     );
 }
+
+// Scenario: agent-catalog > Mark of an installed agent > Screen reader mode
+#[test]
+fn the_agent_menu_shows_the_installed_text_and_no_icon() {
+    let mut settings = settings();
+    settings.ui.icons = lott_core::settings::Icons::Nerd;
+    let mut state = State::new(settings, Vec::new());
+    state.open_agent_picker();
+    state.set_registry_entries(vec![lott_core::catalog::RegistryEntry {
+        id: "amp-acp".into(),
+        name: "Amp".into(),
+        version: "0.13.0".into(),
+        availability: lott_core::catalog::RegistryAvailability::Binary {
+            installed_version: Some("0.12.0".into()),
+        },
+        ..lott_core::catalog::RegistryEntry::default()
+    }]);
+
+    let menu = state.reader_menu().expect("the agent menu");
+
+    let choice = menu
+        .choices
+        .iter()
+        .find(|c| c.contains("Amp"))
+        .expect("row");
+    assert!(choice.contains("installed 0.12.0"), "{choice:?}");
+    assert!(choice.contains("update 0.13.0"), "{choice:?}");
+    assert!(
+        !choice.contains('\u{F05E0}') && !choice.contains('●'),
+        "{choice:?}"
+    );
+}

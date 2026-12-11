@@ -337,7 +337,7 @@ The group `sheets` SHALL show each overlay as a sheet, with the main states of i
 | `sheets-palette` | The command palette with its groups. | `Commands` |
 | `sheets-palette-filter` | The command palette with the filter `ses`. | `ses` |
 | `sheets-help` | The help with the keys of each group. | `Keys` |
-| `sheets-agent-picker` | The agent picker with a ready agent, an agent that needs an install and an agent that cannot run here. | `Agents` |
+| `sheets-agent-picker` | The agent picker with a ready agent, an installed agent with its mark and the text `installed 0.12.0`, an agent that needs an install and an agent that cannot run here. | `installed 0.12.0` |
 | `sheets-agent-picker-loading` | The agent picker during the registry index request. | `Agents` |
 | `sheets-config-list` | The config option list. | `Options` |
 | `sheets-value-picker` | The value picker of the model, with the thought level. | `Model` |

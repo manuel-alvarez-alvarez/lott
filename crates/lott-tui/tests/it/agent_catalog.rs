@@ -199,3 +199,112 @@ fn start_view_shows_failure_hint_for_missing_named_agent() {
         "{text}"
     );
 }
+
+fn marked_state() -> State {
+    marked_state_with(Settings::default())
+}
+
+fn marked_state_with(mut settings: Settings) -> State {
+    settings.agents.insert(
+        "fake".into(),
+        AgentSettings {
+            command: Some("fake-agent".into()),
+            ..AgentSettings::default()
+        },
+    );
+    let mut state = State::new(settings, Vec::new());
+    state.open_agent_picker();
+    let entry = |id: &str, name: &str, availability| RegistryEntry {
+        id: id.into(),
+        name: name.into(),
+        version: "0.13.0".into(),
+        availability,
+        ..RegistryEntry::default()
+    };
+    state.set_registry_entries(vec![
+        entry(
+            "amp-acp",
+            "Amp",
+            RegistryAvailability::Binary {
+                installed_version: Some("0.12.0".into()),
+            },
+        ),
+        entry("plain", "Plain Agent", RegistryAvailability::Package),
+        entry(
+            "fresh",
+            "Fresh",
+            RegistryAvailability::Binary {
+                installed_version: None,
+            },
+        ),
+    ]);
+    state
+}
+
+// Scenario: agent-catalog > Mark of an installed agent > Installed binary row
+// Scenario: agent-catalog > Readiness > Mark does not change the readiness
+#[test]
+fn installed_binary_row_shows_the_icon_the_text_and_the_readiness() {
+    let state = marked_state();
+    let text = screen(&state, 100, 12);
+    let row = text.lines().find(|l| l.contains("Amp")).expect("row");
+    assert!(row.contains("installed 0.12.0"), "{row}");
+    assert!(row.contains("update 0.13.0"), "{row}");
+    let icon = lott_core::icons::Icon::Installed.glyph(state.icon_form());
+    assert!(
+        row.find(icon).expect("icon") < row.find("Amp").unwrap(),
+        "{row}"
+    );
+}
+
+// Scenario: agent-catalog > Mark of an installed agent > Rows with no mark
+#[test]
+fn rows_with_no_mark_show_no_icon_and_keep_the_name_column() {
+    let state = marked_state();
+    let text = screen(&state, 100, 12);
+    let icon = lott_core::icons::Icon::Installed.glyph(state.icon_form());
+    let column = |name: &str| {
+        let row = text.lines().find(|l| l.contains(name)).expect(name);
+        (
+            row.to_owned(),
+            row[..row.find(name).unwrap()].chars().count(),
+        )
+    };
+    let (amp, amp_at) = column("Amp");
+    assert_eq!(amp.matches(icon).count(), 1);
+    for name in ["fake-agent", "Plain Agent", "Fresh"] {
+        let (row, at) = column(name);
+        assert!(
+            !row.contains(icon) && !row.contains("installed 0."),
+            "{row}"
+        );
+        if name != "fake-agent" {
+            assert_eq!(at, amp_at, "{row}");
+        }
+    }
+}
+
+// Scenario: agent-catalog > Mark of an installed agent > Installed binary row
+#[test]
+fn the_installed_icon_has_the_accent_colour() {
+    let mut settings = Settings::default();
+    settings.ui.colors = lott_core::settings::Colors::TrueColor;
+    let state = marked_state_with(settings);
+    let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+    terminal
+        .draw(|frame| lott_tui::view(&state, frame))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let icon = lott_core::icons::Icon::Installed.glyph(state.icon_form());
+    let cell = (0..12)
+        .flat_map(|y| (0..100).map(move |x| (x, y)))
+        .map(|(x, y)| &buffer[(x, y)])
+        .find(|cell| cell.symbol() == icon)
+        .expect("the installed icon");
+    let bar = (0..12)
+        .map(|y| &buffer[(0, y)])
+        .find(|cell| cell.symbol() == "▌")
+        .expect("the selection bar, which has the accent role");
+    assert_ne!(cell.fg, ratatui::style::Color::Reset);
+    assert_eq!(cell.fg, bar.fg);
+}

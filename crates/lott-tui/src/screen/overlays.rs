@@ -811,25 +811,57 @@ fn draw_agent_picker(
         } else {
             let mut parts: Vec<Vec<String>> = Vec::new();
             let mut tails: Vec<Vec<Span<'static>>> = Vec::new();
+            let mut marked: Vec<bool> = Vec::new();
+            let installed_column = picker.rows.iter().any(|row| {
+                matches!(
+                    row.kind,
+                    AgentRowKind::Registry {
+                        installed: Some(_),
+                        ..
+                    }
+                )
+            });
             for row in &picker.rows {
+                marked.push(matches!(
+                    row.kind,
+                    AgentRowKind::Registry {
+                        installed: Some(_),
+                        ..
+                    }
+                ));
                 match &row.kind {
                     AgentRowKind::Named { command } => {
-                        parts.push(vec![
+                        let mut cells = vec![
                             row.name.clone(),
                             command.to_string(),
                             row.readiness.to_string(),
-                        ]);
+                        ];
+                        if installed_column {
+                            cells.insert(2, String::new());
+                        }
+                        parts.push(cells);
                         tails.push(Vec::new());
                     }
                     AgentRowKind::Registry {
                         version,
                         description,
+                        installed,
                     } => {
-                        parts.push(vec![
+                        let mut cells = vec![
                             row.name.clone(),
                             version.to_string(),
                             row.readiness.to_string(),
-                        ]);
+                        ];
+                        if installed_column {
+                            cells.insert(
+                                2,
+                                installed
+                                    .as_ref()
+                                    .map(|v| format!("installed {v}"))
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        parts.push(cells);
                         let tail = description
                             .as_deref()
                             .filter(|description| !description.is_empty())
@@ -841,7 +873,16 @@ fn draw_agent_picker(
                     }
                 }
             }
-            let entries = column_entries_with_tail(state, &parts, tails, area.width);
+            let mut entries = column_entries_with_tail(state, &parts, tails, area.width);
+            let mark = Icon::Installed.glyph(state.icon_form());
+            for (entry, marked) in entries.iter_mut().zip(marked) {
+                if let Entry::Row(gutter) = entry
+                    && marked
+                    && !state.screen_reader()
+                {
+                    gutter.icon = Some(Span::styled(mark, pal.text(Role::Accent)));
+                }
+            }
             has_rows = draw_entries(state, entries, picker.selected, body, frame);
         }
     }
