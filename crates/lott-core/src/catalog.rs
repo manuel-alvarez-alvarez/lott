@@ -116,8 +116,12 @@ pub struct StartPlan {
     pub command: AgentCommand,
     /// The `package` of an `npx` or `uvx` distribution.
     pub package: Option<String>,
-    /// What to download and check. `Some` for `binary` only.
+    /// What to download and check. `Some` for `binary` only, and `None`
+    /// for a kept version.
     pub install: Option<InstallRequest>,
+    /// The command of the installed version, when it is older than the
+    /// version of the index. `Some` for `binary` only.
+    pub installed_command: Option<AgentCommand>,
 }
 
 /// What the host downloads and installs for a `binary` entry.
@@ -403,20 +407,25 @@ pub fn consent_lines(entry: &RegistryEntry, quarantine_available: bool) -> Optio
     for (key, value) in &plan.command.env {
         lines.push(format!("Environment: {key}={value}"));
     }
+    // A `binary` plan with nothing to install is a kept version.
+    let kept = plan.kind == Distribution::Binary && plan.install.is_none();
     match (&plan.install, &plan.package) {
         (Some(install), _) => lines.push(format!("Download: {}", install.archive)),
         (None, Some(package)) => lines.push(format!("Package: {package}")),
+        (None, None) if kept => lines.push("Download: none, installed".to_owned()),
         (None, None) => {}
     }
-    let checksum = plan.install.as_ref().is_some_and(|i| i.sha256.is_some());
-    lines.push(
-        if checksum {
-            "sha256: yes"
-        } else {
-            "no checksum"
-        }
-        .to_owned(),
-    );
+    if !kept {
+        let checksum = plan.install.as_ref().is_some_and(|i| i.sha256.is_some());
+        lines.push(
+            if checksum {
+                "sha256: yes"
+            } else {
+                "no checksum"
+            }
+            .to_owned(),
+        );
+    }
     lines.push(match &entry.license {
         Some(license) => format!("Licence: {license}"),
         None => "Licence: not given".to_owned(),

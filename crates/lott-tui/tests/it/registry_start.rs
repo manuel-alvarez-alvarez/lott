@@ -38,6 +38,7 @@ fn binary(archive: &str) -> RegistryEntry {
             installed_version: None,
         },
         plan: Some(StartPlan {
+            installed_command: None,
             kind: Distribution::Binary,
             command: AgentCommand {
                 program: "/cache/agents/amp-acp/0.13.0/amp-acp".into(),
@@ -66,6 +67,7 @@ fn package() -> RegistryEntry {
         version: "0.37.0".into(),
         license: Some("proprietary".into()),
         plan: Some(StartPlan {
+            installed_command: None,
             kind: Distribution::Npx,
             command: AgentCommand {
                 program: "npx".into(),
@@ -129,6 +131,36 @@ fn consent_dialog_shows_the_lines_and_the_hints() {
         assert!(text.contains(line), "missing {line:?}:\n{text}");
     }
     assert!(!text.contains("Enter: start"), "{text}");
+}
+
+// Scenario: agent-catalog > Content of the update choice dialog > Lines of the update choice dialog
+// Scenario: agent-catalog > Content of the update choice dialog > Hints of the update choice dialog
+#[test]
+fn update_choice_dialog_shows_the_versions_the_rows_and_the_hints() {
+    let mut entry = binary("https://example.com/a.tar.gz");
+    entry.availability = RegistryAvailability::Binary {
+        installed_version: Some("0.12.0".into()),
+    };
+    if let Some(plan) = &mut entry.plan {
+        plan.installed_command = Some(AgentCommand {
+            program: "/cache/agents/amp-acp/0.12.0/amp-acp".into(),
+            ..plan.command.clone()
+        });
+    }
+    let (state, _) = named(entry);
+    let text = screen(&state, 80, 24);
+    for line in [
+        "Update available",
+        "Amp has a new version.",
+        "Installed: 0.12.0",
+        "Index: 0.13.0",
+        "Update to 0.13.0",
+        "Keep 0.12.0",
+        "Enter choose  Up Down select  Esc back",
+    ] {
+        assert!(text.contains(line), "missing {line:?}:\n{text}");
+    }
+    assert!(!text.contains("Start Amp?"), "{text}");
 }
 
 // Scenario: agent-catalog > Content of the consent dialog > Long address on a narrow screen

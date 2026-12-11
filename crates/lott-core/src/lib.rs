@@ -91,6 +91,7 @@ pub use session_list::{SessionListRow, SessionListView, SessionScope};
 pub use session_ops::{EARLIER_HIDDEN, LOST_PLACEHOLDER, StartSession};
 pub use settings::{Note, NoteLevel, Settings};
 use shell::{Dialog, FOOTER_MESSAGE_TIME, Focus, Overlay, SECOND_CTRL_C, Views};
+pub use start::UpdateChoice;
 pub use status::{HEADINGS as STATUS_HEADINGS, HandshakeInfo, StatusContext};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -2727,7 +2728,7 @@ impl State {
                             ));
                         } else {
                             let entry = entry.clone();
-                            self.begin_consent(entry, start::Origin::Picker, self.clock());
+                            self.begin_start(entry, start::Origin::Picker, self.clock());
                         }
                     }
                 }
@@ -2973,6 +2974,18 @@ impl State {
                 self.close_child_view();
             }
             "app.interrupt" => self.interrupt(),
+            "confirm.yes" if self.focus() == Focus::Dialog(Dialog::UpdateChoice) => {
+                self.update_choice_yes(now);
+            }
+            "list.up" if self.focus() == Focus::Dialog(Dialog::UpdateChoice) => {
+                self.select_update_choice(false);
+            }
+            "list.down" if self.focus() == Focus::Dialog(Dialog::UpdateChoice) => {
+                self.select_update_choice(true);
+            }
+            "confirm.no" if self.focus() == Focus::Dialog(Dialog::UpdateChoice) => {
+                self.update_choice_no();
+            }
             "confirm.yes" if self.focus() == Focus::Dialog(Dialog::Consent) => {
                 self.consent_yes(now);
             }

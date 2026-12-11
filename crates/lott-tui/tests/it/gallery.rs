@@ -68,7 +68,7 @@ const SHEETS_IDS: [&str; 31] = [
 ];
 
 /// The ids and the text in the frame of the table of the group `dialogs`, as the spec writes them.
-const DIALOGS: [(&str, &str); 19] = [
+const DIALOGS: [(&str, &str); 20] = [
     ("dialogs-permission-edit", "Permission · Edit src/parser.rs"),
     ("dialogs-permission-execute", "cargo test"),
     ("dialogs-permission-queue", "1 of 2"),
@@ -82,6 +82,7 @@ const DIALOGS: [(&str, &str); 19] = [
     ("dialogs-quit", "Quit"),
     ("dialogs-restart", "Restart"),
     ("dialogs-consent", "Fake Agent"),
+    ("dialogs-update-choice", "Update available"),
     ("dialogs-login-command", "login"),
     ("dialogs-logout", "Log out"),
     (

@@ -236,7 +236,8 @@ impl State {
     }
 
     /// The text lines and the answers of a dialog. The first answer is
-    /// `confirm.yes` and the second is `confirm.no`.
+    /// `confirm.yes` and the second is `confirm.no`, but for the update choice,
+    /// whose answers are its rows.
     fn dialog_choices(&self, dialog: Dialog) -> Option<(Vec<String>, Vec<String>)> {
         let yes_no = || vec!["Yes".to_owned(), "No".to_owned()];
         Some(match dialog {
@@ -255,6 +256,10 @@ impl State {
                 vec![self.confirmation_text().unwrap_or_default().to_owned()],
                 yes_no(),
             ),
+            Dialog::UpdateChoice => {
+                let choice = self.update_choice()?;
+                (choice.lines(), choice.rows().to_vec())
+            }
             Dialog::Consent => (self.consent_lines().unwrap_or_default(), yes_no()),
             Dialog::LoginCommand => (
                 self.login_confirm()
@@ -362,6 +367,14 @@ impl State {
                 } else {
                     self.run_id("list.accept", now);
                 }
+            }
+            MenuKind::Dialog(Dialog::UpdateChoice) => {
+                // The choices are the rows of the dialog.
+                self.run_id("list.up", now);
+                for _ in 0..index {
+                    self.run_id("list.down", now);
+                }
+                self.run_id("confirm.yes", now);
             }
             MenuKind::Dialog(_) => {
                 self.run_id(

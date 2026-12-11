@@ -694,6 +694,7 @@ fn binary_entry() -> RegistryEntry {
             installed_version: None,
         },
         plan: Some(StartPlan {
+            installed_command: None,
             kind: Distribution::Binary,
             command: AgentCommand {
                 program: "/cache/agents/amp-acp/0.13.0/amp-acp".into(),

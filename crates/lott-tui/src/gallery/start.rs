@@ -73,6 +73,7 @@ fn registry_entry() -> RegistryEntry {
                 sha256: None,
                 cmd: "./fake-agent".into(),
             }),
+            installed_command: None,
         }),
         ..RegistryEntry::default()
     }

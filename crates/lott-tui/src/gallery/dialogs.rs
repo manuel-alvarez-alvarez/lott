@@ -62,6 +62,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("dialogs-quit", "Quit", quit),
         Scene::new("dialogs-restart", "Restart", restart),
         Scene::new("dialogs-consent", "Fake Agent", consent),
+        Scene::new("dialogs-update-choice", "Update available", update_choice),
         Scene::new("dialogs-login-command", "login", login_command),
         Scene::new("dialogs-logout", "Log out", logout),
         Scene::new(
@@ -435,8 +436,9 @@ fn restart(setup: &Setup) -> State {
     state
 }
 
-fn consent(setup: &Setup) -> State {
-    let entry = RegistryEntry {
+/// The registry entry of the agent of the scenes, which needs a download.
+fn registry_entry() -> RegistryEntry {
+    RegistryEntry {
         id: AGENT.into(),
         name: AGENT.into(),
         version: "0.13.0".into(),
@@ -461,9 +463,32 @@ fn consent(setup: &Setup) -> State {
                 sha256: Some("9f2c".repeat(16)),
                 cmd: "./fake-agent".into(),
             }),
+            installed_command: None,
         }),
         ..RegistryEntry::default()
+    }
+}
+
+fn consent(setup: &Setup) -> State {
+    start_registry_agent(setup, registry_entry())
+}
+
+fn update_choice(setup: &Setup) -> State {
+    let mut entry = registry_entry();
+    entry.availability = RegistryAvailability::Binary {
+        installed_version: Some("0.12.0".into()),
     };
+    if let Some(plan) = &mut entry.plan {
+        plan.installed_command = Some(AgentCommand {
+            program: "/cache/agents/fake-agent/0.12.0/fake-agent".into(),
+            ..plan.command.clone()
+        });
+    }
+    start_registry_agent(setup, entry)
+}
+
+/// A state that starts `entry` as `lott <id>` does.
+fn start_registry_agent(setup: &Setup, entry: RegistryEntry) -> State {
     let mut state = setup.state();
     setup.send(
         &mut state,

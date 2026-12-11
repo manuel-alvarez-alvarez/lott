@@ -251,7 +251,12 @@ pub fn parse_entries(
         };
         let present: Vec<Distribution> = prefer.iter().copied().filter(|k| have(*k)).collect();
         if let Some(kind) = present.iter().copied().find(|k| runnable(*k)) {
-            let (command, package, install) = match kind {
+            // An unsafe `cmd` never starts, also in an installed version: the
+            // install then fails with `unsafe cmd`.
+            let installed = target
+                .filter(|t| kind == Distribution::Binary && normalize_cmd(&t.cmd).is_some())
+                .and_then(|_| installed_version(dirs, id, version));
+            let (command, package, install, installed_command) = match kind {
                 Distribution::Npx | Distribution::Uvx => {
                     let (runner, package) = if kind == Distribution::Npx {
                         (&["npx", "--yes"][..], npx.as_ref())
@@ -272,22 +277,31 @@ pub fn parse_entries(
                         },
                         Some(package.package.clone()),
                         None,
+                        None,
                     )
                 }
                 Distribution::Binary => {
                     let target = target.expect("the target exists");
-                    let version_dir = agent_dir(dirs, id).join(version);
-                    let program = match normalize_cmd(&target.cmd) {
-                        Some(path) => version_dir.join(path).into_os_string(),
-                        None => OsString::from(&target.cmd),
-                    };
-                    (
+                    // The command of `version`. An older version runs the
+                    // target of the index too, as the index names no other.
+                    let command_of = |version: &str| {
+                        let version_dir = agent_dir(dirs, id).join(version);
+                        let program = match normalize_cmd(&target.cmd) {
+                            Some(path) => version_dir.join(path).into_os_string(),
+                            None => OsString::from(&target.cmd),
+                        };
                         AgentCommand {
                             program,
                             args: target.args.iter().map(OsString::from).collect(),
                             env: target.env.clone(),
                             ..AgentCommand::default()
-                        },
+                        }
+                    };
+                    let older = installed
+                        .as_deref()
+                        .filter(|installed| parse_version(installed) < parse_version(version));
+                    (
+                        command_of(version),
                         None,
                         Some(InstallRequest {
                             id: id.to_owned(),
@@ -297,16 +311,13 @@ pub fn parse_entries(
                             sha256: target.sha256.clone(),
                             cmd: target.cmd.clone(),
                         }),
+                        older.map(command_of),
                     )
                 }
             };
             entry.availability = match kind {
                 Distribution::Binary => RegistryAvailability::Binary {
-                    // An unsafe `cmd` never starts, also in an installed
-                    // version: the install then fails with `unsafe cmd`.
-                    installed_version: target
-                        .filter(|t| normalize_cmd(&t.cmd).is_some())
-                        .and_then(|_| installed_version(dirs, id, version)),
+                    installed_version: installed,
                 },
                 _ => RegistryAvailability::Package,
             };
@@ -315,6 +326,7 @@ pub fn parse_entries(
                 command,
                 package,
                 install,
+                installed_command,
             });
         } else {
             entry.availability = RegistryAvailability::Unavailable(if present.is_empty() {

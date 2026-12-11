@@ -82,6 +82,7 @@ pub(super) fn build_dialog(state: &State, regions: Regions) -> Option<DialogDraw
     match dialog {
         Dialog::Permission | Dialog::Question => None,
         Dialog::LoginCommand => login_band(state, regions),
+        Dialog::UpdateChoice => update_band(state, regions),
         _ => Some(plain_band(state, dialog, regions)),
     }
 }
@@ -281,10 +282,59 @@ fn dialog_content(state: &State, dialog: Dialog) -> (&'static str, Vec<String>, 
             vec![format!("Log out of {}?", state.agent_name())],
             confirm("yes", "no"),
         ),
+        Dialog::UpdateChoice => ("Update available", Vec::new(), Vec::new()),
         Dialog::Permission => ("Permission", Vec::new(), Vec::new()),
         Dialog::Question => ("Question", Vec::new(), Vec::new()),
         Dialog::LoginCommand => ("Run this command to log in?", Vec::new(), Vec::new()),
     }
+}
+
+/// The band of the update choice: its lines, then the rows `Update` and
+/// `Keep`, with the selected row marked.
+fn update_band(state: &State, regions: Regions) -> Option<DialogDraw> {
+    let pal = Palette::of(state);
+    let choice = state.update_choice()?;
+    let width = regions.screen.width;
+    let text_width = usize::from(width.saturating_sub(5)).max(1);
+    let mut rows: Vec<Line<'static>> = choice
+        .lines()
+        .iter()
+        .flat_map(|text| wrap_words(text, text_width))
+        .map(Line::from)
+        .collect();
+    let first_row = rows.len();
+    for (index, text) in choice.rows().into_iter().enumerate() {
+        let selected = (index == 1) == choice.keep_selected;
+        let line = if selected {
+            Line::from(Span::styled(text, pal.selected()))
+        } else {
+            Line::from(text)
+        };
+        rows.push(mark_row(&pal, line, selected));
+    }
+    let selected_at = first_row + usize::from(choice.keep_selected);
+    let band = Band {
+        kind: BandKind::Other,
+        title: "Update available".to_owned(),
+        fact: None,
+        rows,
+    };
+    let mut hints = hints_of(state, Context::Confirm, &[("confirm.yes", "choose")]);
+    hints.extend(state.keymap().pair_hint(
+        Context::Confirm,
+        ("list.up", "list.down"),
+        "select",
+        |_| false,
+    ));
+    hints.extend(hints_of(state, Context::Confirm, &[("confirm.no", "back")]));
+    Some(DialogDraw {
+        lines: band_lines(state, &band, width),
+        hints,
+        cursor: Some((selected_at + 1, TEXT_COLUMN)),
+        options: Vec::new(),
+        covers: false,
+        composer_note: NOTE_OTHER,
+    })
 }
 
 /// The band of the terminal login command confirmation. It scrolls, so that

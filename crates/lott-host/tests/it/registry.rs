@@ -755,6 +755,52 @@ fn older_installed_version_is_reported_as_installed() {
     );
 }
 
+/// The plan of `amp-acp` when the index names `0.13.0` with the argument
+/// `--stdio`, and each of `installed` is on disk.
+fn plan_with_installed(setup: &Setup, installed: &[&str]) -> lott_core::catalog::StartPlan {
+    for version in installed {
+        fs::create_dir_all(setup.install_dir("amp-acp", version)).unwrap();
+    }
+    plan_of(
+        setup,
+        json!({"id": "amp-acp", "name": "Amp", "version": "0.13.0",
+            "distribution": {"binary": {"linux-x86_64": {
+                "archive": "https://a.example/amp.tar.gz", "cmd": "./amp-acp", "args": ["--stdio"]}}}}),
+    )
+}
+
+// Scenario: agent-catalog > Program of a kept version > Command of a kept version
+#[test]
+fn an_older_installed_version_has_the_command_of_the_index_target_in_its_directory() {
+    let setup = Setup::new();
+    let plan = plan_with_installed(&setup, &["0.11.0", "0.12.0"]);
+    let kept = plan
+        .installed_command
+        .expect("a command of the kept version");
+    assert_eq!(
+        kept.program,
+        setup
+            .cache()
+            .join("agents/amp-acp/0.12.0/amp-acp")
+            .into_os_string()
+    );
+    assert_eq!(kept.args, os(&["--stdio"]));
+}
+
+// Scenario: agent-catalog > Update choice dialog > Index version on disk
+#[test]
+fn the_index_version_on_disk_has_no_command_of_a_kept_version() {
+    let plan = plan_with_installed(&Setup::new(), &["0.12.0", "0.13.0"]);
+    assert_eq!(plan.installed_command, None);
+}
+
+// Scenario: agent-catalog > Update choice dialog > Newer version on disk
+#[test]
+fn a_newer_version_on_disk_has_no_command_of_a_kept_version() {
+    let plan = plan_with_installed(&Setup::new(), &["0.14.0"]);
+    assert_eq!(plan.installed_command, None);
+}
+
 // Scenario: agent-catalog > New version of an installed agent > Old version goes after the handshake
 #[test]
 fn prune_removes_each_other_version_and_keeps_the_new_one() {

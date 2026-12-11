@@ -107,6 +107,10 @@ pub fn trials() -> Vec<Trial> {
             "installed_agent_starts_without_the_network",
             installed_agent_starts_without_the_network,
         ),
+        (
+            "kept_version_starts_without_the_network_and_the_choice_shows_again",
+            kept_version_starts_without_the_network_and_the_choice_shows_again,
+        ),
     ];
     tests
         .iter()
@@ -706,6 +710,68 @@ fn named_agent_with_a_quarantined_name_starts(version: Version) {
     let mut terminal = fixture.lott(&["amp-acp"]);
     fixture.wait_for_lines("start.jsonl", 1);
     quit(&mut terminal);
+}
+
+/// The index entry of `amp-acp` at `version`, with a `binary` target for each
+/// platform key.
+fn binary_amp(version: &str) -> String {
+    let target = r#"{"archive":"https://example.com/amp.tar.gz","cmd":"./amp-acp"}"#;
+    let targets: Vec<String> = [
+        "darwin-aarch64",
+        "darwin-x86_64",
+        "linux-aarch64",
+        "linux-x86_64",
+        "linux-aarch64-musl",
+        "linux-x86_64-musl",
+    ]
+    .iter()
+    .map(|key| format!(r#""{key}":{target}"#))
+    .collect();
+    format!(
+        r#"{{"id":"amp-acp","name":"Amp","version":"{version}","distribution":{{"binary":{{{}}}}}}}"#,
+        targets.join(",")
+    )
+}
+
+// Scenario: agent-catalog > Update choice dialog > Older version on disk
+// Scenario: agent-catalog > Update choice dialog > Dialog shows at each start
+// Scenario: agent-catalog > Keep the installed version > Keep with an approval
+// Scenario: agent-catalog > Keep the installed version > Kept version stays after the handshake
+fn kept_version_starts_without_the_network_and_the_choice_shows_again(version: Version) {
+    let fixture = Fixture::in_version(
+        version,
+        Script::new()
+            .then(record("start.jsonl"))
+            .handshake(initialize_result(Some("fake"), Some("Fake Agent"))),
+    );
+    let trap = Trap::new();
+    fixture.write_config(&trap.config());
+    fixture.write_registry_cache(&binary_amp("0.13.0"), "{}");
+    fixture.write_consent("amp-acp", "0.12.0", "binary");
+    let dir = fixture.path(".cache/lott/agents/amp-acp/0.12.0");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(fixture.path("bin/fake-agent"), dir.join("amp-acp")).unwrap();
+
+    let mut terminal = fixture.lott_raw(&["amp-acp"]);
+    wait_for_text(&terminal, "Keep 0.12.0");
+    assert!(!terminal.screen().contents().contains("Start Amp?"));
+    // The dialog drops `Enter` during its key guard of 400 ms.
+    thread::sleep(Duration::from_millis(500));
+    terminal.press(b"\x1b[B");
+    terminal.press(b"\r");
+    fixture.wait_for_lines("start.jsonl", 1);
+    wait_for_text(&terminal, "Fake Agent");
+    assert_eq!(trap.requests(), 0);
+    quit(&mut terminal);
+    assert!(dir.exists());
+
+    // No choice is stored: the next start asks again.
+    let mut terminal = fixture.lott_raw(&["amp-acp"]);
+    wait_for_text(&terminal, "Update to 0.13.0");
+    terminal.press(b"\x1b");
+    assert_eq!(terminal.wait_for_exit().exit_code(), 0);
+    assert_eq!(fixture.records("start.jsonl").len(), 1);
+    assert!(dir.exists());
 }
 
 // Scenario: agent-catalog > Installed version > Start without the network

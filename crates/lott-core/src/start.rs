@@ -1,17 +1,17 @@
-//! The start of a registry agent: the index request, the consent, the
-//! install, and the text of the start view.
+//! The start of a registry agent: the index request, the update choice, the
+//! consent, the install, and the text of the start view.
 
 use std::time::{Duration, Instant};
 
 use crate::agent::{AgentFailure, FailureKind};
 use crate::catalog::{
-    self, Approval, IndexLoad, InstallEvent, InstallRequest, RegistryAvailability, RegistryEntry,
-    RegistryStatus, SelectedAgent,
+    self, Approval, Distribution, IndexLoad, InstallEvent, InstallRequest, RegistryAvailability,
+    RegistryEntry, RegistryStatus, SelectedAgent,
 };
 use crate::shell::{Dialog, Overlay};
 use crate::{Connection, Exit, State, safe_text};
 
-/// The key guard of the consent dialog.
+/// The key guard of the update choice dialog and the consent dialog.
 const KEY_GUARD: Duration = Duration::from_millis(400);
 
 /// How the run began: with the agent picker or with a name.
@@ -23,6 +23,12 @@ pub enum Origin {
 
 #[derive(Debug)]
 enum Phase {
+    /// The update choice dialog shows. `keep` is whether the row `Keep` is
+    /// selected.
+    Choice {
+        since: Instant,
+        keep: bool,
+    },
     Consent {
         since: Instant,
     },
@@ -109,6 +115,20 @@ impl State {
             .find(|e| e.id == id)
     }
 
+    /// The update choice dialog, while it shows.
+    pub fn update_choice(&self) -> Option<UpdateChoice> {
+        let active = self.registry_flow.active.as_ref()?;
+        let Phase::Choice { keep, .. } = active.phase else {
+            return None;
+        };
+        Some(UpdateChoice {
+            name: safe_text(&active.entry.name),
+            installed: safe_text(installed_version(&active.entry)?),
+            index: safe_text(&active.entry.version),
+            keep_selected: keep,
+        })
+    }
+
     /// Start the registry entry that the user named on the command line.
     /// The entry must exist and must not be quarantined.
     pub fn start_named_registry_agent(&mut self, id: &str, now: Instant) {
@@ -131,19 +151,16 @@ impl State {
             });
             return;
         }
-        self.begin_consent(entry, Origin::Named, now);
+        self.begin_start(entry, Origin::Named, now);
     }
 
-    pub(crate) fn begin_consent(&mut self, entry: RegistryEntry, origin: Origin, now: Instant) {
+    /// Start `entry`: with the update choice when an older version is on
+    /// disk, else with the consent.
+    pub(crate) fn begin_start(&mut self, entry: RegistryEntry, origin: Origin, now: Instant) {
         let Some(plan) = &entry.plan else {
             return;
         };
-        let approved = self
-            .registry_flow
-            .consents
-            .iter()
-            .any(|a| a.id == entry.id && a.version == entry.version && a.kind == plan.kind);
-        self.registry_flow.consent_scroll = 0;
+        let update = plan.installed_command.is_some() && installed_version(&entry).is_some();
         self.views.close_overlay();
         self.picker_active = false;
         self.selected_agent = Some(SelectedAgent::Registry {
@@ -152,13 +169,86 @@ impl State {
         self.registry_flow.active = Some(Active {
             entry,
             origin,
-            phase: Phase::Consent { since: now },
+            phase: Phase::Choice {
+                since: now,
+                keep: false,
+            },
         });
+        if update {
+            self.views.open_dialog(Dialog::UpdateChoice);
+        } else {
+            self.begin_consent(now);
+        }
+    }
+
+    /// Show the consent dialog of the active entry, or proceed when
+    /// `consent.json` approves it.
+    fn begin_consent(&mut self, now: Instant) {
+        let Some(active) = &mut self.registry_flow.active else {
+            return;
+        };
+        let Some(plan) = &active.entry.plan else {
+            return;
+        };
+        let entry = &active.entry;
+        let approved = self
+            .registry_flow
+            .consents
+            .iter()
+            .any(|a| a.id == entry.id && a.version == entry.version && a.kind == plan.kind);
+        self.registry_flow.consent_scroll = 0;
+        active.phase = Phase::Consent { since: now };
         if approved {
             self.proceed();
         } else {
             self.views.open_dialog(Dialog::Consent);
         }
+    }
+
+    /// `list.up` and `list.down` in the update choice dialog.
+    pub(crate) fn select_update_choice(&mut self, keep: bool) {
+        if let Some(Active {
+            phase: Phase::Choice { keep: selected, .. },
+            ..
+        }) = &mut self.registry_flow.active
+        {
+            *selected = keep;
+        }
+    }
+
+    /// `confirm.yes` in the update choice dialog: run the selected row.
+    pub(crate) fn update_choice_yes(&mut self, now: Instant) {
+        let Some(Active {
+            phase: Phase::Choice { since, keep },
+            entry,
+            ..
+        }) = &mut self.registry_flow.active
+        else {
+            return;
+        };
+        // A key that the user typed for the composer must not choose.
+        if now < *since + KEY_GUARD {
+            return;
+        }
+        if *keep {
+            // The entry becomes the kept version, with nothing to install.
+            let installed = installed_version(entry).map(str::to_owned);
+            if let (Some(installed), Some(plan)) = (installed, &mut entry.plan) {
+                if let Some(command) = plan.installed_command.take() {
+                    plan.command = command;
+                }
+                plan.install = None;
+                entry.version = installed;
+            }
+        }
+        self.views.close_focus();
+        self.begin_consent(now);
+    }
+
+    /// `confirm.no` in the update choice dialog.
+    pub(crate) fn update_choice_no(&mut self) {
+        self.views.close_focus();
+        self.go_back();
     }
 
     /// The lines of the consent dialog, while it shows.
@@ -261,9 +351,12 @@ impl State {
             self.connection = Connection::Unselected;
             return;
         }
-        let is_binary = plan.install.is_some();
+        let is_binary = plan.kind == Distribution::Binary;
         let protocol = self.settings.agent_protocol(&entry.id);
-        self.registry_flow.started = Some((entry.id.clone(), entry.version.clone(), is_binary));
+        // A kept version has nothing to install, and its start removes no
+        // other version.
+        let prune = plan.install.is_some();
+        self.registry_flow.started = Some((entry.id.clone(), entry.version.clone(), prune));
         self.registry_flow.package_start = (!is_binary).then(|| safe_text(&entry.name));
         self.registry_flow.active = None;
         self.agent_started = true;
@@ -323,7 +416,10 @@ impl State {
         let Some(active) = &mut self.registry_flow.active else {
             return;
         };
-        if matches!(active.phase, Phase::Consent { .. } | Phase::Saving) {
+        if matches!(
+            active.phase,
+            Phase::Choice { .. } | Phase::Consent { .. } | Phase::Saving
+        ) {
             return;
         }
         match event {
@@ -390,7 +486,7 @@ impl State {
         let name = safe_text(&active.entry.name);
         let version = safe_text(&active.entry.version);
         match &active.phase {
-            Phase::Consent { .. } | Phase::Saving => Vec::new(),
+            Phase::Choice { .. } | Phase::Consent { .. } | Phase::Saving => Vec::new(),
             Phase::Downloading { received, total } => {
                 let mut size = catalog::mebibytes(*received);
                 if let Some(total) = total {
@@ -410,6 +506,48 @@ impl State {
             .as_ref()
             .filter(|_| matches!(self.connection, Connection::Connecting))
             .map(|name| format!("Starting {name} (first run downloads the package)"))
+    }
+}
+
+/// The content of the update choice dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateChoice {
+    pub name: String,
+    /// The installed version, which `Keep` starts.
+    pub installed: String,
+    /// The version of the index, which `Update` installs.
+    pub index: String,
+    /// Whether the row `Keep` is selected. Else the row `Update` is.
+    pub keep_selected: bool,
+}
+
+impl UpdateChoice {
+    /// The lines of the dialog before its rows.
+    pub fn lines(&self) -> Vec<String> {
+        vec![
+            format!("{} has a new version.", self.name),
+            format!("Installed: {}", self.installed),
+            format!("Index: {}", self.index),
+        ]
+    }
+
+    /// The rows of the dialog: `Update` first, then `Keep`.
+    pub fn rows(&self) -> [String; 2] {
+        [
+            format!("Update to {}", self.index),
+            format!("Keep {}", self.installed),
+        ]
+    }
+}
+
+/// The version on disk of a `binary` entry, when it is not the version of
+/// the index.
+fn installed_version(entry: &RegistryEntry) -> Option<&str> {
+    match &entry.availability {
+        RegistryAvailability::Binary {
+            installed_version: Some(installed),
+        } if *installed != entry.version => Some(installed),
+        _ => None,
     }
 }
 

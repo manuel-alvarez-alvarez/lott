@@ -27,6 +27,7 @@ fn binary_entry(installed: Option<&str>) -> RegistryEntry {
             installed_version: installed.map(str::to_owned),
         },
         plan: Some(StartPlan {
+            installed_command: None,
             kind: Distribution::Binary,
             command: AgentCommand {
                 program: "/cache/agents/amp-acp/0.13.0/amp-acp".into(),
@@ -48,6 +49,20 @@ fn binary_entry(installed: Option<&str>) -> RegistryEntry {
     }
 }
 
+/// `amp-acp` with `0.12.0` on disk, while the index names `0.13.0`.
+fn update_entry() -> RegistryEntry {
+    let mut entry = binary_entry(Some("0.12.0"));
+    if let Some(plan) = &mut entry.plan {
+        plan.installed_command = Some(AgentCommand {
+            program: "/cache/agents/amp-acp/0.12.0/amp-acp".into(),
+            args: vec![OsString::from("--stdio")],
+            env: BTreeMap::new(),
+            protocol: Default::default(),
+        });
+    }
+    entry
+}
+
 fn package_entry() -> RegistryEntry {
     RegistryEntry {
         id: "auggie".into(),
@@ -56,6 +71,7 @@ fn package_entry() -> RegistryEntry {
         license: Some("proprietary".into()),
         availability: RegistryAvailability::Package,
         plan: Some(StartPlan {
+            installed_command: None,
             kind: Distribution::Npx,
             command: AgentCommand {
                 program: "npx".into(),
@@ -116,6 +132,26 @@ fn approve(state: &mut State, t0: Instant) -> Option<Vec<Approval>> {
         state.consent_saved(true);
     }
     written
+}
+
+fn choice_showing(state: &State) -> bool {
+    state.focus() == Focus::Dialog(Dialog::UpdateChoice)
+}
+
+/// A state of `lott amp-acp` with the update choice dialog, at `t0`.
+fn named_update(consents: Vec<Approval>) -> (State, Instant) {
+    let mut state = State::new(Settings::default(), Vec::new());
+    state.load_consents(consents);
+    state.update(load(vec![update_entry()], true));
+    let t0 = Instant::now();
+    state.start_named_registry_agent("amp-acp", t0);
+    (state, t0)
+}
+
+/// Select `Keep` and press `Enter` after the key guard.
+fn keep(state: &mut State, t0: Instant) {
+    state.update_at(key("down"), t0 + Duration::from_millis(500));
+    state.update_at(key("enter"), t0 + Duration::from_millis(500));
 }
 
 fn install_event(event: InstallEvent) -> Event {
@@ -233,11 +269,13 @@ fn an_approval_of_the_same_id_version_and_kind_shows_no_consent() {
 }
 
 // Scenario: agent-catalog > Consent record > New version asks again
+// Scenario: agent-catalog > Update an installed agent > Update asks for consent
 #[test]
 fn a_new_version_asks_again() {
-    let mut state = picker_with(vec![binary_entry(Some("0.12.0"))]);
+    let mut state = picker_with(vec![update_entry()]);
     state.load_consents(vec![approval("amp-acp", "0.12.0", Distribution::Binary)]);
-    accept(&mut state);
+    let t0 = accept(&mut state);
+    state.update_at(key("enter"), t0 + Duration::from_millis(500));
     assert!(consent_showing(&state));
     let lines = state.consent_lines().expect("lines");
     assert!(lines.contains(&"Version: 0.13.0".to_owned()));
@@ -438,9 +476,11 @@ fn a_finished_install_starts_the_installed_program() {
 // Scenario: agent-catalog > New version of an installed agent > Old version goes after the handshake
 #[test]
 fn the_other_versions_go_only_after_the_handshake() {
-    let mut state = picker_with(vec![binary_entry(Some("0.12.0"))]);
+    let mut state = picker_with(vec![update_entry()]);
     let t0 = accept(&mut state);
-    approve(&mut state, t0);
+    // Choose `Update`, then approve.
+    state.update_at(key("enter"), t0 + Duration::from_millis(500));
+    approve(&mut state, t0 + Duration::from_millis(500));
     state.update(install_event(InstallEvent::Done));
     assert!(state.take_start_agent().is_some());
     assert_eq!(state.take_prune(), None);
@@ -620,4 +660,175 @@ fn a_new_consent_dialog_starts_at_the_first_line() {
     accept(&mut state);
     assert!(consent_showing(&state));
     assert_eq!(state.consent_scroll(), 0);
+}
+
+// Scenario: agent-catalog > Update choice dialog > Older version on disk
+#[test]
+fn an_older_version_on_disk_shows_the_update_choice_before_the_consent() {
+    let (mut state, _) = named_update(Vec::new());
+    assert!(choice_showing(&state));
+    assert!(!consent_showing(&state));
+    assert!(state.take_install_request().is_none());
+    assert!(state.take_start_agent().is_none());
+}
+
+// Scenario: agent-catalog > Update choice dialog > Update choice from the picker
+#[test]
+fn an_older_version_on_disk_shows_the_update_choice_from_the_picker() {
+    let mut state = picker_with(vec![update_entry()]);
+    accept(&mut state);
+    assert!(choice_showing(&state));
+}
+
+// Scenario: agent-catalog > Update choice dialog > Index version on disk
+#[test]
+fn the_index_version_on_disk_shows_no_update_choice() {
+    let mut state = picker_with(vec![binary_entry(Some("0.13.0"))]);
+    accept(&mut state);
+    assert!(!choice_showing(&state));
+    assert!(consent_showing(&state));
+}
+
+// Scenario: agent-catalog > Content of the update choice dialog > Lines of the update choice dialog
+#[test]
+fn the_update_choice_names_both_versions_and_selects_update() {
+    let (mut state, t0) = named_update(Vec::new());
+    let choice = state.update_choice().expect("the dialog shows");
+    assert_eq!(
+        choice.lines(),
+        [
+            "Amp has a new version.",
+            "Installed: 0.12.0",
+            "Index: 0.13.0"
+        ]
+    );
+    assert_eq!(choice.rows(), ["Update to 0.13.0", "Keep 0.12.0"]);
+    assert!(!choice.keep_selected);
+    state.update_at(key("down"), t0);
+    assert!(
+        state
+            .update_choice()
+            .expect("the dialog shows")
+            .keep_selected
+    );
+    state.update_at(key("up"), t0);
+    assert!(
+        !state
+            .update_choice()
+            .expect("the dialog shows")
+            .keep_selected
+    );
+}
+
+// Scenario: keymap > Views with a key guard > Guard of the update choice dialog
+#[test]
+fn enter_chooses_only_after_the_key_guard() {
+    let (mut state, t0) = named_update(Vec::new());
+    state.update_at(key("enter"), t0 + Duration::from_millis(100));
+    assert!(choice_showing(&state));
+    assert!(!consent_showing(&state));
+}
+
+// Scenario: agent-catalog > Keep the installed version > Keep with an approval
+// Scenario: agent-catalog > Installed version > Start of a kept version
+// Scenario: agent-catalog > Program of a kept version > Command of a kept version
+#[test]
+fn keep_with_an_approval_starts_the_installed_program_at_once() {
+    let (mut state, t0) = named_update(vec![approval("amp-acp", "0.12.0", Distribution::Binary)]);
+    keep(&mut state, t0);
+    assert!(!choice_showing(&state));
+    assert!(!consent_showing(&state));
+    assert!(state.take_install_request().is_none());
+    let command = state.take_start_agent().expect("the agent starts");
+    assert_eq!(
+        command.program,
+        OsString::from("/cache/agents/amp-acp/0.12.0/amp-acp")
+    );
+    assert_eq!(command.args, vec![OsString::from("--stdio")]);
+}
+
+// Scenario: agent-catalog > Keep the installed version > Kept version stays after the handshake
+#[test]
+fn a_kept_version_removes_no_version_after_the_handshake() {
+    let (mut state, t0) = named_update(vec![approval("amp-acp", "0.12.0", Distribution::Binary)]);
+    keep(&mut state, t0);
+    assert!(state.take_start_agent().is_some());
+    state.update(Event::Agent(AgentEvent::Connected { name: "Amp".into() }));
+    assert_eq!(state.take_prune(), None);
+}
+
+// Scenario: agent-catalog > Keep the installed version > Keep without an approval
+#[test]
+fn keep_without_an_approval_asks_for_the_installed_version() {
+    let (mut state, t0) = named_update(vec![approval("amp-acp", "0.13.0", Distribution::Binary)]);
+    keep(&mut state, t0);
+    assert!(consent_showing(&state));
+    let lines = state.consent_lines().expect("lines");
+    assert!(lines.contains(&"Version: 0.12.0".to_owned()), "{lines:?}");
+    assert!(
+        lines.contains(&"Download: none, installed".to_owned()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(ARCHIVE)),
+        "{lines:?}"
+    );
+    assert!(!lines.contains(&"no checksum".to_owned()), "{lines:?}");
+    let written = approve(&mut state, t0 + Duration::from_millis(500));
+    assert!(written.expect("the approval is stored").contains(&approval(
+        "amp-acp",
+        "0.12.0",
+        Distribution::Binary
+    )));
+    assert!(state.take_install_request().is_none());
+    let command = state.take_start_agent().expect("the agent starts");
+    assert_eq!(
+        command.program,
+        OsString::from("/cache/agents/amp-acp/0.12.0/amp-acp")
+    );
+}
+
+// Scenario: agent-catalog > Back from a consent or a download > Back from the update choice to the picker
+// Scenario: agent-catalog > Update choice dialog > Dialog shows at each start
+#[test]
+fn esc_in_the_update_choice_goes_back_to_the_picker_and_the_next_start_asks_again() {
+    let mut state = picker_with(vec![update_entry()]);
+    accept(&mut state);
+    state.update(key("esc"));
+    assert_eq!(state.focus(), Focus::Overlay(Overlay::AgentPicker));
+    assert!(state.take_start_agent().is_none());
+    assert!(state.take_install_request().is_none());
+    accept(&mut state);
+    assert!(choice_showing(&state));
+}
+
+// Scenario: agent-catalog > Back from a consent or a download > Back from the update choice with a named agent
+#[test]
+fn esc_in_the_update_choice_of_a_named_agent_quits_with_status_0() {
+    let (mut state, _) = named_update(Vec::new());
+    state.update(key("esc"));
+    assert_eq!(state.exit().map(|exit| exit.status()), Some(0));
+    assert!(state.take_start_agent().is_none());
+    assert_eq!(state.take_prune(), None);
+}
+
+#[test]
+fn the_screen_reader_menu_of_the_update_choice_keeps_with_its_second_choice() {
+    let mut settings = Settings::default();
+    settings.ui.screen_reader = true;
+    let mut state = State::new(settings, Vec::new());
+    state.load_consents(vec![approval("amp-acp", "0.12.0", Distribution::Binary)]);
+    state.update(load(vec![update_entry()], true));
+    let t0 = Instant::now();
+    state.start_named_registry_agent("amp-acp", t0);
+    let menu = state.reader_menu().expect("a menu");
+    assert_eq!(menu.choices, ["Update to 0.13.0", "Keep 0.12.0"]);
+    let later = t0 + Duration::from_millis(500);
+    state.update_at(key("2"), later);
+    state.update_at(key("enter"), later);
+    let command = state.take_start_agent().expect("the agent starts");
+    assert_eq!(
+        command.program,
+        OsString::from("/cache/agents/amp-acp/0.12.0/amp-acp")
+    );
 }

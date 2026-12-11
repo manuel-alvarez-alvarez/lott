@@ -19,7 +19,7 @@ When the context has no action for a key, the key SHALL go to the `global` conte
 | View | Context |
 | --- | --- |
 | A permission dialog | `dialog` |
-| A confirmation: of quit, close, delete, archive, restart and logout, the consent dialog of a registry agent and the login command confirmation | `confirm` |
+| A confirmation: of quit, close, delete, archive, restart and logout, the update choice dialog and the consent dialog of a registry agent, and the login command confirmation | `confirm` |
 | A question form | `form` |
 | The diff review | `review` |
 | The transcript viewer, the plan view, the status view, the protocol log | `viewer` |
@@ -439,7 +439,7 @@ Each key that the `confirm` context does not bind SHALL have no effect on the co
 - **THEN** the confirmation stays open
 
 ### Requirement: Views with a key guard
-The key guard SHALL apply to a permission dialog, a question form, the consent dialog of a registry agent and the login command confirmation. They start a program or come from the agent.
+The key guard SHALL apply to a permission dialog, a question form, the update choice dialog and the consent dialog of a registry agent, and the login command confirmation. They start a program or come from the agent.
 The guard SHALL last 400 ms after the view shows, and SHALL start again each time the view shows.
 The key guard MUST NOT apply to each other confirmation, because the user opens it with a key.
 
@@ -451,6 +451,11 @@ The key guard MUST NOT apply to each other confirmation, because the user opens 
 #### Scenario: No guard for a confirmation that the user opens
 - **WHEN** the user runs `session.delete` on a stored row and presses `y` 50 ms after the confirmation shows
 - **THEN** `lott` sends `session/delete`
+
+#### Scenario: Guard of the update choice dialog
+- **WHEN** the update choice dialog shows and the user presses `Enter` after 100 ms
+- **THEN** the update choice dialog stays open
+- **AND** no consent dialog shows
 
 ### Requirement: Key guard of a confirmation
 During the key guard of a confirmation, `confirm.yes` and `confirm.toggle` SHALL have no effect, and `lott` SHALL drop the key.

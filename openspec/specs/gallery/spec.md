@@ -307,6 +307,7 @@ The group `dialogs` SHALL show each dialog band and the note of the composer row
 | `dialogs-quit` | The quit confirmation with two sessions that still work. | `Quit` |
 | `dialogs-restart` | The restart confirmation. | `Restart` |
 | `dialogs-consent` | The consent of a registry agent with its lines. | `Fake Agent` |
+| `dialogs-update-choice` | The update choice of an installed registry agent, with the row `Update` selected. | `Update available` |
 | `dialogs-login-command` | The confirmation of a login command with its command line and a risky environment entry. | `login` |
 | `dialogs-logout` | The logout confirmation. | `Log out` |
 | `dialogs-close-session` | The confirmation of the close of a busy session. | `Close this session? It still works.` |

@@ -94,6 +94,9 @@ pub enum Dialog {
     /// The confirmation of `agent.restart`, with the count of the live
     /// sessions that still work.
     Restart { working: usize },
+    /// The choice to update an installed registry agent or to keep its
+    /// installed version. The state holds its content.
+    UpdateChoice,
     /// The consent of a registry agent. The state holds its lines.
     Consent,
     /// The confirmation of a terminal login command of `authentication`.
@@ -117,6 +120,7 @@ impl Dialog {
         match self {
             Dialog::Quit { .. }
             | Dialog::Restart { .. }
+            | Dialog::UpdateChoice
             | Dialog::Consent
             | Dialog::LoginCommand
             | Dialog::Logout

@@ -140,12 +140,13 @@ impl State {
 
     /// The cursor of each list and dialog that `list.up` and `list.down` move.
     /// A new one goes here too: without it, the wheel moves it by one row only.
-    fn list_cursors(&self) -> ([usize; 15], Option<String>) {
+    fn list_cursors(&self) -> ([usize; 16], Option<String>) {
         let confirm = self.login.confirm.as_ref();
         (
             [
                 self.permission.selected,
                 self.consent_scroll(),
+                usize::from(self.update_choice().is_some_and(|c| c.keep_selected)),
                 confirm.map_or(0, |confirm| confirm.selected),
                 confirm.map_or(0, |confirm| confirm.scroll),
                 self.session_list.selected,

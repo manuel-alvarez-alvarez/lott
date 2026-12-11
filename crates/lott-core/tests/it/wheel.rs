@@ -410,6 +410,7 @@ fn a_batch_of_wheel_steps_moves_the_consent() {
             license: Some("proprietary".into()),
             availability: RegistryAvailability::Package,
             plan: Some(StartPlan {
+                installed_command: None,
                 kind: Distribution::Npx,
                 command: AgentCommand {
                     program: "npx".into(),
