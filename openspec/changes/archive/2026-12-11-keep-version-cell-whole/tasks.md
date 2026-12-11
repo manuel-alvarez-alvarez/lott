@@ -1,0 +1,2 @@
+- [x] Lay out the columns of the agent picker with the space rule.
+- [x] Test the rows at 40 and at 80 columns.

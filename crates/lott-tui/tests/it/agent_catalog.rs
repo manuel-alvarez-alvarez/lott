@@ -323,3 +323,201 @@ fn the_installed_icon_has_the_accent_colour() {
     assert_ne!(cell.fg, ratatui::style::Color::Reset);
     assert_eq!(cell.fg, bar.fg);
 }
+
+fn described_state() -> State {
+    described_state_with(Settings::default())
+}
+
+fn described_state_with(settings: Settings) -> State {
+    let mut state = marked_state_with(settings);
+    let long = "A description that is far too long for a narrow screen".to_owned();
+    let mut entries = vec![
+        RegistryEntry {
+            id: "amp-acp".into(),
+            name: "Amp Code Assistant".into(),
+            version: "0.13.0".into(),
+            description: Some(long.clone()),
+            availability: RegistryAvailability::Binary {
+                installed_version: Some("0.12.0".into()),
+            },
+            ..RegistryEntry::default()
+        },
+        RegistryEntry {
+            id: "fresh".into(),
+            name: "Fresh Agent Name".into(),
+            version: "0.13.0".into(),
+            description: Some(long),
+            availability: RegistryAvailability::Binary {
+                installed_version: None,
+            },
+            ..RegistryEntry::default()
+        },
+    ];
+    entries.push(RegistryEntry {
+        id: "plain".into(),
+        name: "Plain".into(),
+        version: "1.0.0".into(),
+        availability: RegistryAvailability::Package,
+        ..RegistryEntry::default()
+    });
+    state.set_registry_entries(entries);
+    state
+}
+
+/// The column where the text `end` ends on the line with `name`.
+fn end_column(text: &str, name: &str, end: &str) -> usize {
+    let row = text.lines().find(|l| l.contains(name)).expect(name);
+    let at = row.find(end).expect(end);
+    row[..at].chars().count() + end.chars().count()
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Name second
+// Scenario: agent-catalog > Space of the agent picker rows > Readiness in line
+#[test]
+fn at_40_columns_the_version_cell_shows_whole_and_the_name_is_cut() {
+    let state = described_state();
+    let text = screen(&state, 40, 12);
+    let row = text.lines().find(|l| l.contains("0.12.0")).expect("row");
+    assert!(row.contains("0.12.0 → 0.13.0"), "{row}");
+    assert!(row.contains("update"), "{row}");
+    assert!(row.contains('…') && !row.contains("Amp Code"), "{row}");
+    assert!(!row.contains("A de"), "the description goes first: {row}");
+    assert_eq!(
+        end_column(&text, "0.12.0", "update"),
+        end_column(&text, "1.0.0", "ready"),
+        "{text}"
+    );
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Description first
+// Scenario: agent-catalog > Space of the agent picker rows > Readiness in line
+#[test]
+fn at_80_columns_the_description_is_cut_first() {
+    let state = described_state();
+    let text = screen(&state, 80, 12);
+    let row = text.lines().find(|l| l.contains("0.12.0")).expect("row");
+    assert!(row.contains("Amp Code Assistant"), "{row}");
+    assert!(row.contains("0.12.0 → 0.13.0"), "{row}");
+    assert!(row.contains("A description"), "{row}");
+    let gap = row.split_once("0.13.0").unwrap().1;
+    assert!(
+        gap.starts_with("   A"),
+        "one spare cell after the arrow: {row}"
+    );
+    assert!(!row.contains("narrow screen"), "{row}");
+    assert!(row.contains('…'), "{row}");
+    assert_eq!(
+        end_column(&text, "0.12.0", "update"),
+        end_column(&text, "1.0.0", "ready"),
+        "{text}"
+    );
+    assert_eq!(
+        end_column(&text, "0.12.0", "update"),
+        end_column(&text, "Fresh Agent", "not installed"),
+        "{text}"
+    );
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Name second
+#[test]
+fn the_version_cell_survives_each_width_from_40_columns() {
+    let state = described_state();
+    for width in [40, 44, 60] {
+        let text = screen(&state, width, 12);
+        let row = text.lines().find(|l| l.contains("0.12.0")).expect("row");
+        assert!(row.contains("0.12.0 → 0.13.0"), "{width}: {row}");
+    }
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Name second
+#[test]
+fn the_name_keeps_one_cell_and_the_ascii_ellipsis() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    let state = described_state_with(settings);
+    let text = screen(&state, 40, 12);
+    let row = text.lines().find(|l| l.contains("0.12.0")).expect("row");
+    assert!(row.contains("0.12.0 -> 0.13.0"), "{row}");
+    assert!(row.contains("A..."), "{row}");
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Name second
+#[test]
+fn a_long_version_cell_keeps_its_room_before_name_and_readiness() {
+    let mut state = marked_state();
+    state.set_registry_entries(vec![RegistryEntry {
+        id: "amp-acp".into(),
+        name: "Amp".into(),
+        version: "0.13.0-rc".into(),
+        availability: RegistryAvailability::Binary {
+            installed_version: Some("0.12.0-rc".into()),
+        },
+        ..RegistryEntry::default()
+    }]);
+    let text = screen(&state, 40, 12);
+    let row = text.lines().find(|l| l.contains("0.12.0")).expect("row");
+    assert!(row.contains("0.12.0-rc → 0.13.0-rc"), "{row}");
+    assert!(
+        row.trim_end().ends_with('…') || row.trim_end().ends_with("update"),
+        "{row}"
+    );
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Version cell wider than the row
+#[test]
+fn a_version_cell_wider_than_the_row_ends_with_an_ellipsis_and_keeps_name_and_readiness() {
+    let mut state = marked_state();
+    state.set_registry_entries(vec![
+        RegistryEntry {
+            id: "amp-acp".into(),
+            name: "Amp".into(),
+            version: "0.13.0-release-candidate-with-a-long-tag".into(),
+            availability: RegistryAvailability::Binary {
+                installed_version: Some("0.12.0".into()),
+            },
+            ..RegistryEntry::default()
+        },
+        RegistryEntry {
+            id: "other".into(),
+            name: "Other".into(),
+            version: "0.13.0".into(),
+            availability: RegistryAvailability::Binary {
+                installed_version: Some("0.12.0-release-candidate".into()),
+            },
+            ..RegistryEntry::default()
+        },
+    ]);
+    let text = screen(&state, 40, 12);
+    let row = text
+        .lines()
+        .find(|l| l.contains("0.13.0-rel"))
+        .expect("row");
+    assert!(!row.contains('→'), "the index version alone: {row}");
+    assert!(
+        row.contains("A…") && row.contains(" 0.13.0-release-candida… "),
+        "{row}"
+    );
+    assert!(row.trim_end().ends_with("update"), "{row}");
+    assert_eq!(row.trim_end().chars().count(), 39, "{row}");
+    let other = text.lines().find(|l| l.contains("O…")).expect("other");
+    assert!(other.trim_end().ends_with("update"), "{other}");
+}
+
+// Scenario: agent-catalog > Space of the agent picker rows > Index version when the cell is wider than the row
+#[test]
+fn a_cell_wider_than_the_row_falls_back_to_the_index_version_and_keeps_update() {
+    let mut state = marked_state();
+    state.set_registry_entries(vec![RegistryEntry {
+        id: "amp-acp".into(),
+        name: "Amp".into(),
+        version: "0.13.0".into(),
+        availability: RegistryAvailability::Binary {
+            installed_version: Some("0.12.0-release-candidate".into()),
+        },
+        ..RegistryEntry::default()
+    }]);
+    let text = screen(&state, 40, 12);
+    let row = text.lines().find(|l| l.contains("0.13.0")).expect("row");
+    assert!(!row.contains('→') && !row.contains("0.12.0"), "{row}");
+    assert!(row.contains("update") && row.contains("Amp"), "{row}");
+}

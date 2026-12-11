@@ -812,8 +812,15 @@ fn draw_agent_picker(
             let mut parts: Vec<Vec<String>> = Vec::new();
             let mut tails: Vec<Vec<Span<'static>>> = Vec::new();
             let mut marked: Vec<bool> = Vec::new();
+            let mut registry: Vec<bool> = Vec::new();
+            let mut indexes: Vec<String> = Vec::new();
             let ascii = state.icon_form() == lott_core::icons::IconForm::Ascii;
             for row in &picker.rows {
+                registry.push(matches!(row.kind, AgentRowKind::Registry { .. }));
+                indexes.push(match &row.kind {
+                    AgentRowKind::Registry { version, .. } => version.to_string(),
+                    AgentRowKind::Named { .. } => String::new(),
+                });
                 marked.push(matches!(
                     row.kind,
                     AgentRowKind::Registry {
@@ -847,6 +854,9 @@ fn draw_agent_picker(
                     }
                 }
             }
+            fit_agent_columns(
+                state, &mut parts, &mut tails, &registry, &indexes, area.width,
+            );
             let mut entries = column_entries_with_tail(state, &parts, tails, area.width);
             let mark = Icon::Installed.glyph(state.icon_form());
             for (entry, marked) in entries.iter_mut().zip(marked) {
@@ -869,6 +879,101 @@ fn draw_agent_picker(
         frame.render_widget(line, Rect::new(area.x, row_y, area.width, 1));
     }
     has_rows
+}
+
+/// Fit the cells of the agent picker to `width`: the version column keeps
+/// the width of its widest cell, and the version cell with `→` gets one
+/// spare cell. A row that does not fit loses its description first, then
+/// the end of its name down to 1 cell plus `…` (ASCII `...`), then the end
+/// of its readiness. The version cell takes the room that the floor of the
+/// name and the readiness `update` leave: when `<installed> → <index>` is wider,
+/// the cell shows the index version, and when that is wider, it ends with
+/// `…`. A screen under `SMALLEST_SCREEN` does not draw the picker.
+/// The cells of `parts` are the name, the version (the command of a named
+/// agent) and the readiness; `registry` marks the version rows and `indexes`
+/// holds their index versions.
+/// The width that the picker keeps for a readiness: `update`.
+const KEPT_READINESS: usize = 6;
+
+fn fit_agent_columns(
+    state: &State,
+    parts: &mut [Vec<String>],
+    tails: &mut [Vec<Span<'static>>],
+    registry: &[bool],
+    indexes: &[String],
+    width: u16,
+) {
+    let options = display_options(state);
+    let floor = 1 + display_width(if options.ascii { "..." } else { "…" });
+    let widest = |parts: &[Vec<String>], index: usize| {
+        parts
+            .iter()
+            .map(|row| display_width(&row[index]))
+            .max()
+            .unwrap_or(0)
+    };
+    let room = usize::from(width)
+        .saturating_sub(1)
+        .saturating_sub(usize::from(TEXT_COLUMN));
+    // The name keeps its floor and the readiness `update` stays whole. The
+    // version cell takes the rest, in three steps: the whole cell with its spare cell, else the
+    // index version alone, else the index version ending with `…`.
+    let version_room = room.saturating_sub(floor + KEPT_READINESS + 2 * FACT_GAP);
+    for ((row, registry), index) in parts.iter_mut().zip(registry).zip(indexes) {
+        if !*registry {
+            continue;
+        }
+        let spare = usize::from(row[1].contains('→'));
+        if display_width(&row[1]) + spare > version_room {
+            row[1] = truncate_to_width_ellipsis(index, version_room, options);
+        }
+    }
+    let version = parts
+        .iter()
+        .zip(registry)
+        .filter(|(_, registry)| **registry)
+        .map(|(row, _)| display_width(&row[1]))
+        .max()
+        .unwrap_or(0);
+    let readiness_room = room.saturating_sub(version + 2 * FACT_GAP + floor);
+    for row in parts.iter_mut() {
+        row[2] = truncate_to_width_ellipsis(&row[2], readiness_room, options);
+    }
+    let readiness = widest(parts, 2);
+    let command_room = room
+        .saturating_sub(readiness + 2 * FACT_GAP + floor)
+        .max(version);
+    for row in parts.iter_mut() {
+        row[1] = truncate_to_width_ellipsis(&row[1], command_room, options);
+    }
+    let version = widest(parts, 1);
+    let fact = if readiness > 0 {
+        readiness + FACT_GAP
+    } else {
+        0
+    };
+    let name_room = room.saturating_sub(fact + FACT_GAP + version);
+    for row in parts.iter_mut() {
+        row[0] = truncate_to_width_ellipsis(&row[0], name_room, options);
+    }
+    let names = widest(parts, 0);
+    // The spare cell of the arrow sits between the version column and the
+    // description of every row, so the description column stays aligned.
+    let spare = usize::from(parts.iter().any(|row| row[1].contains('→')));
+    let description_room = room
+        .saturating_sub(readiness + FACT_GAP)
+        .saturating_sub(names + FACT_GAP + version + spare + FACT_GAP);
+    for tail in tails.iter_mut() {
+        let Some(span) = tail.first_mut() else {
+            continue;
+        };
+        if description_room < 2 {
+            tail.clear();
+        } else {
+            let text = truncate_to_width_ellipsis(&span.content, description_room, options);
+            span.content = format!("{}{text}", " ".repeat(spare)).into();
+        }
+    }
 }
 
 /// Draw the rows of the `session.config` overlay.
