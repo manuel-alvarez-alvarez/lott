@@ -115,4 +115,5 @@ It asks for the OpenSpec change, its scenarios and the result of `just check`.
 
 `scripts/guardrails.test.mjs` runs the recipes on small fixtures.
 It has no test for the advisories, because they need the advisory database.
+It also tests `scripts/install.sh` with a stub `cargo`, so that no test makes a release build.
 When you change a check, change its tests.

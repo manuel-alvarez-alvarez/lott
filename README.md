@@ -25,6 +25,28 @@ lott -- <program> [<argument>...]
 
 `lott` does not support Windows. See the [platform decision](docs/decisions/0005-platforms.md).
 
+## Install
+
+`lott` builds from a checkout. You need [Rust](https://rustup.rs) with `cargo`.
+
+```sh
+scripts/install.sh                  # installs to ~/.local/bin/lott
+scripts/install.sh --prefix <dir>   # installs to <dir>/lott
+```
+
+The script warns when the directory is not in `PATH`.
+
+## Uninstall
+
+```sh
+scripts/install.sh --uninstall                  # removes the program
+scripts/install.sh --uninstall --purge          # also removes the state and cache directories
+```
+
+Add `--prefix <dir>` when you installed with it. `--purge` removes `$XDG_STATE_HOME/lott` and `$XDG_CACHE_HOME/lott`, or `~/.local/state/lott` and `~/.cache/lott`. The configuration file stays.
+When the configuration path passes through the state or cache directory, also by a symbolic link, `--purge` fails and removes nothing. Move the file, then run the command again.
+When the state or cache directory is a symbolic link, `--purge` removes the directory that it names and the link. It refuses a link to `/` or to the home directory.
+
 ## Development
 
 AI agents write and review all changes. Specs come before code.
