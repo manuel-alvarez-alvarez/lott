@@ -184,7 +184,7 @@ fn each_row_shows_the_first_matching_readiness_of_the_table() {
                 installed_version: Some("0.13.0".into()),
             },
         ),
-        // 8. Kind is `binary` and older version is installed -> `update <version>`.
+        // 8. Kind is `binary` and older version is installed -> `update`.
         registry_entry(
             "bin-update",
             "G Binary Update",
@@ -220,7 +220,7 @@ fn each_row_shows_the_first_matching_readiness_of_the_table() {
             ("no-build", "not available here"),
             ("pkg-ready", "ready"),
             ("bin-ready", "ready"),
-            ("bin-update", "update 0.13.0"),
+            ("bin-update", "update"),
             ("bin-none", "not installed"),
         ]
     );
@@ -228,7 +228,7 @@ fn each_row_shows_the_first_matching_readiness_of_the_table() {
 
 // Scenario: agent-catalog > Readiness > Newer version in the index
 #[test]
-fn an_installed_older_version_shows_update_with_the_index_version() {
+fn an_installed_older_version_shows_update() {
     let mut state = State::new(Settings::default(), Vec::new());
     state.open_agent_picker();
     state.set_registry_entries(vec![registry_entry(
@@ -242,7 +242,7 @@ fn an_installed_older_version_shows_update_with_the_index_version() {
 
     let view = state.agent_picker().expect("the agent picker is open");
     assert_eq!(view.rows.len(), 1);
-    assert_eq!(view.rows[0].readiness, "update 0.13.0");
+    assert_eq!(view.rows[0].readiness, "update");
 }
 
 // Scenario: agent-catalog > Use of the agent picker > Filter by ID

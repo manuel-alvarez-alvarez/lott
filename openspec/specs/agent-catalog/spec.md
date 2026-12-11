@@ -636,12 +636,21 @@ A registry entry that a named agent hides SHALL have no row.
 
 ### Requirement: Rows of the agent picker
 A row of a named agent SHALL show the name, the `command` and the readiness.
-A row of a registry agent SHALL show the `name`, the `version` and the readiness. It SHALL also show the first line of the `description`.
-`lott` SHALL cut a text that is too wide for the row and SHALL end it with `…` (ASCII `...`). An entry without `description` SHALL show no description.
+A row of a registry agent SHALL show the `name`, the version, the readiness and the first line of the `description`.
+The version of a `binary` agent with an older installed version SHALL be `<installed> → <index>` (ASCII `->`). Each other registry row SHALL show the index version.
+`lott` SHALL cut a text that is too wide for the row and SHALL end it with `…` (ASCII `...`).
 
 #### Scenario: Registry row
 - **WHEN** the index has `Amp` at `0.13.0` with the description `ACP wrapper for Amp - the frontier coding agent` and it is not installed
 - **THEN** its row shows `Amp`, `0.13.0`, the description and `not installed`
+
+#### Scenario: Older installed version
+- **WHEN** `amp-acp` is installed at `0.12.0` and the index names `0.13.0`
+- **THEN** its version cell shows `0.12.0 → 0.13.0`
+
+#### Scenario: Older installed version in the ascii icon form
+- **WHEN** `amp-acp` is installed at `0.12.0`, the index names `0.13.0` and the icon form is `ascii`
+- **THEN** its version cell shows `0.12.0 -> 0.13.0`
 
 #### Scenario: Narrow screen
 - **WHEN** the screen has 40 columns and a description has 90 characters
@@ -664,16 +673,16 @@ Each row of the agent picker SHALL show the first readiness of the readiness tab
 | `not available here` | No kind can run, for a different first reason. |
 | `ready` | The kind is `npx` or `uvx`. |
 | `ready` | The kind is `binary`, and the version of the index is installed. |
-| `update <version>` | The kind is `binary`, an older version is installed, and `<version>` is the version of the index. |
+| `update` | The kind is `binary`, and an older version is installed. |
 | `not installed` | The kind is `binary`, and no version is installed. |
 
 #### Scenario: Newer version in the index
 - **WHEN** `amp-acp` is installed at `0.12.0` and the index names `0.13.0`
-- **THEN** its row shows `update 0.13.0`
+- **THEN** its row shows `update`
 
 #### Scenario: Mark does not change the readiness
 - **WHEN** `amp-acp` is installed at `0.13.0` and the index names `0.13.0`
-- **THEN** its row shows `ready` and `installed 0.13.0`
+- **THEN** its row shows `ready`
 
 ### Requirement: Use of the agent picker
 Text that the user types SHALL filter the rows by name and by ID, without a difference of case.
@@ -847,20 +856,22 @@ Its arguments and its environment SHALL be the `args` and the `env` of the index
 - **THEN** the program `agents/amp-acp/0.12.0/amp-acp` starts with the argument `--stdio`
 
 ### Requirement: Mark of an installed agent
-A picker row of a `binary` registry agent with a version directory in `agents/<id>/` SHALL show the icon `Installed agent` before the name, in the accent colour, and the text `installed <version>`.
-No other row SHALL show them. In the screen reader mode the row SHALL show the text and no icon.
+A picker row of a `binary` registry agent with a version directory in `agents/<id>/` SHALL show the icon `Installed agent` before the name, in the accent colour.
+No other row SHALL show it. The picker SHALL have no column for the installed version.
+In the screen reader mode the row SHALL show the word `installed` before the name, in place of the icon.
 
 #### Scenario: Installed binary row
 - **WHEN** `amp-acp` is a `binary` agent that is installed at `0.12.0`, and the index names `0.13.0`
 - **THEN** its row shows the icon `Installed agent` before `Amp` in the accent colour
-- **AND** its row shows `installed 0.12.0` and `update 0.13.0`
+- **AND** its row shows `update`
+- **AND** its row shows no text `installed 0.12.0`
 
 #### Scenario: Rows with no mark
 - **WHEN** the picker shows a named agent, an `npx` agent and a `binary` agent with no version on disk, beside an installed `binary` agent
-- **THEN** the rows of the first three show no icon `Installed agent` and no text `installed`
+- **THEN** the rows of the first three show no icon `Installed agent`
 - **AND** the name of each of the four rows starts in the same column
 
 #### Scenario: Screen reader mode
-- **WHEN** the screen reader mode is on and `amp-acp` is installed at `0.12.0`
+- **WHEN** the screen reader mode is on and `amp-acp` is installed at `0.13.0`, and the index names `0.13.0`
 - **THEN** the row of `amp-acp` shows no icon `Installed agent`
-- **AND** the row shows the text `installed 0.12.0`
+- **AND** the row is `installed Amp  0.13.0  ready`

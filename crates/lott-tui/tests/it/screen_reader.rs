@@ -1581,7 +1581,7 @@ fn an_image_and_a_resource_link_print_with_their_labels_in_the_reader() {
 
 // Scenario: agent-catalog > Mark of an installed agent > Screen reader mode
 #[test]
-fn the_agent_menu_shows_the_installed_text_and_no_icon() {
+fn the_agent_menu_shows_installed_before_the_name_and_no_icon() {
     let mut settings = settings();
     settings.ui.icons = lott_core::settings::Icons::Nerd;
     let mut state = State::new(settings, Vec::new());
@@ -1591,7 +1591,7 @@ fn the_agent_menu_shows_the_installed_text_and_no_icon() {
         name: "Amp".into(),
         version: "0.13.0".into(),
         availability: lott_core::catalog::RegistryAvailability::Binary {
-            installed_version: Some("0.12.0".into()),
+            installed_version: Some("0.13.0".into()),
         },
         ..lott_core::catalog::RegistryEntry::default()
     }]);
@@ -1603,8 +1603,11 @@ fn the_agent_menu_shows_the_installed_text_and_no_icon() {
         .iter()
         .find(|c| c.contains("Amp"))
         .expect("row");
-    assert!(choice.contains("installed 0.12.0"), "{choice:?}");
-    assert!(choice.contains("update 0.13.0"), "{choice:?}");
+    assert!(choice.starts_with("installed Amp"), "{choice:?}");
+    assert!(
+        choice.contains("0.13.0") && choice.ends_with("ready"),
+        "{choice:?}"
+    );
     assert!(
         !choice.contains('\u{F05E0}') && !choice.contains('●'),
         "{choice:?}"

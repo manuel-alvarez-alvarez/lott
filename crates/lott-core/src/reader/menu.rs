@@ -203,13 +203,22 @@ impl State {
                 for row in &view.rows {
                     steps.push(choices.len());
                     let separator = super::separator(ascii);
-                    let mut choice = format!("{}{separator}{}", row.name, row.readiness);
-                    if let crate::catalog::AgentRowKind::Registry {
-                        installed: Some(installed),
-                        ..
-                    } = &row.kind
-                    {
-                        choice.push_str(&format!("{separator}installed {installed}"));
+                    let installed = matches!(
+                        row.kind,
+                        crate::catalog::AgentRowKind::Registry {
+                            installed: Some(_),
+                            ..
+                        }
+                    );
+                    let mut cells = vec![row.name.as_str()];
+                    let version = row
+                        .kind
+                        .version_cell(self.icon_form() == crate::icons::IconForm::Ascii);
+                    cells.extend(version.as_deref());
+                    cells.push(&row.readiness);
+                    let mut choice = cells.join(separator);
+                    if installed {
+                        choice.insert_str(0, "installed ");
                     }
                     choices.push(choice);
                 }

@@ -220,7 +220,7 @@ impl RegistryEntry {
             } if installed == &self.version => "ready".to_owned(),
             RegistryAvailability::Binary {
                 installed_version: Some(_),
-            } => format!("update {}", safe_text(&self.version)),
+            } => "update".to_owned(),
             RegistryAvailability::Binary {
                 installed_version: None,
             } => "not installed".to_owned(),
@@ -266,6 +266,26 @@ pub enum AgentRowKind {
         /// The version on disk of a `binary` agent, if any.
         installed: Option<String>,
     },
+}
+
+impl AgentRowKind {
+    /// The version cell of a registry row: `<installed> → <index>` for an
+    /// installed version that differs from the index (ASCII `->`), else the
+    /// index version. `None` for a named agent.
+    pub fn version_cell(&self, ascii: bool) -> Option<String> {
+        match self {
+            AgentRowKind::Named { .. } => None,
+            AgentRowKind::Registry {
+                version, installed, ..
+            } => Some(match installed {
+                Some(installed) if installed != version => {
+                    let arrow = if ascii { "->" } else { "→" };
+                    format!("{installed} {arrow} {version}")
+                }
+                _ => version.clone(),
+            }),
+        }
+    }
 }
 
 /// One row of the agent picker.

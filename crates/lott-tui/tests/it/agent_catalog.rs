@@ -242,19 +242,34 @@ fn marked_state_with(mut settings: Settings) -> State {
 }
 
 // Scenario: agent-catalog > Mark of an installed agent > Installed binary row
-// Scenario: agent-catalog > Readiness > Mark does not change the readiness
+// Scenario: agent-catalog > Rows of the agent picker > Older installed version
 #[test]
-fn installed_binary_row_shows_the_icon_the_text_and_the_readiness() {
+fn installed_binary_row_shows_the_icon_the_arrow_version_and_update() {
     let state = marked_state();
     let text = screen(&state, 100, 12);
     let row = text.lines().find(|l| l.contains("Amp")).expect("row");
-    assert!(row.contains("installed 0.12.0"), "{row}");
-    assert!(row.contains("update 0.13.0"), "{row}");
+    assert!(row.contains("0.12.0 → 0.13.0"), "{row}");
+    assert!(row.contains("update"), "{row}");
+    assert!(!row.contains("installed"), "{row}");
     let icon = lott_core::icons::Icon::Installed.glyph(state.icon_form());
     assert!(
         row.find(icon).expect("icon") < row.find("Amp").unwrap(),
         "{row}"
     );
+    let fresh = text.lines().find(|l| l.contains("Plain Agent")).unwrap();
+    assert!(fresh.contains("0.13.0") && !fresh.contains('→'), "{fresh}");
+}
+
+// Scenario: agent-catalog > Rows of the agent picker > Older installed version in the ascii icon form
+#[test]
+fn the_arrow_is_ascii_in_the_ascii_icon_form() {
+    let mut settings = Settings::default();
+    settings.ui.ascii = true;
+    let state = marked_state_with(settings);
+    let text = screen(&state, 100, 12);
+    let row = text.lines().find(|l| l.contains("Amp")).expect("row");
+    assert!(row.contains("0.12.0 -> 0.13.0"), "{row}");
+    assert!(!row.contains('→'), "{row}");
 }
 
 // Scenario: agent-catalog > Mark of an installed agent > Rows with no mark

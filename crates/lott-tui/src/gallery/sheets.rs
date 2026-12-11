@@ -48,7 +48,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         Scene::new("sheets-palette", "Commands", palette),
         Scene::new("sheets-palette-filter", "ses", palette_filter),
         Scene::new("sheets-help", "Keys", help),
-        Scene::new("sheets-agent-picker", "installed 0.12.0", agent_picker),
+        Scene::new("sheets-agent-picker", "0.12.0 → 0.13.0", agent_picker),
         Scene::new(
             "sheets-agent-picker-loading",
             "Agents",

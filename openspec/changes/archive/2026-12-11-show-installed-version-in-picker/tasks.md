@@ -1,0 +1,4 @@
+- [x] Change the readiness `update <version>` to `update`.
+- [x] Show the arrow version cell and remove the installed column.
+- [x] Show the word `installed` before the name in the screen reader mode.
+- [x] Change the gallery scene `sheets-agent-picker`.

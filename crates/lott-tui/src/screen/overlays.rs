@@ -812,15 +812,7 @@ fn draw_agent_picker(
             let mut parts: Vec<Vec<String>> = Vec::new();
             let mut tails: Vec<Vec<Span<'static>>> = Vec::new();
             let mut marked: Vec<bool> = Vec::new();
-            let installed_column = picker.rows.iter().any(|row| {
-                matches!(
-                    row.kind,
-                    AgentRowKind::Registry {
-                        installed: Some(_),
-                        ..
-                    }
-                )
-            });
+            let ascii = state.icon_form() == lott_core::icons::IconForm::Ascii;
             for row in &picker.rows {
                 marked.push(matches!(
                     row.kind,
@@ -831,37 +823,19 @@ fn draw_agent_picker(
                 ));
                 match &row.kind {
                     AgentRowKind::Named { command } => {
-                        let mut cells = vec![
+                        parts.push(vec![
                             row.name.clone(),
                             command.to_string(),
                             row.readiness.to_string(),
-                        ];
-                        if installed_column {
-                            cells.insert(2, String::new());
-                        }
-                        parts.push(cells);
+                        ]);
                         tails.push(Vec::new());
                     }
-                    AgentRowKind::Registry {
-                        version,
-                        description,
-                        installed,
-                    } => {
-                        let mut cells = vec![
+                    AgentRowKind::Registry { description, .. } => {
+                        parts.push(vec![
                             row.name.clone(),
-                            version.to_string(),
+                            row.kind.version_cell(ascii).unwrap_or_default(),
                             row.readiness.to_string(),
-                        ];
-                        if installed_column {
-                            cells.insert(
-                                2,
-                                installed
-                                    .as_ref()
-                                    .map(|v| format!("installed {v}"))
-                                    .unwrap_or_default(),
-                            );
-                        }
-                        parts.push(cells);
+                        ]);
                         let tail = description
                             .as_deref()
                             .filter(|description| !description.is_empty())
