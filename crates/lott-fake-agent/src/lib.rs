@@ -4,6 +4,10 @@
 //! each step. The helpers with `v2` in their name build ACP v2 messages.
 //! The steps can also break the protocol, so that tests can check failures.
 //! The agent reads the script from the file that [`SCRIPT_VARIABLE`] names.
+//!
+//! The agent never outlives its test. It exits when the process that started
+//! it ends, and a [`Step::WaitForFile`] ends after [`WAIT_LIMIT`]. On Linux,
+//! the kernel also kills it with `SIGKILL` when the thread that started it ends.
 
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -11,7 +15,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +31,19 @@ pub const SCRIPT_VARIABLE: &str = "LOTT_FAKE_AGENT_SCRIPT";
 /// [`Bridge`]. The script stays in the v1 form: each line that the agent
 /// writes changes to v2, and each line that it reads changes to the v1 view.
 pub const V2_VARIABLE: &str = "LOTT_FAKE_AGENT_V2";
+
+/// The longest time that [`Step::WaitForFile`] waits. After it, the agent
+/// exits with [`TIMEOUT_STATUS`].
+pub const WAIT_LIMIT: Duration = Duration::from_secs(60);
+/// The environment variable that sets the wait limit in milliseconds, in
+/// place of [`WAIT_LIMIT`].
+pub const WAIT_LIMIT_VARIABLE: &str = "LOTT_FAKE_AGENT_WAIT_LIMIT_MS";
+/// The exit status after the end of [`WAIT_LIMIT`].
+pub const TIMEOUT_STATUS: u8 = 124;
+/// The exit status after the end of the process that started the agent.
+pub const ORPHAN_STATUS: u8 = 125;
+/// The time between two checks of a wait.
+const TICK: Duration = Duration::from_millis(10);
 
 /// One step of a script.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,10 +95,12 @@ pub enum Step {
     StderrBytes {
         count: usize,
     },
+    /// Wait `milliseconds`. Exit when the process that started the agent ends.
     Sleep {
         milliseconds: u64,
     },
-    /// Wait until `path` exists on disk.
+    /// Wait until `path` exists on disk. Exit when the process that started
+    /// the agent ends, or after [`WAIT_LIMIT`] or [`WAIT_LIMIT_VARIABLE`].
     WaitForFile {
         path: PathBuf,
     },
@@ -896,6 +915,7 @@ pub fn session_info_update(
 
 /// Run the script that [`SCRIPT_VARIABLE`] names.
 pub fn run_from_env() -> ExitCode {
+    die_with_parent();
     let Some(path) = std::env::var_os(SCRIPT_VARIABLE) else {
         let _ = writeln!(io::stderr(), "fake-agent: set {SCRIPT_VARIABLE}");
         return ExitCode::from(2);
@@ -908,7 +928,27 @@ pub fn run_from_env() -> ExitCode {
 
 /// Run `script` on the standard streams of this process.
 pub fn run(script: &Script) -> ExitCode {
+    die_with_parent();
     run_with(script, None)
+}
+
+/// On Linux, ask the kernel for `SIGKILL` when the thread that started this
+/// process ends. `lott` starts each agent from a thread that lives as long
+/// as `lott`. Other systems have no such signal: a wait checks the parent.
+fn die_with_parent() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Signal, set_parent_process_death_signal};
+        let _ = set_parent_process_death_signal(Some(Signal::KILL));
+    }
+}
+
+/// The wait limit of [`Step::WaitForFile`].
+fn wait_limit() -> Duration {
+    std::env::var(WAIT_LIMIT_VARIABLE)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or(WAIT_LIMIT, Duration::from_millis)
 }
 
 /// Run `script`. With `bridge`, the agent speaks ACP v2.
@@ -919,6 +959,7 @@ fn run_with(script: &Script, bridge: Option<Bridge>) -> ExitCode {
     let mut io = Io {
         input: &mut input,
         bridge,
+        parent: rustix::process::getppid(),
     };
     if let Some(code) = run_steps(&script.0, &mut io, &mut last_id, &mut pending) {
         return code;
@@ -931,6 +972,17 @@ fn run_with(script: &Script, bridge: Option<Bridge>) -> ExitCode {
 struct Io<'a, R> {
     input: &'a mut R,
     bridge: Option<Bridge>,
+    /// The process that started the agent. A read of the input ends when it
+    /// ends, because the input closes. A wait checks it.
+    parent: Option<rustix::process::Pid>,
+}
+
+/// How a wait ended.
+enum Wait {
+    Done,
+    TimedOut,
+    /// The process that started the agent ended.
+    Orphaned,
 }
 
 impl<R: BufRead> Io<'_, R> {
@@ -952,6 +1004,25 @@ impl<R: BufRead> Io<'_, R> {
             if let Some(path) = save {
                 append(path, &line);
             }
+        }
+    }
+
+    /// Wait until `done` holds or `limit` ends. Stop when the parent ends.
+    fn wait(&self, limit: Duration, done: impl Fn() -> bool) -> Wait {
+        let end = Instant::now() + limit;
+        loop {
+            if done() {
+                return Wait::Done;
+            }
+            // A new parent, such as `init`, adopted the agent.
+            if rustix::process::getppid() != self.parent {
+                return Wait::Orphaned;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Wait::TimedOut;
+            }
+            thread::sleep(left.min(TICK));
         }
     }
 
@@ -1052,12 +1123,24 @@ fn run_steps<R: BufRead>(
                     left -= part;
                 }
             }
-            Step::Sleep { milliseconds } => thread::sleep(Duration::from_millis(*milliseconds)),
-            Step::WaitForFile { path } => {
-                while !path.exists() {
-                    thread::sleep(Duration::from_millis(10));
+            Step::Sleep { milliseconds } => {
+                if let Wait::Orphaned = io.wait(Duration::from_millis(*milliseconds), || false) {
+                    return Some(orphaned());
                 }
             }
+            Step::WaitForFile { path } => match io.wait(wait_limit(), || path.exists()) {
+                Wait::Done => {}
+                Wait::TimedOut => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "fake-agent: timeout: {} did not appear in {} ms",
+                        path.display(),
+                        wait_limit().as_millis()
+                    );
+                    return Some(ExitCode::from(TIMEOUT_STATUS));
+                }
+                Wait::Orphaned => return Some(orphaned()),
+            },
             Step::Touch { path } => append(path, ""),
             Step::Exit { status } => return Some(ExitCode::from(*status)),
             Step::CloseStdout => close_stdout(),
@@ -1087,6 +1170,15 @@ fn run_steps<R: BufRead>(
         }
     }
     None
+}
+
+/// Report the end of the parent, and give the exit status.
+fn orphaned() -> ExitCode {
+    let _ = writeln!(
+        io::stderr(),
+        "fake-agent: the process that started it ended"
+    );
+    ExitCode::from(ORPHAN_STATUS)
 }
 
 fn record() -> Record {

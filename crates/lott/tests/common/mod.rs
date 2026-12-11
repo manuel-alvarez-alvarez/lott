@@ -21,6 +21,8 @@ const POLL: Duration = Duration::from_millis(10);
 const FAST_POLL: Duration = Duration::from_millis(1);
 /// The quiet time after which the output of a process that exited is complete.
 const SETTLE: Duration = Duration::from_millis(30);
+/// The time that a dropped terminal gives its process to stop after `SIGHUP`.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 /// The count of the reads of the output. The reader thread counts each read
 /// and wakes each wait.
@@ -336,10 +338,27 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // A failed test must not leave a process behind.
+        // A failed test must not leave a process behind. `SIGHUP` makes
+        // `lott` stop its agent, which takes up to 2 seconds. A kill comes
+        // after `STOP_LIMIT`, and the fake agent then exits on its own.
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
+        if let Some(pid) = self
+            .child
+            .process_id()
+            .and_then(|id| rustix::process::Pid::from_raw(i32::try_from(id).ok()?))
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::HUP);
+        }
+        let start = Instant::now();
+        while matches!(self.child.try_wait(), Ok(None)) && start.elapsed() < STOP_LIMIT {
+            thread::sleep(POLL);
+        }
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
         }
+        let _ = self.child.wait();
     }
 }
 

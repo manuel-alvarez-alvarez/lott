@@ -502,6 +502,7 @@ fn version_3_fails_the_handshake_and_stops_the_agent() {
 // Agent that selects version 1
 
 // Scenario: acp-v2 > Agent that selects version 1 > Agent of version 1
+// Scenario: agent-connection > Agent start thread > Agent of version 1 after a downgrade
 fn version_1_starts_a_second_agent_for_v1() {
     let second = vec![
         Step::Record {

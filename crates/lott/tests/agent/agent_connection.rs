@@ -136,6 +136,14 @@ pub fn trials() -> Vec<Trial> {
         ),
         ("sigterm_stops_the_agent", sigterm_stops_the_agent),
         (
+            "the_end_of_a_test_stops_a_waiting_agent",
+            the_end_of_a_test_stops_a_waiting_agent,
+        ),
+        (
+            "a_killed_lott_leaves_no_waiting_agent",
+            a_killed_lott_leaves_no_waiting_agent,
+        ),
+        (
             "restart_after_an_exit_starts_the_agent_again",
             restart_after_an_exit_starts_the_agent_again,
         ),
@@ -953,6 +961,42 @@ fn sigterm_stops_the_agent(version: Version) {
     assert_eq!(terminal.wait_for_exit().exit_code(), 143);
     let pid = fixture.records("start.jsonl")[0].pid;
     assert!(!exists(pid), "the agent process {pid} still runs");
+}
+
+/// A fixture whose agent connects and then waits for a file that never comes.
+fn waiting_agent(version: Version) -> Fixture {
+    Fixture::new(
+        version,
+        Script::new()
+            .then(record("start.jsonl"))
+            .handshake(connected_agent())
+            .wait_for("never"),
+    )
+}
+
+// Scenario: test-fixtures > Test terminal cleanup > Test ends while the agent waits
+fn the_end_of_a_test_stops_a_waiting_agent(version: Version) {
+    let fixture = waiting_agent(version);
+    let terminal = fixture.lott_with_agent();
+    wait_for_text(&terminal, "Connected");
+    let pid = fixture.records("start.jsonl")[0].pid;
+
+    drop(terminal);
+
+    wait_for(&format!("the agent process {pid} stops"), || !exists(pid));
+}
+
+// Scenario: test-fixtures > Fake agent lifetime > Parent ends during a wait
+fn a_killed_lott_leaves_no_waiting_agent(version: Version) {
+    let fixture = waiting_agent(version);
+    let mut terminal = fixture.lott_with_agent();
+    wait_for_text(&terminal, "Connected");
+    let pid = fixture.records("start.jsonl")[0].pid;
+
+    terminal.signal("KILL");
+    terminal.wait_for_exit();
+
+    wait_for(&format!("the agent process {pid} stops"), || !exists(pid));
 }
 
 // Scenario: agent-connection > Agent restart > Restart after an exit

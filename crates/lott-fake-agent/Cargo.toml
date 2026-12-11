@@ -6,9 +6,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-rustix = { version = "1.1", features = ["stdio"] }
+rustix = { version = "1.1", features = ["process", "stdio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
 
 [[bin]]
 name = "fake-agent"

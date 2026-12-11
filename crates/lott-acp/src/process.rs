@@ -10,6 +10,7 @@
 //! - The error reader keeps the last lines of the error output.
 //! - The protocol thread runs the handshake and the connection.
 //! - The supervisor owns the process. It alone sends events to the state.
+//! - The starter starts each agent process. It runs until `lott` exits.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -18,7 +19,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -135,14 +136,15 @@ pub(crate) fn start(
     tap: Option<Arc<dyn WireTap>>,
     downgrade: Option<Downgrade>,
 ) -> Box<dyn AgentLink + Send> {
-    let spawned = Command::new(&command.program)
+    let mut agent = Command::new(&command.program);
+    agent
         .args(&command.args)
         .envs(&command.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn();
+        .process_group(0);
+    let spawned = spawn(agent);
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -206,6 +208,37 @@ pub(crate) fn start(
         commands,
         thread,
     })
+}
+
+/// A request to the starter: the command and where its result goes.
+type Start = (Command, Sender<std::io::Result<Child>>);
+
+/// Start `command` on the starter thread.
+///
+/// On Linux, the parent-death signal of a process comes when the thread that
+/// started it ends. A thread that ends early, such as the supervisor after a
+/// downgrade, must not start an agent.
+fn spawn(command: Command) -> std::io::Result<Child> {
+    static STARTER: OnceLock<Mutex<Sender<Start>>> = OnceLock::new();
+    let starter = STARTER.get_or_init(|| {
+        let (sender, requests) = mpsc::channel::<Start>();
+        thread::Builder::new()
+            .name("agent starter".into())
+            .spawn(move || {
+                for (mut command, result) in requests {
+                    let _ = result.send(command.spawn());
+                }
+            })
+            .expect("the starter thread starts");
+        Mutex::new(sender)
+    });
+    let (result, spawned) = mpsc::channel();
+    starter
+        .lock()
+        .expect("the starter is whole")
+        .send((command, result))
+        .expect("the starter runs until lott exits");
+    spawned.recv().expect("the starter answers each request")
 }
 
 fn program_file_name(program: &OsStr) -> String {

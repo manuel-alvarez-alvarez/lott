@@ -33,6 +33,17 @@ It also removes the colour variables of that terminal, such as `NO_COLOR`.
 Without it, a test sees the icons, the colours and the methods of that terminal, and fails in one terminal and passes in CI.
 A test that names a terminal sets the variable after the call.
 
+### Leave no process behind
+
+A test must not leave a process that runs after it ends.
+
+- The drop of a `Terminal` sends `SIGHUP`, so that `lott` stops its agent. After 5 seconds it kills `lott`. It then waits for the exit.
+- The fake agent exits with status 125 when the process that started it ends. On Linux, it also gets `SIGKILL` when the thread that started it ends.
+- A `WaitForFile` step of the fake agent ends after 60 seconds with status 124. `LOTT_FAKE_AGENT_WAIT_LIMIT_MS` sets a shorter limit.
+- A thread that starts the fake agent on Linux must run until the agent can stop. `lott` starts each agent from one thread that runs until it exits.
+
+The `test-fixtures` spec in `openspec/` states these rules, and its scenarios name the tests.
+
 ## Gallery tests
 
 `crates/lott-tui/tests/it/gallery.rs` tests the gallery of [Gallery](gallery.md).
